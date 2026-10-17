@@ -21,6 +21,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS project_memory(id INTEGER PRIMARY KEY,project TEXT,topic TEXT,content TEXT,source_task TEXT,verified INTEGER,created_at INTEGER);
  CREATE TABLE IF NOT EXISTS global_memory(id INTEGER PRIMARY KEY,topic TEXT,content TEXT,source_task TEXT,verified INTEGER,created_at INTEGER);
  CREATE TABLE IF NOT EXISTS updates(id INTEGER PRIMARY KEY,payload TEXT,created_at INTEGER);
+ CREATE TABLE IF NOT EXISTS tool_installs(id INTEGER PRIMARY KEY,name TEXT,method TEXT,pkg TEXT,version TEXT,license TEXT,source TEXT,status TEXT,smoke_exit INTEGER,detail TEXT,created_at INTEGER);
  CREATE TABLE IF NOT EXISTS task_controls(task_id TEXT PRIMARY KEY,action TEXT NOT NULL,requested_at INTEGER NOT NULL);
  PRAGMA user_version = 1;`);
  }
@@ -37,6 +38,8 @@ export class Store {
  provider(id:string){const r=this.db.prepare('SELECT payload FROM provider_state WHERE provider=?').get(id) as any;return r?JSON.parse(r.payload):{blockedUntil:0,healthy:null,failures:0};}
  setProvider(id:string,payload:unknown){this.db.prepare('INSERT INTO provider_state VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET payload=excluded.payload').run(id,redact(JSON.stringify(payload)));}
  receipt(table:'quota_snapshots'|'usage_events'|'handoffs'|'updates',payload:any,taskId?:string){const now=Date.now();if(table==='quota_snapshots')this.db.prepare('INSERT INTO quota_snapshots(provider,payload,created_at) VALUES(?,?,?)').run(payload.provider,JSON.stringify(payload),now);else if(table==='usage_events')this.db.prepare('INSERT INTO usage_events(task_id,provider,source,payload,created_at) VALUES(?,?,?,?,?)').run(taskId,payload.provider,payload.source,JSON.stringify(payload),now);else if(table==='handoffs')this.db.prepare('INSERT INTO handoffs(task_id,payload,created_at) VALUES(?,?,?)').run(taskId,redact(JSON.stringify(payload)),now);else this.db.prepare('INSERT INTO updates(payload,created_at) VALUES(?,?)').run(redact(JSON.stringify(payload)),now);}
+ toolReceipt(r:{name:string;method:string;pkg:string;version:string|null;license:string|null;source:string|null;status:string;smokeExit:number|null;detail:string}){this.db.prepare('INSERT INTO tool_installs(name,method,pkg,version,license,source,status,smoke_exit,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(r.name,r.method,r.pkg,r.version,r.license,r.source,r.status,r.smokeExit,redact(r.detail),Date.now());}
+ toolFailures(name:string,method:string,pkg:string,since:number){return (this.db.prepare("SELECT COUNT(*) n FROM tool_installs WHERE name=? AND method=? AND pkg=? AND status IN ('failed','smoke_failed') AND created_at>=?").get(name,method,pkg,since) as any).n as number;}
  /** Panel control requests: applied by the coordinator at the next safe boundary. */
  requestControl(id:string,action:'pause'|'cancel'){this.db.prepare("INSERT INTO task_controls(task_id,action,requested_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET action=CASE WHEN task_controls.action='cancel' THEN 'cancel' ELSE excluded.action END,requested_at=excluded.requested_at").run(id,action,Date.now());this.event(id,'control_requested',{action});}
  pendingControl(id:string){const r=this.db.prepare('SELECT action FROM task_controls WHERE task_id=?').get(id) as any;return r?r.action as 'pause'|'cancel':null;}

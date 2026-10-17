@@ -106,7 +106,7 @@ export function taskDetail(store:Store,id:string,now=Date.now()){
  const usage=[...new Set(all.map(a=>a.provider))].map(p=>({provider:p,...tokens(store,id,p)!}));
  return {id:t.id,prompt:text(t.prompt,20000),cwd:t.cwd,status:t.status,priority:t.priority,phase:payload.phase??null,progress:progress(store,id,t.status,payload.phase),createdAt:t.created_at,startedAt:first,finishedAt:terminal?t.updated_at:null,updatedAt:t.updated_at,nextAt:t.next_at||null,waitReason:text(payload.waitReason,400),error:text(payload.error,2000),pendingControl:store.pendingControl(id),
   leader:leader?{provider:leader.provider,model:leader.model,effort:leader.effort}:null,
-  nodes:nodes.map(n=>({key:n.key,goal:text(n.goal,1000),status:n.status,attempts:n.attempts,provider:n.provider??null,model:n.model??null,effort:n.effort??null,dependsOn:n.dependsOn||[],scopes:n.scopes||[],readOnly:!!n.readOnly,result:text(n.result,3000),handedOff:all.some(a=>a.node===n.key&&a.handedOff)})),
+  nodes:nodes.map(n=>({key:n.key,goal:text(n.goal,1000),status:n.status,attempts:n.attempts,provider:n.provider??null,model:n.model??null,effort:n.routing?.effort??n.effort??null,routing:n.routing??null,dependsOn:n.dependsOn||[],scopes:n.scopes||[],readOnly:!!n.readOnly,result:text(n.result,3000),handedOff:all.some(a=>a.node===n.key&&a.handedOff)})),
   assignments:all,handoffs,verification,errors,usage,commit:typeof payload.commit==='string'?payload.commit:null,result:text(payload.result,20000),validated:payload.validated??null,files:changedFiles(t.cwd,payload.commit,t.status),
   timeline:events.slice(-150).map(e=>({id:e.id,type:e.type,at:e.created_at,detail:text(e.payload,500)}))};
 }

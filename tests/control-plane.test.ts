@@ -20,7 +20,7 @@ import type {Provider,Snapshot} from '../src/quota/cclimits-adapter.js';
 const caps:Capability[]=(['claude','codex','antigravity'] as Provider[]).map(provider=>({provider,available:true,version:'test-fault-injection',efforts:['low','high'],models:['supported'],fullAccess:true,health:'healthy'}));
 const node=(key:string,dependsOn:string[]=[],priority=10,scopes=[key])=>({key,goal:`Inspect ${key}`,dependsOn,priority,scopes,effort:'high',readOnly:true});
 const plan=JSON.stringify({nodes:[node('inspect')],checks:[{cmd:process.execPath,args:['-e','process.exit(0)']}]});
-const config=()=>schema.parse({maxAgents:2,maxCpuRatio:1,minFreeMemoryMb:128,agentMemoryMb:64,quotaTtlMs:1000,maxRetries:1});
+const config=()=>schema.parse({maxAgents:2,maxCpuRatio:1,minFreeMemoryMb:128,agentMemoryMb:64,quotaTtlMs:1000,maxRetries:1,requireKnownQuota:false});// legacy queue tests exercise state machines, not the strict quota policy (see tests/routing-quota.test.ts)
 
 function fixture(t:any){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-control-test-'));const cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'input.txt'),'Original project data\n');
@@ -42,10 +42,10 @@ test('scheduler preserves priority and dependencies while serializing overlappin
 
 test('router falls back unsupported model/effort and skips exhausted or blocked providers',()=>{
  const now=Date.now();const quota:Snapshot[]=[{provider:'claude',window:'five_hour',remaining:0,resetsAt:now+5000,fetchedAt:now,freshness:'fresh',source:'observed'}];
- const selected=chooseProvider(caps,quota,()=>({blockedUntil:0}),{model:'unsupported',effort:'unsupported',now});
- assert.equal(selected?.provider,'codex');assert.equal(selected?.model,'supported');assert.notEqual(selected?.model,'unsupported');assert.equal(selected?.effort,undefined);
- assert.equal(chooseProvider(caps,[],()=>({blockedUntil:0}),{now})?.model,'supported');
- assert.equal(chooseProvider(caps,[],()=>({blockedUntil:now+10000}),{now}),null);
+ const selected=chooseProvider(caps,quota,()=>({blockedUntil:0}),{model:'unsupported',effort:'unsupported',now,requireKnownQuota:false});
+ assert.notEqual(selected?.provider,'claude');assert.ok(['codex','antigravity'].includes(selected?.provider as string));assert.equal(selected?.model,'supported');// ranking among healthy alternatives is now cost-awareassert.notEqual(selected?.model,'unsupported');assert.ok(['low','high'].includes(selected?.effort as string));assert.notEqual(selected?.effort,'unsupported');
+ assert.equal(chooseProvider(caps,[],()=>({blockedUntil:0}),{now,requireKnownQuota:false})?.model,'supported');
+ assert.equal(chooseProvider(caps,[],()=>({blockedUntil:now+10000}),{now,requireKnownQuota:false}),null);
  assert.equal(nextQuotaCheck(quota,0,now),now+6000);
  assert.equal(nextQuotaCheck([],20,now),now+900000);
  assert.equal(classifyError('HTTP 429 rate limit'),'quota');assert.equal(classifyError('Network timeout'),'transient');
@@ -53,7 +53,7 @@ test('router falls back unsupported model/effort and skips exhausted or blocked 
 
 test('router reevaluates freshness against current time instead of trusting stored flag',()=>{
  const now=Date.now();const quota:Snapshot[]=[{provider:'claude',window:'five_hour',remaining:0,resetsAt:null,fetchedAt:now-61000,freshness:'fresh',source:'observed'}];
- assert.equal(chooseProvider([caps[0]!],quota,()=>({blockedUntil:0}),{now})?.provider,'claude');
+ assert.equal(chooseProvider([caps[0]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false})?.provider,'claude');
 });
 
 test('durable store retains tasks/checkpoints and prevents event mutation',t=>{
@@ -91,8 +91,8 @@ test('fault injection: coordinator executes planner, nodes, real verification an
 test('fault injection: rate limit creates durable handoff and alternative provider completes',async t=>{
  const f=fixture(t);const calls:Invocation[]=[];let injected=false;const fake:Executor=async input=>{calls.push(input);if(!injected){injected=true;throw new Error('HTTP 429 rate limit exceeded');}return reply(input);};
  const id=f.store.submit('Read this project',f.cwd);await new Coordinator(f.store,config(),caps,f.data,fake,async()=>[]).tick();
- assert.equal(f.store.get(id)?.status,'COMPLETED');assert.equal(calls[0]?.provider,'claude');assert.equal(calls[1]?.provider,'codex');assert.match(calls[1]?.prompt||'',/Handoff \(text\/artifacts only\)/);
- const rows=f.store.db.prepare('SELECT payload FROM handoffs WHERE task_id=?').all(id);assert.equal(rows.length,1);assert.ok(f.store.provider('claude').blockedUntil>Date.now());
+ assert.equal(f.store.get(id)?.status,'COMPLETED');assert.notEqual(calls[1]?.provider,calls[0]?.provider);assert.match(calls[1]?.prompt||'',/Handoff \(text\/artifacts only\)/);
+ const rows=f.store.db.prepare('SELECT payload FROM handoffs WHERE task_id=?').all(id);assert.equal(rows.length,1);assert.ok(f.store.provider(calls[0]!.provider as any).blockedUntil>Date.now());
 });
 
 test('fault injection: provider handoff never sends the source provider session ID to target',async t=>{
@@ -169,20 +169,21 @@ test('concurrent repository alias and subdirectory tasks share the canonical roo
 });
 
 test('leader selection can choose every available provider and incorporates historical consumption and latency',()=>{
- for(const capability of caps)assert.equal(chooseProvider([capability],[],()=>({blockedUntil:0}),{effort:'low'})?.provider,capability.provider);
- const selected=chooseProvider(caps,[],provider=>({blockedUntil:0,avgTokens:provider==='claude'?100000:1000,avgLatencyMs:provider==='claude'?60000:1000}),{});
+ for(const capability of caps)assert.equal(chooseProvider([capability],[],()=>({blockedUntil:0}),{effort:'low',requireKnownQuota:false})?.provider,capability.provider);
+ const selected=chooseProvider(caps,[],provider=>({blockedUntil:0,avgTokens:provider==='claude'?100000:1000,avgLatencyMs:provider==='claude'?60000:1000}),{requireKnownQuota:false});
  assert.notEqual(selected?.provider,'claude');
 });
 
 test('5h remaining at or below stop threshold blocks new work; weekly and unknown windows do not; reset is awaited',()=>{
  const now=Date.now();const w=(provider:Provider,window:string,remaining:number|null,resetsAt:number|null=null):Snapshot=>({provider,window,remaining,resetsAt,fetchedAt:now,freshness:'fresh',source:'observed'});
  const quota=[w('claude','five_hour',5,now+9000),w('codex','five_hour',5.1),w('antigravity','seven_day',3)];
- const selected=chooseProvider(caps,quota,()=>({blockedUntil:0}),{now});
+ const selected=chooseProvider(caps,quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false});
  assert.notEqual(selected?.provider,'claude');
- assert.equal(chooseProvider([caps[0]!],quota,()=>({blockedUntil:0}),{now}),null);
- assert.equal(chooseProvider([caps[1]!],quota,()=>({blockedUntil:0}),{now})?.provider,'codex');
- assert.equal(chooseProvider([caps[2]!],quota,()=>({blockedUntil:0}),{now})?.provider,'antigravity');
- assert.equal(chooseProvider([caps[0]!],[w('claude','five_hour',null)],()=>({blockedUntil:0}),{now})?.provider,'claude');
- assert.equal(chooseProvider([caps[0]!],[w('claude','five_hour',9)],()=>({blockedUntil:0}),{now,stopPercent:10}),null);
+ assert.equal(chooseProvider([caps[0]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false}),null);
+ assert.equal(chooseProvider([caps[1]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false}),null);// 5.1% minus the default 0.5% estimate would cross the 5% limit
+ assert.equal(chooseProvider([caps[1]!],[w('codex','five_hour',5.6)],()=>({blockedUntil:0}),{now,requireKnownQuota:false})?.provider,'codex');
+ assert.equal(chooseProvider([caps[2]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false})?.provider,'antigravity');
+ assert.equal(chooseProvider([caps[0]!],[w('claude','five_hour',null)],()=>({blockedUntil:0}),{now,requireKnownQuota:false})?.provider,'claude');
+ assert.equal(chooseProvider([caps[0]!],[w('claude','five_hour',9)],()=>({blockedUntil:0}),{now,stopPercent:10,requireKnownQuota:false}),null);
  assert.equal(nextQuotaCheck(quota,0,now),now+10000);
 });

@@ -1,4 +1,6 @@
 import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {homedir} from 'node:os';
 import {managedBinDirectory} from './providers/provider-command.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -12,6 +14,8 @@ export function subscriptionEnv(): NodeJS.ProcessEnv {
   for (const key of Object.keys(env)) if (/(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BEARER|BASE_URL|GOOGLE_APPLICATION_CREDENTIALS|CLAUDE_CODE_USE_(?:BEDROCK|VERTEX|FOUNDRY))$/.test(key)) delete env[key];
   delete env.CLAUDECODE;
   const managed=managedBinDirectory();if(existsSync(managed))env.PATH=managed+':'+(env.PATH||'/usr/bin:/bin');
+  // Tools installed by the orchestrator's tool installer (symlinks into a private prefix) are visible to agents.
+  const toolBin=join(process.env.ORCHESTRATOR_DATA_DIR||join(homedir(),'.local/share/ai-orchestrator'),'tools/bin');if(existsSync(toolBin))env.PATH=(env.PATH||'/usr/bin:/bin')+':'+toolBin;
   return env;
 }
 export async function command(bin:string,args:string[],cwd?:string,timeout=15000) {

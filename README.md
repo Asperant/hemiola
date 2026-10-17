@@ -65,6 +65,14 @@ Servis `enabled`, restart ilkesi `always`, linger `yes`. Kaynak dizininin dış�
   "providerTimeoutMs": 300000,
   "maxRetries": 2,
   "quotaTtlMs": 60000,
+  "quotaStopPercent": 5,
+  "quotaStaleMs": 300000,
+  "requireKnownQuota": true,
+  "quotaEstimatePercent": 0.5,
+  "quotaRetries": 2,
+  "quotaMinReadMs": 20000,
+  "quotaPostCallMinMs": 15000,
+  "modelTiers": {},
   "providers": ["claude", "codex", "antigravity"],
   "models": {},
   "autoUpdate": true,
@@ -77,7 +85,15 @@ Config oluşturmak zorunlu değildir. Değişiklikten sonra servisi yeniden baş
 
 Bağımsız test sözleşmelerini `verification` dizisine koyabilirsiniz: `{"cmd":"npm","args":["test"]}`. Projenin mevcut test/lint/typecheck script'leri ve planlayıcının önerdiği kontroller de çalışır. Servis gerçek exit code okur. Mevcut testlerin kapsamı ve planlayıcının seçtiği kontroller yine mühendislik değerlendirmesi gerektirir.
 
+## Görev-bazlı model, effort ve sağlayıcı seçimi
+
+Her düğüm (ve planlama/nihai çıktı çağrısı) `src/selection.ts` ile sınıflandırılır: tür (`mechanical|summarize|classify|code|debug|architecture|verify|research|plan`) ve karmaşıklık 1–5. Planlayıcının `kind`/`complexity`/`effort` önerileri dikkate alınır; zor türlerde (architecture/debug) taban seviye altına inemez. Gereken seviye: karmaşıklık ≤2 economy/low, 3 standard/medium, ≥4 strong/high. Tüm sağlayıcı × model × effort seçenekleri ayrı ayrı değerlendirilir ve yeterli olan **en ekonomik** seçenek seçilir (göreli maliyet = katman × effort); doğrulanmış geçmiş (sağlayıcı/model/tür başına bağımsız testten geçen çalışmalar) maliyeti ayarlar, 3+ denemede <%40 başarılı model, alternatif varsa elenir. Model katmanı önce CLI metadata'sından (Codex `models_cache.json` açıklamaları, model başına desteklenen effort seviyeleri; agy `models` çıktısı), sonra model adı kalıbından, o da yoksa "assumed" etiketiyle belirlenir; `modelTiers` ile ezilebilir. CLI'nin desteklemediği model/effort asla gönderilmez: agy'de effort model kimliğindedir (`…-low|medium|high`) ve `--effort` hiç gönderilmez; bir model `--effort`'u reddederse hatırlanır ve aynı sağlayıcıya bayraksız bir kez daha denenir. Her çağrı için `routing_decision` olayı (görev profili, gereken seviye, seçim gerekçesi, alternatifler, reddedilen sağlayıcılar, kota kanıtı) append-only olay günlüğüne yazılır; panelde görev zaman çizelgesinde görünür.
+
 ## Kota ve kurtarma
+
+**%5 kota kapısı** (`src/quota/quota-guard.ts`, `src/router.ts`, `src/coordinator.ts`): bir sağlayıcıda gözlenen beş saatlik kalan oran `quotaStopPercent` (varsayılan 5) veya altındaysa — ya da bu çağrının *yerel tahmini* tüketimi (`quotaEstimatePercent`=0.5 × karmaşıklık ağırlığı, ölçülen gerçek düşüşle yükselir) ve devam eden çağrıların rezervasyonları kalanı sınırın altına düşürecekse — o sağlayıcıda yeni model çağrısı başlatılmaz. Gerçek gözlem ve yerel tahmin ayrı alanlarda tutulur. Eski (`quotaStaleMs`, varsayılan 5 dk), bilinmeyen veya hatalı kota **kullanılabilir sayılmaz** (`requireKnownQuota`, varsayılan true): çağrı öncesi sınırlı yenileme denenir, olmazsa başka doğrulanabilir sağlayıcı seçilir, hepsi belirsizse görev SQLite'ta `WAITING_FOR_QUOTA` olur (reset biliniyorsa reset+1 sn, değilse artan aralık, en çok 15 dk). Kontrol-ve-rezervasyon eşzamansız boşluk olmadan tek adımda yapıldığından paralel çağrılar aynı eski değeri birlikte harcayamaz. Kota okuyucu hatası (ör. Claude kullanım uç noktasının HTTP 429'u) son iyi gözlemi silmez (bayatlayana kadar korunur), global alt sınır (`quotaMinReadMs`) ve üstel geri çekilme uygular. Çağrı sonrası kota yeniden okunur (azami sıklıkla), gerçek düşüş `quota_observed` kaydına yazılır, sınıra ulaşılırsa `quota_stop_reached` olayı üretilir ve sonraki çağrı kapıdan geçemez; görev atomik sınırda (çalışan çağrı bitince, plan/checkpoint kayıtlı) bekler. **Sınır:** sağlayıcı kotası iki okuma arasında dışarıdan değişebilir; sistem limit aşımını matematiksel olarak engelleyemez, yalnızca yeni çağrıyı gözlenen/tahmin edilen kalanla korur.
+
+**Dinamik paralellik** (`src/parallelism.ts`): ajan sayısı = min(RAM/CPU kapasitesi, sağlayıcı kota payı [(kalan − sınır − rezerve) / tahmin, sağlayıcı eşzamanlılığı], hazır bağımsız düğüm sayısı, `maxAgents` üst sınırı). Dosya kapsamı çakışan yazıcı düğümler sıraya konur. Ölçümler ve gerekçe her `batch_scheduled` / `parallelism_decision` olayında saklanır; baskı kalkınca bekleyen iş otomatik sürer.
 
 cclimits **1.7.2** JSON çıktısı `observed` snapshot olarak `fresh/stale/unknown/error` durumuyla saklanır. `estimated` token kayıtları başka tabloda tutulur. Bu makinede Antigravity CLI çalışmasına rağmen cclimits hesap pencerelerini okuyamıyor; bunlar `error/null`, asla yüzde 100 veya kota dolu olarak gösterilmez.
 
@@ -95,7 +111,7 @@ Aynı deponun alias ve alt klasörleri canonical kök kilidini paylaşır. Dosya
 
 Başlangıç HEAD/index/çalışma dosyaları korunur. Ayrı index ile yalnızca görev değişiklikleri commit edilir; önceden dirty dosyaya dokunulmuşsa commit bloklanır. Push/PR/yayınlama kod yolu yoktur. Test yoksa otomatik commit yapılmaz ve `validated=false` kalır. Git dışındaki klasörlerde otomatik Git rollback/commit uygulanmaz. Snapshot sınırı 10 MiB/dosya, toplam 100 MiB. Credential benzeri tracked/untracked dosya adları snapshot'ı bloklar. Ignore edilen dosyalar otomatik rollback kapsamında değildir; fingerprint node_modules/.git/.cache/.venv içeriğini taramaz.
 
-Sabit root yardımcısı `orchestrator admin doctor` ve `orchestrator admin install-build-deps` işlemlerini parola beklemeden çalıştırır. Root-owned exact sudoers allowlist doğrulandı; genel `NOPASSWD: ALL` verilmedi. Genel root işlemleri bu kapsamın dışındadır.
+**Yönetici yetkisi (güncel yapılandırma).** Kullanıcının açık talebiyle bu makinede `/etc/sudoers.d/ai-orchestrator-full` kuralı kuruludur: `user ALL=(ALL:ALL) NOPASSWD: ALL`. Yani `user` kullanıcısı altında çalışan her süreç — tüm ajanlar ve web paneli aracılığıyla eklenen görevler dahil — parolasız her root komutunu çalıştırabilir (`sudo -n` ile doğrulandı, bkz. `reports/evidence/sudo-full-grant.json`). Geri almak: `sudo rm /etc/sudoers.d/ai-orchestrator-full`. Kuralı kuran betik: `scripts/grant-full-sudo.sh`. Eski sabit işlevli yardımcı (`orchestrator admin doctor|install-build-deps`, `/etc/sudoers.d/ai-orchestrator-user`) hâlâ durur ve çalışır, ancak artık bir kısıt değil, yalnızca dar bir kolaylıktır. Ajanlara verilen talimat: sudo yalnızca görev gerçekten gerektirirse kullanılır; parola istenmez/yazdırılmaz/saklanmaz; ilgisiz sistem güvenlik ayarları zayıflatılmaz. Önceki dokümanlardaki "genel root verilmedi / arbitrary sudo commands remain restricted" ifadeleri **geçersizdir** (tarihsel notlar olarak kalmıştır).
 
 ## Araçlar ve hafıza
 
@@ -105,6 +121,8 @@ orchestrator install-tool <npm-package> <exact-version>
 orchestrator browser https://example.com
 orchestrator memory-global "Verified topic" "Reusable technical fact"
 ```
+
+**Eksik araç çözümü** (`src/tools/tool-installer.ts`): planlayıcı bir düğüme `tools: ["jq"]` yazabilir; koordinatör aracı kontrol eder (varsa asla yeniden kurmaz/güncellemez), yoksa kürate katalogdan ya da — katalogda yoksa — aynı adlı paketi yalnızca **resmî Ubuntu arşivinden** (`apt-cache policy` kaynağı doğrulanır) veya resmî npm kayıt defterinden (`--ignore-scripts`) kurar, smoke + varsa işlevsel testi çalıştırır, sürüm/lisans/kaynağı `tool_installs` tablosuna yazar. Kaynağı belirsiz/PPA/URL yöntemi reddedilir; aynı aday 24 saatte en çok 2 kez başarısız denenir. Kurulum başarısızsa düğüm bloklanmaz; ajana alternatif bulma notu eklenir. Elle: `orchestrator ensure-tool <ad>`. npm kurulumları özel önekte, ikili dosyalar `…/tools/bin` altında ajanların PATH'ine eklenir. Yöntem kurulumları `sudo -n` kullanır.
 
 Installer mevcut sürüm, resmî npm kaynağı, lisans ve engine uyumunu denetler; smoke sonucu ve makbuz saklar. Browser Playwright MCP'yi headless, ayrı profille başlatır; çıktılar proje yerine özel merkezi dizindedir. Claw MCP'nin 78 aracı gerçek protokolle listelendi; gerçek Claw ajanı terminalden browser köprüsünü kullanarak yerel sayfayı doğruladı.
 

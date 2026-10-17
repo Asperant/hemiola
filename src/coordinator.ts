@@ -10,10 +10,14 @@ import {verify,projectChecks} from './execution/verifier.js';
 import {Memory} from './memory/memory.js';
 import {parsePlan,planningPrompt} from './planner.js';
 import {readyNodes} from './scheduler.js';
-import {chooseProvider,classifyError,nextQuotaCheck} from './router.js';
+import {rankProviders,classifyError,nextQuotaCheck} from './router.js';
+import {QuotaGuard} from './quota/quota-guard.js';
+import {classifyTask,type TaskProfile} from './selection.js';
+import {planParallelism,type ProviderLoad} from './parallelism.js';
+import {ensureTool,type ToolOutcome} from './tools/tool-installer.js';
 import {usageRecords} from './quota/usage-ledger.js';
 import {readQuota,type Snapshot,type Provider} from './quota/cclimits-adapter.js';
-import {sampleResources,capacity} from './resources/resource-monitor.js';
+import {sampleResources,type Resources} from './resources/resource-monitor.js';
 import {execute,type Executor,type Reply} from './claw/claw-client.js';
 import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
@@ -23,41 +27,123 @@ export class ControlStop extends Deferred{}
 function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());}catch{return realpathSync(cwd);}}
 function projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd));}
 export class Coordinator {
- private locks:FileLocks;private memory:Memory;private quota:Snapshot[]=[];private quotaAt=0;private providerActive=new Map<Provider,number>();
- constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader=()=>readQuota(join(data,'..','unused'))){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);}
- async refreshQuota(force=false){if(!force&&Date.now()-this.quotaAt<this.config.quotaTtlMs)return;this.quota=await this.quotaReader();this.quotaAt=Date.now();for(const q of this.quota)this.store.receipt('quota_snapshots',q);}
+ private locks:FileLocks;private memory:Memory;private quota:Snapshot[]=[];private quotaAt=0;private providerActive=new Map<Provider,number>();private guard:QuotaGuard;private quotaError:string|null=null;private readBlockedUntil=0;private lastRead=0;private errorStreak=0;private lastPostRead=new Map<Provider,number>();ensure:typeof ensureTool=ensureTool;private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
+ constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent});}
+ /** Reads quota (zero inference) with a global throttle, error backoff, and retention of the last good observation across transient reader errors. */
+ async refreshQuota(force=false):Promise<'ok'|'cached'|'throttled'|'backoff'|'error'>{
+  const now=Date.now();if(!force&&now-this.quotaAt<this.config.quotaTtlMs)return 'cached';
+  if(now<this.readBlockedUntil)return 'backoff';
+  if(force&&now-this.lastRead<this.config.quotaMinReadMs)return 'throttled';
+  this.lastRead=now;
+  try{
+   const fresh=await this.quotaReader();const stamp=Date.now();const keep:Snapshot[]=[];const fail:string[]=[];
+   for(const p of new Set(fresh.map(x=>x.provider))){
+    const rows=fresh.filter(x=>x.provider===p);
+    if(rows.every(x=>x.remaining===null)){const prev=this.quota.filter(x=>x.provider===p&&x.remaining!==null&&x.freshness==='fresh'&&stamp-x.fetchedAt<=this.config.quotaStaleMs);
+     if(prev.length&&rows.some(x=>x.freshness==='error'||x.freshness==='unknown')){keep.push(...prev);fail.push(p);continue;}
+     if(rows.some(x=>x.freshness==='error'))fail.push(p);}
+    keep.push(...rows);
+    for(const q of rows)this.store.receipt('quota_snapshots',q);
+   }
+   this.quota=keep;this.quotaAt=stamp;this.quotaError=fail.length?`quota reader error for ${fail.join(', ')}; last good observation kept until it goes stale`:null;
+   this.errorStreak=fail.length?this.errorStreak+1:0;this.readBlockedUntil=fail.length?stamp+Math.min(600000,30000*2**(this.errorStreak-1)):0;
+   return fail.length?'error':'ok';
+  }catch(e:any){
+   this.quotaError=redact(String(e?.message||e)).slice(0,200);this.errorStreak++;this.readBlockedUntil=Date.now()+Math.min(600000,30000*2**(this.errorStreak-1));this.quotaAt=Date.now()-this.config.quotaTtlMs+5000;return 'error';
+  }
+ }
  /** Applies a pending pause/cancel request at an atomic boundary (never between a model call and its result). */
  private checkControl(task:Task){const action=this.store.pendingControl(task.id);if(!action)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase,control:action});this.store.patch(task.id,action==='pause'?'PAUSED':'CANCELLED',{...payload,controlledAt:Date.now()});throw new ControlStop('Task '+action+' applied');}
+ /** Verified outcomes feed back into routing: per provider/model/task-kind pass counts (validated runs only). */
+ private recordRoutingHistory(taskId:string,ok:boolean){for(const n of this.store.nodes(taskId)){if(!n.provider||!n.routing)continue;const st=this.store.provider(n.provider);const key=(n.model||'')+'|'+n.routing.kind;const h=st.routing?.[key]||{n:0,ok:0};this.store.setProvider(n.provider,{...st,routing:{...(st.routing||{}),[key]:{n:h.n+1,ok:h.ok+(ok?1:0)}}});}}
  private state(p:Provider){return this.store.provider(p);}
- private async invoke(task:Task,prompt:string,node?:any):Promise<Reply>{
-  this.checkControl(task);await this.refreshQuota();const exclude:Provider[]=[];let transientError:string|undefined;
+ private profileFor(task:Task,node:any|undefined,role:'plan'|'final'|'node'):TaskProfile{
+  const base=classifyTask(task.prompt,{});
+  if(role==='plan')return {kind:'plan',complexity:Math.max(2,Math.min(4,base.complexity)),reasons:[`planning a ${base.kind}/c${base.complexity} request`],source:'heuristic'};
+  if(role==='final')return {kind:'summarize',complexity:Math.max(1,Math.min(3,base.complexity-1)),reasons:['final output formatting is summarization work'],source:'heuristic'};
+  return classifyTask(node?.goal||task.prompt,{kind:node?.kind,complexity:node?.complexity,effort:node?.effort,scopeCount:node?.scopes?.length,readOnly:node?.readOnly});
+ }
+ /** Refresh stale/unknown/error quota before a call: bounded retries, then the gate decides (unknown is never assumed available). */
+ private async ensureQuota(){
+  await this.refreshQuota();if(!this.config.requireKnownQuota)return;
+  for(let attempt=0;attempt<this.config.quotaRetries;attempt++){
+   const now=Date.now();if(!this.caps.some(c=>['unknown','stale','error'].includes(this.guard.verdict(c.provider,this.quota,now).state)))return;
+   const first=await this.refreshQuota(true);if(first==='backoff'||first==='throttled')return;// cannot get a fresher reading right now: let the gate decide
+   await new Promise(r=>setTimeout(r,Math.min(2000,300*2**attempt)));
+  }
+ }
+ /** Post-call: re-read quota at bounded cost, learn the real 5h drop, record observation (separate from estimates), flag stop-limit. */
+ private async afterCall(task:Task,provider:Provider,before:number|null){
+  try{
+   // Only a genuine re-read after the call counts as an observation; a throttled/cached value is not "after" evidence.
+   if(Date.now()-(this.lastPostRead.get(provider)||0)<this.config.quotaPostCallMinMs)return;this.lastPostRead.set(provider,Date.now());
+   if(await this.refreshQuota(true)!=='ok')return;
+   const after=this.guard.minRemaining(provider,this.quota,Date.now());const drop=this.guard.observe(provider,before,after);
+   if(after!==null){this.store.receipt('usage_events',{provider,source:'quota_observed',window:'five_hour',before,after,drop},task.id);
+    if(after<=this.config.quotaStopPercent)this.store.event(task.id,'quota_stop_reached',{provider,remaining:after,stopPercent:this.config.quotaStopPercent});}
+  }catch{/* observation is best-effort; the next pre-call gate re-reads */}
+ }
+ private providerLoads():ProviderLoad[]{
+  const now=Date.now();return this.caps.map(c=>{const v=this.guard.verdict(c.provider,this.quota,now);const usable=c.available&&c.fullAccess&&c.health!=='unavailable'&&this.state(c.provider).blockedUntil<=now;
+   return {provider:c.provider,eligible:usable&&v.allowed,state:usable?v.state:'unavailable',remaining:v.remaining,estimate:v.estimate,reserved:v.reserved,inFlight:this.providerActive.get(c.provider)||0,concurrency:this.config.providerConcurrency,reason:v.reason};});
+ }
+ private async prepareTools(task:Task,node:any):Promise<string>{
+  let notes='';
+  for(const name of node.tools||[]){
+   let outcome=this.toolCache.get(name);
+   if(!outcome||(outcome.status!=='present'&&outcome.status!=='installed'&&Date.now()-(this.toolCacheAt.get(name)||0)>600000)){outcome=await this.ensure(name,{ledger:this.store,toolsDir:join(this.data,'tools')});this.toolCache.set(name,outcome);this.toolCacheAt.set(name,Date.now());
+    this.store.event(task.id,'tool_check',{tool:outcome.tool,status:outcome.status,version:outcome.version,method:outcome.method,license:outcome.license,attempts:outcome.attempts});}
+   if(outcome.status==='failed'||outcome.status==='rejected'||outcome.status==='unknown')notes+=`\nRequired tool "${outcome.tool}" could not be provided automatically (${outcome.status}: ${outcome.attempts.map(a=>a.detail).join('; ')||'no official source'}). Find a safe alternative or report the limitation.`;
+  }
+  return notes;
+ }
+ private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node'):Promise<Reply>{
+  this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];let transientError:string|undefined;
+  const profile=this.profileFor(task,node,role);const weight=1+(profile.complexity-1)*.25;
   for(let i=0;i<this.caps.length;i++){
-   const chosen=chooseProvider(this.caps.filter(c=>(this.providerActive.get(c.provider)||0)<this.config.providerConcurrency),this.quota,p=>this.state(p),{effort:node?.effort||'high',model:node?.model||undefined,exclude,stopPercent:this.config.quotaStopPercent,active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
-   if(!chosen){if(transientError)throw new Error(transientError);if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:'No healthy, unblocked provider above the 5h quota stop threshold; unknown quota is not proof of exhaustion',waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent));throw new Deferred('Waiting for provider/quota');}
+   const pool=this.caps.filter(c=>(this.providerActive.get(c.provider)||0)<this.config.providerConcurrency);
+   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),{effort:node?.effort,exclude,quotaGuard:this.guard,profile,weight,tierOverrides:this.config.modelTiers,history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
+   const chosen=ranked[0];
+   // Check-and-reserve is synchronous (no await since ranking): concurrent calls cannot spend the same remaining quota twice.
+   const reservation=chosen?this.guard.reserve(chosen.provider,this.quota,Date.now(),weight):null;
+   if(chosen&&reservation!.id===null){exclude.push(chosen.provider);continue;}
+   if(!chosen){if(transientError)throw new Error(transientError);
+    const busy=this.caps.filter(c=>!pool.includes(c)).map(c=>({provider:c.provider,state:'busy',reason:'provider concurrency limit reached'}));const all=[...rejected,...busy];
+    const payload=JSON.parse(this.store.get(task.id)!.payload);const uncertain=all.some(r=>['unknown','stale','error'].includes(r.state));
+    const reason='No provider can start a new call: '+all.map(r=>`${r.provider}: ${r.reason}`).join('; ')+(this.quotaError?`; quota reader error: ${this.quotaError}`:'');
+    this.store.event(task.id,'quota_gate',{node:node?.key||role,rejected:all,quotaError:this.quotaError});
+    this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:reason.slice(0,900),waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,uncertain));throw new Deferred('Waiting for provider/quota');}
    exclude.push(chosen.provider);this.providerActive.set(chosen.provider,(this.providerActive.get(chosen.provider)||0)+1);
-   const configuredModel=this.config.models[chosen.provider];if(configuredModel&&this.caps.find(c=>c.provider===chosen.provider)?.models.includes(configuredModel))chosen.model=configuredModel;
-   const priorProvider=node?.provider;const priorSession=node?.sessionId;const state=this.state(chosen.provider);if(node){node.provider=chosen.provider;node.model=chosen.model||null;this.store.saveNode(task.id,node);}
+   const configuredModel=this.config.models[chosen.provider];let override=false;if(configuredModel&&this.caps.find(c=>c.provider===chosen.provider)?.models.includes(configuredModel)){chosen.model=configuredModel;override=true;}
+   const sel=chosen.selection;const before=chosen.verdict.remaining;
+   const priorProvider=node?.provider;const priorSession=node?.sessionId;const state=this.state(chosen.provider);if(node){node.provider=chosen.provider;node.model=chosen.model||null;node.routing={kind:profile.kind,complexity:profile.complexity,tier:sel.option.tier,effort:sel.option.effort};this.store.saveNode(task.id,node);}
    this.store.event(task.id,'provider_assigned',{provider:chosen.provider,node:node?.key||'leader',model:chosen.model||'provider default',effort:chosen.effort||'provider default',quotaKnown:chosen.quotaKnown});
+   this.store.event(task.id,'routing_decision',{node:node?.key||'leader',role,task:{kind:profile.kind,complexity:profile.complexity,source:profile.source,why:profile.reasons.slice(0,6)},required:sel.required,chosen:{provider:chosen.provider,model:chosen.model||null,tier:sel.option.tier,tierSource:sel.option.tierSource,effort:sel.option.effort,sentEffort:chosen.effort||null,relativeCost:sel.option.cost,configOverride:override},reason:sel.reason,degraded:sel.degraded,alternatives:sel.alternatives,providersRejected:rejected,
+     quota:{provider:chosen.provider,source:chosen.verdict.source,observedRemainingPercent:chosen.verdict.remaining,fetchedAt:chosen.verdict.fetchedAt,ageMs:chosen.verdict.ageMs,localEstimatePercent:chosen.verdict.estimate,localReservedPercent:chosen.verdict.reserved,projectedPercent:chosen.verdict.projected,stopPercent:this.config.quotaStopPercent}});
    const invocationStarted=Date.now();
    try {
     const result=await this.executor({id:node?.id||task.id,provider:chosen.provider,cwd:task.cwd,prompt,model:chosen.model,effort:chosen.effort,timeout:this.config.providerTimeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined});
-    this.store.setProvider(chosen.provider,{...state,healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
+    this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
     for(const record of usageRecords(chosen.provider,prompt.length,result.text.length,result.usage))this.store.receipt('usage_events',record,task.id);
+    await this.afterCall(task,chosen.provider,before);
     if(node)node.sessionId=result.sessionId;return result;
    }catch(e:any){
     if(node&&e.sessionId){node.sessionId=e.sessionId;this.store.saveNode(task.id,node);}
     const error=redact(e.message);const kind=classifyError(error);const payload=JSON.parse(this.store.get(task.id)!.payload);
     this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error});
+    // The CLI told us this model takes no --effort: remember it and retry the same provider once without the flag.
+    if(chosen.effort&&/--effort.{0,40}not supported/i.test(error)){const cur=this.state(chosen.provider);this.store.setProvider(chosen.provider,{...cur,noEffort:{...(cur.noEffort||{}),[chosen.model||'']:true}});exclude.splice(exclude.indexOf(chosen.provider),1);i--;continue;}
     const failures=(state.failures||0)+1;const blockedUntil=Date.now()+(kind==='quota'?60000:kind==='auth'?300000:15000);
-    this.store.setProvider(chosen.provider,{...state,healthy:false,blockedUntil,failures,total:(state.total||0)+1,lastError:kind});
+    this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:false,blockedUntil,failures,total:(state.total||0)+1,lastError:kind});
+    if(kind==='quota')await this.afterCall(task,chosen.provider,before);
     let diff='';try{diff=execFileSync('git',['diff','--stat'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']});const changed=execFileSync('git',['diff','--name-only'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim().split('\n').filter(Boolean);diff+='\n'+changed.map(f=>'diff --git a/'+f+' b/'+f).join('\n');const untracked=execFileSync('git',['ls-files','--others','--exclude-standard'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();if(untracked)diff+='\nUntracked:\n'+untracked;}catch{}
     const handoff=handoffPackage({...task,payload:JSON.stringify(payload)},node,this.store.nodes(task.id),diff,error);
     this.store.receipt('handoffs',{...handoff,from:chosen.provider,to:null},task.id);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase,sessionId:node?.sessionId||null,handoff});
     prompt+='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
-   }finally{this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));}
+   }finally{this.guard.release(reservation!.id);this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));}
   }
-  if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent));throw new Deferred('Waiting for provider');
+  if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true));throw new Deferred('Waiting for provider');
  }
  async run(task:Task){
   const release=this.locks.acquire(projectRoot(task.cwd),['*'],task.id);if(!release)return;
@@ -70,21 +156,32 @@ export class Coordinator {
    if(!payload.phase){if(git)baseline=git.snapshot();payload={...payload,phase:'planning',baseline,fingerprint:currentFingerprint};}
    this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:currentFingerprint,phase:payload.phase,baseline});
    if(payload.phase==='planning'){
-    const result=await this.invoke(task,planningPrompt(task.prompt,this.memory.retrieve(task.cwd)));
+    const result=await this.invoke(task,planningPrompt(task.prompt,this.memory.retrieve(task.cwd)),undefined,'plan');
     if(projectFingerprint(task.cwd)!==currentFingerprint)throw new Error('Planner modified project; review required');
     const plan=parsePlan(result.text);payload={...payload,plan,leaderSessionId:result.sessionId,phase:'execution'};
     this.store.db.transaction(()=>{for(const node of plan.nodes)this.store.saveNode(task.id,{...node,id:task.id+':'+node.key,status:'READY',attempts:0});this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});})();
    }
    if(payload.phase==='execution'){
     while(true){this.checkControl(task);const nodes=this.store.nodes(task.id);if(nodes.every(n=>n.status==='COMPLETED'))break;
-     const slots=capacity(sampleResources(),this.config);if(!slots){this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});this.store.patch(task.id,'WAITING_FOR_RESOURCES',payload,Date.now()+10000);return;}
-     const batch=readyNodes(nodes,slots);if(!batch.length){throw new Error('Dependency graph cannot progress');}
-     const beforeBatch=manifest(projectRoot(task.cwd));this.store.event(task.id,'batch_scheduled',{slots,nodes:batch.map(n=>n.key)});
+     if(!readyNodes(nodes,1).length)throw new Error('Dependency graph cannot progress');
+     await this.ensureQuota();
+     const ready=readyNodes(nodes,this.config.maxAgents);
+     const plan=planParallelism({resources:this.sampler(),limits:this.config,readyNodes:ready.length,providers:this.providerLoads(),stopPercent:this.config.quotaStopPercent});
+     if(plan.slots===0){
+      this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});
+      this.store.event(task.id,'parallelism_decision',{slots:0,limiting:plan.limiting,reason:plan.reason,resourceSlots:plan.resourceSlots,quotaSlots:plan.quotaSlots,measurements:plan.measurements});
+      if(plan.resourceSlots===0){this.store.patch(task.id,'WAITING_FOR_RESOURCES',{...payload,waitReason:plan.reason},Date.now()+10000);return;}
+      const uncertain=plan.measurements.providers.some(p=>['unknown','stale','error'].includes(p.state));
+      this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:plan.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,uncertain));return;
+     }
+     const batch=readyNodes(nodes,plan.slots);
+     const beforeBatch=manifest(projectRoot(task.cwd));this.store.event(task.id,'batch_scheduled',{slots:plan.slots,nodes:batch.map(n=>n.key),parallelism:{limiting:plan.limiting,reason:plan.reason,resourceSlots:plan.resourceSlots,quotaSlots:plan.quotaSlots,providerSlots:plan.providerSlots,measurements:plan.measurements}});
      const outcomes=await Promise.allSettled(batch.map(async node=>{
       node.status='RUNNING';node.attempts++;this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution',node:node.key});
+      const toolNotes=await this.prepareTools(task,node);
       const lastHandoff=this.store.db.prepare('SELECT payload FROM handoffs WHERE task_id=? ORDER BY id DESC LIMIT 1').get(task.id) as any;const history=lastHandoff?JSON.parse(lastHandoff.payload):null;
-      const prompt=`Work in the actual cwd ${task.cwd}. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. ${node.readOnly?'Read-only task; do not modify files.':'Write only inside scopes: '+JSON.stringify(node.scopes)}. Do not delegate additional agents. Inspect current files and diff before continuing. Original user request:\n${task.prompt}\nSubtask:\n${node.goal}\nCompleted prerequisite results:\n${JSON.stringify(nodes.filter(n=>node.dependsOn.includes(n.key)).map(n=>({key:n.key,result:n.result})))}\nProject memory:\n${this.memory.retrieve(task.cwd)}\nHandoff context:\n${JSON.stringify(history||null)}\nReturn a factual result and actual tests; final formatting is handled later.`;
-      const before=projectFingerprint(task.cwd);try{const result=await this.invoke(task,prompt,node);if(node.readOnly&&projectFingerprint(task.cwd)!==before)throw new Error('Read-only node modified files');node.status='COMPLETED';node.result=result.text;this.store.db.transaction(()=>{this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution',node:node.key,sessionId:result.sessionId});})();}catch(e){node.status='READY';this.store.saveNode(task.id,node);throw e;}
+      const prompt=`Work in the actual cwd ${task.cwd}. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. ${node.readOnly?'Read-only task; do not modify files.':'Write only inside scopes: '+JSON.stringify(node.scopes)}. Do not delegate additional agents. Inspect current files and diff before continuing. Original user request:\n${task.prompt}\nSubtask:\n${node.goal}\nCompleted prerequisite results:\n${JSON.stringify(nodes.filter(n=>node.dependsOn.includes(n.key)).map(n=>({key:n.key,result:n.result})))}\nProject memory:\n${this.memory.retrieve(task.cwd)}\nHandoff context:\n${JSON.stringify(history||null)}\nReturn a factual result and actual tests; final formatting is handled later.${toolNotes}`;
+      const before=projectFingerprint(task.cwd);try{const result=await this.invoke(task,prompt,node,'node');if(node.readOnly&&projectFingerprint(task.cwd)!==before)throw new Error('Read-only node modified files');node.status='COMPLETED';node.result=result.text;this.store.db.transaction(()=>{this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution',node:node.key,sessionId:result.sessionId});})();}catch(e){node.status='READY';this.store.saveNode(task.id,node);throw e;}
      }));
      const afterBatch=manifest(projectRoot(task.cwd));const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const allowed=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>s==='*'?(scopePrefix||'*'):(scopePrefix?scopePrefix+'/'+s:s)));if(changed.some(p=>!allowed.some((s:string)=>s==='*'||p===s||p.startsWith(s+'/'))))throw new Error('Provider wrote outside assigned batch file scopes; automatic commit blocked');
      const error=outcomes.find(o=>o.status==='rejected') as PromiseRejectedResult|undefined;if(error)throw error.reason;
@@ -94,15 +191,15 @@ export class Coordinator {
    if(payload.phase==='verification'){
     this.checkControl(task);
     git?.diff();const checks=[...this.config.verification,...projectChecks(task.cwd),...payload.plan.checks];const unique=[...new Map(checks.map(c=>[JSON.stringify(c),c])).values()];
-    const check=await verify(task.cwd,unique);if(check.validated){for(const provider of new Set(this.store.nodes(task.id).map(n=>n.provider).filter(Boolean))){const state=this.store.provider(provider as string);this.store.setProvider(provider as string,{...state,verifiedTotal:(state.verifiedTotal||0)+1,verifiedPasses:(state.verifiedPasses||0)+(check.ok?1:0)});}}payload={...payload,checksResult:check.results,validated:check.validated};this.store.event(task.id,'verification',check);
+    const check=await verify(task.cwd,unique);if(check.validated){for(const provider of new Set(this.store.nodes(task.id).map(n=>n.provider).filter(Boolean))){const state=this.store.provider(provider as string);this.store.setProvider(provider as string,{...state,verifiedTotal:(state.verifiedTotal||0)+1,verifiedPasses:(state.verifiedPasses||0)+(check.ok?1:0)});}}if(check.validated)this.recordRoutingHistory(task.id,check.ok);payload={...payload,checksResult:check.results,validated:check.validated};this.store.event(task.id,'verification',check);
     if(!check.ok){const attempts=(payload.repairs||0)+1;if(attempts>this.config.maxRetries){git?.diff();if(git&&baseline)git.rollback(baseline);this.store.patch(task.id,'FAILED',{...payload,error:'Verification failed; task changes rolled back where safe'});return;}
-     const repair={key:'repair-'+attempts,id:task.id+':repair-'+attempts,goal:'Fix failing verification. '+JSON.stringify(check.results),dependsOn:[],scopes:['*'],priority:100,effort:'high',readOnly:false,status:'READY',attempts:0};this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});return;}
+     const repair={key:'repair-'+attempts,id:task.id+':repair-'+attempts,goal:'Fix failing verification. '+JSON.stringify(check.results),dependsOn:[],scopes:['*'],priority:100,kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0};this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});return;}
     // Tests are a prerequisite for automatic commit, never accept a model's claim.
     let commit=null;if(git&&baseline&&check.validated)commit=git.commit(baseline,'orchestrator: '+task.id);
     payload={...payload,commit,phase:'final'};this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'final'});
    }
    if(payload.phase==='final'){
-    const before=projectFingerprint(task.cwd);const result=await this.invoke(task,`Read-only final response. Do not call modifying tools. Return ONLY the user's requested final output and format, no process logs. Never claim unverified tests pass. User request:\n${task.prompt}\nWork results:\n${JSON.stringify(this.store.nodes(task.id).map(n=>({goal:n.goal,result:n.result})))}\nIndependent verification:\n${JSON.stringify(payload.checksResult)}\nValidation available: ${payload.validated}; local commit: ${payload.commit||'none'}`);
+    const before=projectFingerprint(task.cwd);const result=await this.invoke(task,`Read-only final response. Do not call modifying tools. Return ONLY the user's requested final output and format, no process logs. Never claim unverified tests pass. User request:\n${task.prompt}\nWork results:\n${JSON.stringify(this.store.nodes(task.id).map(n=>({goal:n.goal,result:n.result})))}\nIndependent verification:\n${JSON.stringify(payload.checksResult)}\nValidation available: ${payload.validated}; local commit: ${payload.commit||'none'}`,undefined,'final');
     if(projectFingerprint(task.cwd)!==before)throw new Error('Final reporter modified project');
     payload={...payload,result:result.text,phase:'done'};this.store.patch(task.id,'COMPLETED',payload);this.memory.saveProject(task.cwd,'task-result',JSON.stringify({goal:task.prompt,result:result.text,checks:payload.checksResult,commit:payload.commit}),task.id,!!payload.validated);
    }
