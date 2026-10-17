@@ -3,6 +3,8 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import type {Store} from '../queue/task-store.js';
 import {redact} from '../security.js';
+import {evaluateQuota,type QuotaPolicy,ALL_SCOPE,type QuotaScope} from '../quota/quota-guard.js';
+import type {Snapshot} from '../quota/cclimits-adapter.js';
 
 /** Read models for the web panel. Everything comes from the orchestrator's own SQLite database. */
 export const QUOTA_STALE_MS=5*60*1000;
@@ -21,6 +23,21 @@ export function quotaRows(store:Store,now=Date.now()){
   return {provider:r.provider as string,window:String(s.window),bucket:String(s.window).includes(':')?String(s.window).split(':')[0]:null,kind:String(s.window).endsWith('five_hour')?'five_hour':String(s.window).endsWith('seven_day')?'seven_day':String(s.window),remaining:s.remaining==null?null:Number(s.remaining),resetsAt:typeof s.resetsAt==='number'?s.resetsAt:null,fetchedAt:s.fetchedAt??r.created_at,ageMs:age,state,reportedFreshness:s.freshness,source:s.source==='observed'?'gözlenen':'tahmini',reader:r.provider==='antigravity'?'agy yerel /usage (çıkarımsız)':'cclimits (çıkarımsız)'};});
 }
 
+/** Same gate as the router, evaluated per provider (and per Antigravity quota group) from the stored observations. */
+export function quotaStatus(store:Store,policy:QuotaPolicy,now=Date.now()){
+ const rows=store.db.prepare('SELECT q.payload,q.created_at FROM quota_snapshots q JOIN (SELECT MAX(id) id FROM quota_snapshots GROUP BY provider,json_extract(payload,\'$.window\')) m ON m.id=q.id').all() as any[];
+ const snaps:Snapshot[]=rows.map(r=>({...parse(r.payload)}));const newest:Record<string,number>={};for(const x of snaps)newest[x.provider]=Math.max(newest[x.provider]||0,x.fetchedAt||0);
+ const current=snaps.filter(x=>(x.fetchedAt||0)>=newest[x.provider]!-600000);
+ return PROVIDERS.map(provider=>{
+  const groups=[...new Set(current.filter(x=>x.provider===provider&&provider==='antigravity'&&/:(five_hour|seven_day)$/.test(x.window)).map(x=>x.window.split(':')[0]!))];
+  const scopes:QuotaScope[]=groups.length?groups.map(g=>({key:g,group:g,verified:true,reason:'quota group'})):[ALL_SCOPE];
+  const verdicts=scopes.map(sc=>{const v=evaluateQuota(provider,current,policy,now,{scope:sc});const w=(k:'five_hour'|'seven_day')=>{const x=v.windows[k];return {state:x.state,remaining:x.remaining,fetchedAt:x.fetchedAt,ageMs:x.ageMs,resetsAt:x.resetsAt,reader:x.reader,reason:x.reason};};
+   return {scope:sc.key,allowed:v.allowed,state:v.state,blockedBy:v.blockedBy,reason:text(v.reason,300),windows:{five_hour:w('five_hour'),seven_day:w('seven_day')}};});
+  const anyAllowed=verdicts.some(v=>v.allowed);const first=verdicts.find(v=>!v.allowed);
+  return {provider,usable:anyAllowed,allGroupsUsable:verdicts.every(v=>v.allowed),reason:anyAllowed?(verdicts.every(v=>v.allowed)?'tüm kota pencereleri güncel ve yeterli':'bazı kota grupları kullanılamıyor: '+verdicts.filter(v=>!v.allowed).map(v=>v.scope+': '+v.reason).join('; ')):first?.reason??'kota verisi yok',blockedBy:anyAllowed?null:first?.blockedBy??null,state:anyAllowed?'ok':first?.state??'unknown',scopes:verdicts};
+ });
+}
+
 function providerStates(store:Store){return PROVIDERS.map(p=>{const s=store.provider(p);return {provider:p,healthy:s.healthy??null,blockedUntil:s.blockedUntil||0,failures:s.failures||0,lastError:s.lastError||null,total:s.total||0,successes:s.successes||0,avgLatencyMs:s.avgLatencyMs?Math.round(s.avgLatencyMs):null};});}
 
 export function counts(store:Store){
@@ -36,9 +53,9 @@ export function recentEvents(store:Store,limit=30,onlyProblems=false){
  return (store.db.prepare(`SELECT id,task_id,type,payload,created_at FROM events ${filter}ORDER BY id DESC LIMIT ?`).all(limit) as any[]).map(e=>({id:e.id,taskId:e.task_id,type:e.type,at:e.created_at,detail:text(e.payload,600)}));
 }
 
-export function overview(store:Store,heartbeat:{at?:number;pid?:number}|null,resources:unknown,now=Date.now()){
+export function overview(store:Store,heartbeat:{at?:number;pid?:number}|null,resources:unknown,now=Date.now(),policy?:QuotaPolicy){
  const alive=!!heartbeat?.at&&now-heartbeat.at<15000;
- return {service:{state:alive?'healthy':'unavailable',pid:heartbeat?.pid??null,heartbeatAgeMs:heartbeat?.at?now-heartbeat.at:null},counts:counts(store),activeAgents:activeAgentCount(store),providers:providerStates(store),quota:quotaRows(store,now),resources,errors:recentEvents(store,8,true),events:recentEvents(store,12)};
+ return {service:{state:alive?'healthy':'unavailable',pid:heartbeat?.pid??null,heartbeatAgeMs:heartbeat?.at?now-heartbeat.at:null},counts:counts(store),activeAgents:activeAgentCount(store),providers:providerStates(store),quota:quotaRows(store,now),quotaStatus:policy?quotaStatus(store,policy,now):[],resources,errors:recentEvents(store,8,true),events:recentEvents(store,12)};
 }
 
 const STATUS_ORDER:Record<string,number>={RUNNING:0,RECOVERING:0,READY:1,WAITING_FOR_QUOTA:1,WAITING_FOR_RESOURCES:1,PAUSED:2,BLOCKED:3,FAILED:3,COMPLETED:4,CANCELLED:4};

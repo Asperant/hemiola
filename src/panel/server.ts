@@ -30,6 +30,7 @@ export function createPanel(opts:PanelOptions){
  const publicDir=join(opts.sourceDir,'src/panel/public');
  let capsCache:{at:number;value:Capability[]}|null=null;
  const caps=async()=>{if(!capsCache||now()-capsCache.at>120000)capsCache={at:now(),value:await opts.capabilities()};return capsCache.value;};
+ const policy=():import('../quota/quota-guard.js').QuotaPolicy=>({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent});
  const heartbeat=()=>{try{return JSON.parse(readFileSync(join(opts.dataDir,'heartbeat.json'),'utf8'));}catch{return null;}};
 
  const headers={'Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'};
@@ -39,18 +40,18 @@ export function createPanel(opts:PanelOptions){
  const session=(req:IncomingMessage)=>{const id=cookie(req,'panel_session');if(!id)return null;const key=sid(id);const s=sessions.get(key);if(!s||s.expires<now()){sessions.delete(key);return null;}return s;};
  const body=(req:IncomingMessage)=>new Promise<any>((resolve,reject)=>{let size=0;const chunks:Buffer[]=[];req.on('data',c=>{size+=c.length;if(size>65536){reject(new ControlError('İstek çok büyük.',413));req.destroy();}else chunks.push(c);});req.on('end',()=>{try{resolve(chunks.length?JSON.parse(Buffer.concat(chunks).toString('utf8')):{});}catch{reject(new ControlError('Geçersiz JSON.',400));}});req.on('error',reject);});
 
- const health=async()=>{const c=await caps();return {capabilities:c.map(x=>({provider:x.provider,available:x.available,version:x.version,health:x.health,models:x.models,efforts:x.efforts,fullAccess:x.fullAccess})),state:q.overview(store,heartbeat(),opts.resources(),now()).providers,checkedAt:capsCache?.at??null};};
+ const health=async()=>{const c=await caps();return {capabilities:c.map(x=>({provider:x.provider,available:x.available,version:x.version,health:x.health,models:x.models,efforts:x.efforts,fullAccess:x.fullAccess})),state:q.overview(store,heartbeat(),opts.resources(),now(),policy()).providers,checkedAt:capsCache?.at??null};};
  const revision=()=>{const r=store.db.prepare("SELECT (SELECT COALESCE(MAX(id),0) FROM events) e,(SELECT COALESCE(MAX(updated_at),0) FROM tasks) t,(SELECT COALESCE(MAX(id),0) FROM quota_snapshots) q,(SELECT COALESCE(MAX(id),0) FROM updates) u,(SELECT COUNT(*) FROM task_controls) c").get() as any;return `${r.e}.${r.t}.${r.q}.${r.u}.${r.c}`;};
 
  async function api(req:IncomingMessage,res:ServerResponse,url:URL,s:{csrf:string}){
   const path=url.pathname;const method=req.method||'GET';
   if(method==='GET'){
    if(path==='/api/session')return send(res,200,{csrf:s.csrf,port});
-   if(path==='/api/overview')return send(res,200,q.overview(store,heartbeat(),opts.resources(),now()));
+   if(path==='/api/overview')return send(res,200,q.overview(store,heartbeat(),opts.resources(),now(),policy()));
    if(path==='/api/tasks')return send(res,200,q.taskList(store,{status:url.searchParams.get('status')||undefined,q:url.searchParams.get('q')||undefined,limit:Number(url.searchParams.get('limit'))||50,offset:Number(url.searchParams.get('offset'))||0}));
    const m=/^\/api\/tasks\/([0-9a-f-]{36})$/.exec(path);if(m){const d=q.taskDetail(store,m[1]!,now());return d?send(res,200,d):fail(res,404,'Görev bulunamadı.');}
    if(path==='/api/agents')return send(res,200,q.agents(store,now()));
-   if(path==='/api/quota')return send(res,200,{rows:q.quotaRows(store,now()),stopPercent:config.quotaStopPercent,staleAfterMs:q.QUOTA_STALE_MS,...q.quotaTransfers(store)});
+   if(path==='/api/quota')return send(res,200,{rows:q.quotaRows(store,now()),providerStatus:q.quotaStatus(store,policy(),now()),stopPercent:config.quotaStopPercent,weeklyStopPercent:config.quotaWeeklyStopPercent,staleAfterMs:q.QUOTA_STALE_MS,...q.quotaTransfers(store)});
    if(path==='/api/events')return send(res,200,q.recentEvents(store,Math.min(Number(url.searchParams.get('limit'))||100,300),url.searchParams.get('problems')==='1'));
    if(path==='/api/health')return send(res,200,await health());
    if(path==='/api/updates')return send(res,200,q.updatesHistory(store));

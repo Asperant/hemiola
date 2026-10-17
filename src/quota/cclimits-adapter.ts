@@ -12,6 +12,8 @@ export type Snapshot = {
   fetchedAt: number;
   freshness: 'fresh' | 'stale' | 'unknown' | 'error';
   source: 'observed';
+  /** Antigravity only: model families the CLI itself lists for this quota group (verifiable metadata for model->group matching). */
+  groupFamilies?: string[];
 };
 
 type RecordValue = Record<string, unknown>;

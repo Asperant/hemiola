@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {Store} from '../src/queue/task-store.js';
 import {Coordinator} from '../src/coordinator.js';
 import {schema} from '../config/schema.js';
-import {classifyTask,requirements,selectOption,modelTier} from '../src/selection.js';
+import {classifyTask,requirements,selectOption,selectOptions,describeModel} from '../src/selection.js';
 import {rankProviders,chooseProvider,nextQuotaCheck} from '../src/router.js';
 import {QuotaGuard,evaluateQuota,type QuotaPolicy} from '../src/quota/quota-guard.js';
 import {planParallelism,type ProviderLoad} from '../src/parallelism.js';
@@ -41,35 +41,42 @@ test('task classification: mechanical, summarization, classification stay cheap;
  assert.equal(requirements(a,'low').effort,'high');// ...but not lower it for hard work
 });
 
-test('model tiers come from CLI metadata first, then name patterns; unknown names are flagged as assumed',()=>{
- assert.equal(modelTier('codex','gpt-6-astra',codex.metadata!['gpt-6-astra']).tier,'strong');
- assert.equal(modelTier('codex','gpt-6-luna',codex.metadata!['gpt-6-luna']).tier,'economy');
- assert.equal(modelTier('codex','gpt-5.6-terra',codex.metadata!['gpt-5.6-terra']).tier,'standard');
- assert.equal(modelTier('codex','gpt-6-luna',codex.metadata!['gpt-6-luna']).source,'CLI metadata description');
- assert.equal(modelTier('claude','opus').tier,'strong');assert.equal(modelTier('claude','sonnet').tier,'standard');
- assert.equal(modelTier('antigravity','gemini-3.8-flash-low').tier,'economy');
- assert.deepEqual(modelTier('x','mystery-1'),{tier:'standard',source:'assumed (no metadata)'});
- assert.equal(modelTier('x','mystery-1',undefined,{'mystery-1':'strong'}).tier,'strong');
+test('model capability records separate verified CLI metadata, configuration, name-based estimates and unknowns',()=>{
+ const d=(c:Capability,m:string,o={})=>describeModel(c,m,o);
+ assert.deepEqual([d(codex,'gpt-6-astra').tier.value,d(codex,'gpt-6-astra').tier.confidence],['strong','cli-metadata']);
+ assert.deepEqual([d(codex,'gpt-6-luna').tier.value,d(codex,'gpt-6-luna').tier.source],['economy','CLI-provided model description']);
+ assert.equal(d(codex,'gpt-5.6-terra').tier.value,'standard');
+ // names alone are an ESTIMATE, never presented as verified
+ for(const [c,m,t] of [[claude,'opus','strong'],[claude,'sonnet','standard'],[agy,'gemini-3.8-flash-low','economy']] as const){const x=d(c,m);assert.equal(x.tier.value,t);assert.equal(x.tier.confidence,'estimated');assert.match(x.tier.source,/ESTIMATE/);}
+ const mystery=d(claude,'mystery-1');assert.equal(mystery.tier.value,null);assert.equal(mystery.tier.confidence,'unknown');assert.match(mystery.cost.source,/assumed/);
+ const cfg=d(claude,'mystery-1',{'mystery-1':{tier:'strong',efforts:['high'],cost:20}});assert.deepEqual([cfg.tier.value,cfg.tier.confidence,cfg.efforts.values.join(),cfg.cost.tierCost],['strong','configured','high',20]);
+ assert.deepEqual(d(codex,'gpt-6-luna').efforts,{values:['low','medium','high'],control:'flag',source:'CLI per-model reasoning levels',confidence:'cli-metadata'});
+ assert.equal(d(agy,'gemini-3.8-flash-high').efforts.control,'model-id');assert.equal(d(agy,'claude-sonnet-4-6').efforts.control,'none');
+ assert.equal(d(claude,'sonnet').efforts.source,'CLI help (--effort levels)');
 });
 
 test('selection picks the cheapest sufficient supported model/effort and explains it',()=>{
  const easy=selectOption(codex,classifyTask('Rename the variable foo to bar'))!;
- assert.equal(easy.option.model,'gpt-6-luna');assert.equal(easy.option.effort,'low');assert.equal(easy.option.sendEffort,'low');assert.match(easy.reason,/cheapest sufficient/);
+ assert.equal(easy.option.model,'gpt-6-luna');assert.equal(easy.option.effort,'low');assert.equal(easy.option.sendEffort,'low');assert.match(easy.reason,/cheapest option whose capability is established/);
  const hard=selectOption(codex,classifyTask('Design the system architecture and trade-offs'))!;
  assert.equal(hard.option.model,'gpt-6-astra');assert.equal(hard.option.effort,'high');assert.ok(hard.option.cost>easy.option.cost);assert.ok(hard.alternatives.length>0);
  const mid=selectOption(codex,classifyTask('Implement pagination for the list endpoint'))!;assert.equal(mid.option.tier,'standard');assert.equal(mid.option.effort,'medium');
  // Antigravity encodes effort in the model id and has no effort flag.
  const e=selectOption(agy,classifyTask('Rename the variable foo to bar'))!;assert.equal(e.option.model,'gemini-3.8-flash-low');assert.equal(e.option.sendEffort,undefined);
- const h=selectOption(agy,classifyTask('Design the system architecture and trade-offs'))!;assert.equal(h.option.model,'claude-opus-4-6-thinking');
+ const h=selectOption(agy,classifyTask('Design the system architecture and trade-offs'))!;assert.equal(h.option.model,'claude-opus-4-6-thinking');assert.ok(h.uncertainty.some(u=>/ESTIMATE/.test(u)),'name-derived tier must be flagged');
 });
 
-test('unsupported model/effort are never assumed: requested model ignored, effort limited to what the CLI supports',()=>{
+test('unsupported model/effort are never assumed: requested model ignored with a recorded reason, effort limited to what the CLI supports',()=>{
  const limited:Capability={...codex,efforts:['low'],metadata:Object.fromEntries(Object.entries(codex.metadata!).map(([k,v])=>[k,{...v,efforts:['low']}]))};
- const s=selectOption(limited,classifyTask('Design the system architecture and trade-offs'),{requestedModel:'not-a-model',plannerEffort:'high'})!;
- assert.ok(limited.models.includes(s.option.model));assert.equal(s.option.effort,'low');assert.equal(s.degraded,true);assert.match(s.reason,/strongest available/);
- const pinned=selectOption(codex,classifyTask('Rename x'),{requestedModel:'gpt-6.1-sol'})!;assert.equal(pinned.option.model,'gpt-6.1-sol');
- const noEffort:Capability={...claude,efforts:[]};assert.equal(selectOption(noEffort,classifyTask('Implement feature X in the API'))!.option.sendEffort,undefined);
- const none:Capability={...claude,models:[],efforts:['low','medium','high']};const d=selectOption(none,classifyTask('Implement feature X in the API'))!;assert.equal(d.option.model,'');assert.match(d.option.tierSource,/unknown/);
+ // hard task, only low effort is supported: no option meets the requirement -> refuse instead of silently degrading
+ const hard=selectOptions(limited,classifyTask('Design the system architecture and trade-offs'),{requestedModel:'not-a-model',plannerEffort:'high'});
+ assert.equal(hard.selections.length,0);assert.match(hard.unmet,/no codex model has an established capability/);assert.equal(hard.manual?.applied,false);assert.match(hard.manual!.reason,/not offered by the codex CLI/);
+ const easy=selectOption(limited,classifyTask('Rename x'),{requestedModel:'not-a-model'})!;assert.ok(limited.models.includes(easy.option.model));assert.equal(easy.option.sendEffort,'low');assert.equal(easy.manual?.applied,false);
+ const pinned=selectOption(codex,classifyTask('Rename x'),{requestedModel:'gpt-6.1-sol'})!;assert.equal(pinned.option.model,'gpt-6.1-sol');assert.equal(pinned.manual?.applied,true);
+ const noEffort:Capability={...claude,efforts:[]};const ne=selectOption(noEffort,classifyTask('Implement feature X in the API'))!;assert.equal(ne.option.sendEffort,undefined);assert.ok(ne.uncertainty.some(u=>/no effort control/.test(u)));
+ const none:Capability={...claude,models:[],efforts:['low','medium','high']};
+ assert.equal(selectOptions(none,classifyTask('Implement feature X in the API')).selections.length,0);// provider-default model capability unknown: not enough for standard
+ const eco=selectOption(none,classifyTask('Rename the variable foo to bar'))!;assert.equal(eco.option.model,'');assert.ok(eco.uncertainty.some(u=>/unknown/.test(u)));
 });
 
 test('verified history steers routing: a model that keeps failing validated runs is avoided when an alternative exists',()=>{
@@ -85,16 +92,16 @@ test('router skips providers lacking quota and chooses the economical capable on
  const profile=classifyTask('Rename the variable foo to bar');
  const r=rankProviders(ALL,quota,st,{now,profile});
  assert.ok(r.ranked.every(c=>c.provider!=='claude'));assert.equal(r.rejected.find(x=>x.provider==='claude')?.state,'blocked');
- assert.ok(['codex','antigravity'].includes(r.ranked[0]!.provider));assert.match(r.ranked[0]!.selection.reason,/cheapest sufficient/);
+ assert.ok(['codex','antigravity'].includes(r.ranked[0]!.provider));assert.match(r.ranked[0]!.selection.reason,/cheapest option whose capability is established/);
  const hard=chooseProvider(ALL,healthy(now),st,{now,profile:classifyTask('Design the system architecture and trade-offs')})!;
- assert.equal(hard.selection.option.tier,'strong');assert.equal(hard.selection.option.effort,'high');
+ assert.equal(hard.selection.option.tier,'strong');assert.equal(hard.selection.option.effort,'high');assert.equal(hard.selection.option.capability.tier.confidence,'cli-metadata');// verified metadata is preferred over a name-based estimate
 });
 
 // ---------- quota gate ----------
 test('quota gate: 6% with small estimate runs; 6% with a crossing estimate, 5% and 4% do not',()=>{
  const now=Date.now();const ok=evaluateQuota('claude',q('claude',6,{now}),POLICY,now,{estimate:0.5});
  assert.equal(ok.allowed,true);assert.equal(ok.state,'ok');assert.equal(ok.projected,5.5);assert.equal(ok.source,'observed');
- const cross=evaluateQuota('claude',q('claude',6,{now}),POLICY,now,{estimate:1.5});assert.equal(cross.allowed,false);assert.equal(cross.state,'would_cross');assert.match(cross.reason,/estimated/);
+ const cross=evaluateQuota('claude',q('claude',6,{now}),POLICY,now,{estimate:1.5});assert.equal(cross.allowed,false);assert.equal(cross.state,'would_cross');assert.match(cross.reason,/local estimate/);
  assert.equal(cross.remaining,6);// the observation is untouched by the local estimate
  for(const r of [5,4,0]){const v=evaluateQuota('claude',q('claude',r,{now}),POLICY,now);assert.equal(v.allowed,false,String(r));assert.equal(v.state,'blocked');}
  assert.equal(evaluateQuota('claude',q('claude',5.01,{now}),POLICY,now,{estimate:0}).allowed,true);
@@ -115,17 +122,17 @@ test('concurrent calls to one provider reserve atomically: parallel tasks cannot
  const now=Date.now();const guard=new QuotaGuard(POLICY);const snaps=q('claude',6,{now});
  const results=Array.from({length:6},()=>guard.reserve('claude',snaps,now));
  const granted=results.filter(r=>r.id!==null).length;assert.equal(granted,2);// 6 - 0.5 - 0.5 = 5.0 (not below the limit); a third would cross
- assert.equal(results[2]!.verdict.state,'would_cross');assert.equal(guard.inFlight('claude'),2);assert.equal(guard.reservedFor('claude'),1);
+ assert.equal(results[2]!.verdict.state,'would_cross');assert.equal(guard.inFlight('claude'),2);assert.equal(guard.reservedFor('claude').five,1);
  guard.release(results[0]!.id);assert.equal(guard.reserve('claude',snaps,now).id!==null,true);
  const other=guard.reserve('codex',q('codex',80,{now}),now);assert.notEqual(other.id,null);// other providers unaffected
 });
 
 test('measured quota drops raise the local estimate (observation and estimate stay separate)',()=>{
  const guard=new QuotaGuard(POLICY);assert.equal(guard.estimate('claude'),0.5);
- assert.equal(guard.observe('claude',20,17),3);assert.equal(guard.estimate('claude'),3);
- assert.equal(guard.observe('claude',null,17),null);assert.equal(guard.estimate('claude',2),6);
+ const A={key:'*',group:null,verified:false,reason:''};assert.equal(guard.observe('claude',A,{five:20,weekly:null},{five:17,weekly:null}).five,3);assert.equal(guard.estimate('claude'),3);
+ assert.equal(guard.observe('claude',A,{five:null,weekly:null},{five:17,weekly:null}).five,null);assert.equal(guard.estimate('claude',2),6);
  const now=Date.now();assert.equal(guard.verdict('claude',q('claude',7,{now}),now).allowed,false);// 7 - 3 < 5
- assert.equal(guard.minRemaining('claude',q('claude',7,{now}),now),7);
+ assert.equal(guard.remaining('claude',q('claude',7,{now}),now).five,7);
 });
 
 test('next quota check: known reset waits for it, unknown reset uses bounded exponential backoff',()=>{

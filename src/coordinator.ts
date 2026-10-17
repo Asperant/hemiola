@@ -11,8 +11,8 @@ import {Memory} from './memory/memory.js';
 import {parsePlan,planningPrompt} from './planner.js';
 import {readyNodes} from './scheduler.js';
 import {rankProviders,classifyError,nextQuotaCheck} from './router.js';
-import {QuotaGuard} from './quota/quota-guard.js';
-import {classifyTask,type TaskProfile} from './selection.js';
+import {QuotaGuard,ALL_SCOPE,type QuotaScope} from './quota/quota-guard.js';
+import {classifyTask,requirements as requirementsOf,type TaskProfile,type ModelOverride} from './selection.js';
 import {planParallelism,type ProviderLoad} from './parallelism.js';
 import {ensureTool,type ToolOutcome} from './tools/tool-installer.js';
 import {usageRecords} from './quota/usage-ledger.js';
@@ -28,7 +28,8 @@ function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['re
 function projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd));}
 export class Coordinator {
  private locks:FileLocks;private memory:Memory;private quota:Snapshot[]=[];private quotaAt=0;private providerActive=new Map<Provider,number>();private guard:QuotaGuard;private quotaError:string|null=null;private readBlockedUntil=0;private lastRead=0;private errorStreak=0;private lastPostRead=new Map<Provider,number>();ensure:typeof ensureTool=ensureTool;private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
- constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent});}
+ constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent});}
+ private overrides():Record<string,ModelOverride>{return {...Object.fromEntries(Object.entries(this.config.modelTiers).map(([m,tier])=>[m,{tier}])),...this.config.modelCapabilities};}
  /** Reads quota (zero inference) with a global throttle, error backoff, and retention of the last good observation across transient reader errors. */
  async refreshQuota(force=false):Promise<'ok'|'cached'|'throttled'|'backoff'|'error'>{
   const now=Date.now();if(!force&&now-this.quotaAt<this.config.quotaTtlMs)return 'cached';
@@ -73,19 +74,25 @@ export class Coordinator {
   }
  }
  /** Post-call: re-read quota at bounded cost, learn the real 5h drop, record observation (separate from estimates), flag stop-limit. */
- private async afterCall(task:Task,provider:Provider,before:number|null){
+ private async afterCall(task:Task,provider:Provider,scope:QuotaScope,before:{five:number|null;weekly:number|null}){
   try{
    // Only a genuine re-read after the call counts as an observation; a throttled/cached value is not "after" evidence.
    if(Date.now()-(this.lastPostRead.get(provider)||0)<this.config.quotaPostCallMinMs)return;this.lastPostRead.set(provider,Date.now());
    if(await this.refreshQuota(true)!=='ok')return;
-   const after=this.guard.minRemaining(provider,this.quota,Date.now());const drop=this.guard.observe(provider,before,after);
-   if(after!==null){this.store.receipt('usage_events',{provider,source:'quota_observed',window:'five_hour',before,after,drop},task.id);
-    if(after<=this.config.quotaStopPercent)this.store.event(task.id,'quota_stop_reached',{provider,remaining:after,stopPercent:this.config.quotaStopPercent});}
+   const after=this.guard.remaining(provider,this.quota,Date.now(),scope);const drop=this.guard.observe(provider,scope,before,after);
+   if(after.five!==null||after.weekly!==null){this.store.receipt('usage_events',{provider,source:'quota_observed',scope:scope.key,five_hour:{before:before.five,after:after.five,drop:drop.five},seven_day:{before:before.weekly,after:after.weekly,drop:drop.weekly},window:'five_hour',before:before.five,after:after.five,drop:drop.five},task.id);
+    if(after.five!==null&&after.five<=this.config.quotaStopPercent)this.store.event(task.id,'quota_stop_reached',{provider,window:'five_hour',remaining:after.five,stopPercent:this.config.quotaStopPercent});
+    if(after.weekly!==null&&after.weekly<=this.config.quotaWeeklyStopPercent)this.store.event(task.id,'quota_stop_reached',{provider,window:'seven_day',remaining:after.weekly,stopPercent:this.config.quotaWeeklyStopPercent});}
   }catch{/* observation is best-effort; the next pre-call gate re-reads */}
  }
+ /** Capacity view per provider: the most permissive quota pool (Antigravity group) that is currently usable; calls themselves are gated per model scope. */
  private providerLoads():ProviderLoad[]{
-  const now=Date.now();return this.caps.map(c=>{const v=this.guard.verdict(c.provider,this.quota,now);const usable=c.available&&c.fullAccess&&c.health!=='unavailable'&&this.state(c.provider).blockedUntil<=now;
-   return {provider:c.provider,eligible:usable&&v.allowed,state:usable?v.state:'unavailable',remaining:v.remaining,estimate:v.estimate,reserved:v.reserved,inFlight:this.providerActive.get(c.provider)||0,concurrency:this.config.providerConcurrency,reason:v.reason};});
+  const now=Date.now();return this.caps.map(c=>{const usable=c.available&&c.fullAccess&&c.health!=='unavailable'&&this.state(c.provider).blockedUntil<=now;
+   const scopes:QuotaScope[]=this.guard.groups(c.provider,this.quota).map(g=>({key:g,group:g,verified:true,reason:'group capacity view'}));if(!scopes.length)scopes.push(ALL_SCOPE);
+   const verdicts=scopes.map(sc=>this.guard.verdict(c.provider,this.quota,now,1,sc));
+   const v=verdicts.filter(x=>x.allowed).sort((a,b)=>(b.projected??b.remaining??0)-(a.projected??a.remaining??0))[0]??verdicts[0]!;
+   const w=v.windows.seven_day;
+   return {provider:c.provider,eligible:usable&&v.allowed,state:usable?v.state:'unavailable',remaining:v.remaining,estimate:v.estimate,reserved:v.reserved,weeklyRemaining:w.remaining,weeklyEstimate:w.estimate,weeklyReserved:w.reserved,weeklyStop:this.config.quotaWeeklyStopPercent,inFlight:this.providerActive.get(c.provider)||0,concurrency:this.config.providerConcurrency,reason:v.reason};});
  }
  private async prepareTools(task:Task,node:any):Promise<string>{
   let notes='';
@@ -102,40 +109,46 @@ export class Coordinator {
   const profile=this.profileFor(task,node,role);const weight=1+(profile.complexity-1)*.25;
   for(let i=0;i<this.caps.length;i++){
    const pool=this.caps.filter(c=>(this.providerActive.get(c.provider)||0)<this.config.providerConcurrency);
-   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),{effort:node?.effort,exclude,quotaGuard:this.guard,profile,weight,tierOverrides:this.config.modelTiers,history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
+   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),{effort:node?.effort,exclude,quotaGuard:this.guard,profile,weight,pinned:this.config.models,overrides:this.overrides(),history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
    const chosen=ranked[0];
    // Check-and-reserve is synchronous (no await since ranking): concurrent calls cannot spend the same remaining quota twice.
-   const reservation=chosen?this.guard.reserve(chosen.provider,this.quota,Date.now(),weight):null;
+   const reservation=chosen?this.guard.reserve(chosen.provider,this.quota,Date.now(),weight,chosen.scope):null;
    if(chosen&&reservation!.id===null){exclude.push(chosen.provider);continue;}
    if(!chosen){if(transientError)throw new Error(transientError);
     const busy=this.caps.filter(c=>!pool.includes(c)).map(c=>({provider:c.provider,state:'busy',reason:'provider concurrency limit reached'}));const all=[...rejected,...busy];
+    // Nothing can ever satisfy this task's capability requirement (not a quota/health condition): fail through the normal error policy.
+    if(all.some(r=>r.state==='no_capable_model')&&all.every(r=>r.state==='no_capable_model'||r.state==='unavailable')){this.store.event(task.id,'routing_unavailable',{node:node?.key||'leader',role,task:{kind:profile.kind,complexity:profile.complexity},required:requirementsOf(profile,node?.effort),rejected:all});throw new Error('No available provider has a model with an established capability for this task. '+all.map(r=>`${r.provider}: ${r.reason}`).join('; '));}
     const payload=JSON.parse(this.store.get(task.id)!.payload);const uncertain=all.some(r=>['unknown','stale','error'].includes(r.state));
     const reason='No provider can start a new call: '+all.map(r=>`${r.provider}: ${r.reason}`).join('; ')+(this.quotaError?`; quota reader error: ${this.quotaError}`:'');
     this.store.event(task.id,'quota_gate',{node:node?.key||role,rejected:all,quotaError:this.quotaError});
-    this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:reason.slice(0,900),waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,uncertain));throw new Deferred('Waiting for provider/quota');}
+    this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:reason.slice(0,900),waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,uncertain,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider/quota');}
    exclude.push(chosen.provider);this.providerActive.set(chosen.provider,(this.providerActive.get(chosen.provider)||0)+1);
-   const configuredModel=this.config.models[chosen.provider];let override=false;if(configuredModel&&this.caps.find(c=>c.provider===chosen.provider)?.models.includes(configuredModel)){chosen.model=configuredModel;override=true;}
-   const sel=chosen.selection;const before=chosen.verdict.remaining;
+   const sel=chosen.selection;const before=chosen.verdict.windows;const beforeRem={five:before.five_hour.remaining,weekly:before.seven_day.remaining};
    const priorProvider=node?.provider;const priorSession=node?.sessionId;const state=this.state(chosen.provider);if(node){node.provider=chosen.provider;node.model=chosen.model||null;node.routing={kind:profile.kind,complexity:profile.complexity,tier:sel.option.tier,effort:sel.option.effort};this.store.saveNode(task.id,node);}
-   this.store.event(task.id,'provider_assigned',{provider:chosen.provider,node:node?.key||'leader',model:chosen.model||'provider default',effort:chosen.effort||'provider default',quotaKnown:chosen.quotaKnown});
-   this.store.event(task.id,'routing_decision',{node:node?.key||'leader',role,task:{kind:profile.kind,complexity:profile.complexity,source:profile.source,why:profile.reasons.slice(0,6)},required:sel.required,chosen:{provider:chosen.provider,model:chosen.model||null,tier:sel.option.tier,tierSource:sel.option.tierSource,effort:sel.option.effort,sentEffort:chosen.effort||null,relativeCost:sel.option.cost,configOverride:override},reason:sel.reason,degraded:sel.degraded,alternatives:sel.alternatives,providersRejected:rejected,
-     quota:{provider:chosen.provider,source:chosen.verdict.source,observedRemainingPercent:chosen.verdict.remaining,fetchedAt:chosen.verdict.fetchedAt,ageMs:chosen.verdict.ageMs,localEstimatePercent:chosen.verdict.estimate,localReservedPercent:chosen.verdict.reserved,projectedPercent:chosen.verdict.projected,stopPercent:this.config.quotaStopPercent}});
+   // The exact provider/model/effort below are what the CLI call receives; the decision record is written from the same object.
+   const call={provider:chosen.provider,model:chosen.model,effort:chosen.effort};
+   this.store.event(task.id,'provider_assigned',{provider:call.provider,node:node?.key||'leader',model:call.model||'provider default',effort:call.effort||'provider default',quotaKnown:chosen.quotaKnown});
+   const win=(w:typeof before.five_hour)=>({state:w.state,observedRemainingPercent:w.remaining,fetchedAt:w.fetchedAt,ageMs:w.ageMs,resetsAt:w.resetsAt,source:w.source,reader:w.reader,localEstimatePercent:w.estimate,localReservedPercent:w.reserved,projectedPercent:w.projected,reason:w.reason});
+   this.store.event(task.id,'routing_decision',{node:node?.key||'leader',role,task:{kind:profile.kind,complexity:profile.complexity,source:profile.source,why:profile.reasons.slice(0,6)},required:sel.required,
+     chosen:{provider:call.provider,model:call.model||null,tier:sel.option.tier,tierConfidence:sel.option.capability.tier.confidence,tierSource:sel.option.capability.tier.source,effort:sel.option.effort,effortSource:sel.option.capability.efforts.source,sentEffort:call.effort||null,relativeCost:sel.option.cost,costSource:sel.option.capability.cost.source,meetsRequirement:sel.option.meetsRequirement,manual:sel.manual||null},
+     reason:sel.reason,uncertainty:sel.uncertainty,alternatives:sel.alternatives,providersRejected:rejected,
+     quota:{provider:call.provider,scope:{key:chosen.scope.key,group:chosen.scope.group,verified:chosen.scope.verified,reason:chosen.scope.reason},source:chosen.verdict.source,observedRemainingPercent:chosen.verdict.remaining,fetchedAt:chosen.verdict.fetchedAt,ageMs:chosen.verdict.ageMs,localEstimatePercent:chosen.verdict.estimate,localReservedPercent:chosen.verdict.reserved,projectedPercent:chosen.verdict.projected,stopPercent:this.config.quotaStopPercent,weeklyStopPercent:this.config.quotaWeeklyStopPercent,windows:{five_hour:win(before.five_hour),seven_day:win(before.seven_day)}}});
    const invocationStarted=Date.now();
    try {
-    const result=await this.executor({id:node?.id||task.id,provider:chosen.provider,cwd:task.cwd,prompt,model:chosen.model,effort:chosen.effort,timeout:this.config.providerTimeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined});
+    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt,model:call.model,effort:call.effort,timeout:this.config.providerTimeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined});
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
     for(const record of usageRecords(chosen.provider,prompt.length,result.text.length,result.usage))this.store.receipt('usage_events',record,task.id);
-    await this.afterCall(task,chosen.provider,before);
+    await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
     if(node)node.sessionId=result.sessionId;return result;
    }catch(e:any){
     if(node&&e.sessionId){node.sessionId=e.sessionId;this.store.saveNode(task.id,node);}
     const error=redact(e.message);const kind=classifyError(error);const payload=JSON.parse(this.store.get(task.id)!.payload);
     this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error});
     // The CLI told us this model takes no --effort: remember it and retry the same provider once without the flag.
-    if(chosen.effort&&/--effort.{0,40}not supported/i.test(error)){const cur=this.state(chosen.provider);this.store.setProvider(chosen.provider,{...cur,noEffort:{...(cur.noEffort||{}),[chosen.model||'']:true}});exclude.splice(exclude.indexOf(chosen.provider),1);i--;continue;}
+    if(call.effort&&/--effort.{0,40}not supported/i.test(error)){const cur=this.state(chosen.provider);this.store.setProvider(chosen.provider,{...cur,noEffort:{...(cur.noEffort||{}),[call.model||'']:true}});exclude.splice(exclude.indexOf(chosen.provider),1);i--;continue;}
     const failures=(state.failures||0)+1;const blockedUntil=Date.now()+(kind==='quota'?60000:kind==='auth'?300000:15000);
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:false,blockedUntil,failures,total:(state.total||0)+1,lastError:kind});
-    if(kind==='quota')await this.afterCall(task,chosen.provider,before);
+    if(kind==='quota')await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
     let diff='';try{diff=execFileSync('git',['diff','--stat'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']});const changed=execFileSync('git',['diff','--name-only'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim().split('\n').filter(Boolean);diff+='\n'+changed.map(f=>'diff --git a/'+f+' b/'+f).join('\n');const untracked=execFileSync('git',['ls-files','--others','--exclude-standard'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();if(untracked)diff+='\nUntracked:\n'+untracked;}catch{}
     const handoff=handoffPackage({...task,payload:JSON.stringify(payload)},node,this.store.nodes(task.id),diff,error);
     this.store.receipt('handoffs',{...handoff,from:chosen.provider,to:null},task.id);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase,sessionId:node?.sessionId||null,handoff});
@@ -143,7 +156,7 @@ export class Coordinator {
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
    }finally{this.guard.release(reservation!.id);this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));}
   }
-  if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true));throw new Deferred('Waiting for provider');
+  if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider');
  }
  async run(task:Task){
   const release=this.locks.acquire(projectRoot(task.cwd),['*'],task.id);if(!release)return;
@@ -172,7 +185,7 @@ export class Coordinator {
       this.store.event(task.id,'parallelism_decision',{slots:0,limiting:plan.limiting,reason:plan.reason,resourceSlots:plan.resourceSlots,quotaSlots:plan.quotaSlots,measurements:plan.measurements});
       if(plan.resourceSlots===0){this.store.patch(task.id,'WAITING_FOR_RESOURCES',{...payload,waitReason:plan.reason},Date.now()+10000);return;}
       const uncertain=plan.measurements.providers.some(p=>['unknown','stale','error'].includes(p.state));
-      this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:plan.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,uncertain));return;
+      this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:plan.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,uncertain,this.config.quotaWeeklyStopPercent));return;
      }
      const batch=readyNodes(nodes,plan.slots);
      const beforeBatch=manifest(projectRoot(task.cwd));this.store.event(task.id,'batch_scheduled',{slots:plan.slots,nodes:batch.map(n=>n.key),parallelism:{limiting:plan.limiting,reason:plan.reason,resourceSlots:plan.resourceSlots,quotaSlots:plan.quotaSlots,providerSlots:plan.providerSlots,measurements:plan.measurements}});

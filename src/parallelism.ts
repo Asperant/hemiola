@@ -1,13 +1,15 @@
 import {capacity,type Resources} from './resources/resource-monitor.js';
 /** Dynamic agent count = min(resource slots, provider quota headroom, ready work, hard cap). Every input is recorded for audit. */
-export type ProviderLoad={provider:string;eligible:boolean;state:string;remaining:number|null;estimate:number;reserved:number;inFlight:number;concurrency:number;reason?:string};
+export type ProviderLoad={provider:string;eligible:boolean;state:string;remaining:number|null;estimate:number;reserved:number;weeklyRemaining?:number|null;weeklyEstimate?:number;weeklyReserved?:number;weeklyStop?:number;inFlight:number;concurrency:number;reason?:string};
 export type ParallelPlan={slots:number;resourceSlots:number;quotaSlots:number;providerSlots:Record<string,number>;limiting:'resources'|'quota'|'ready'|'cap';reason:string;measurements:{cpuRatio:number;freeMemoryMb:number;totalMemoryMb:number;readyNodes:number;maxAgents:number;stopPercent:number;providers:ProviderLoad[]}};
 export function providerHeadroom(p:ProviderLoad,stopPercent:number):number{
  if(!p.eligible)return 0;
  const byConcurrency=Math.max(0,p.concurrency-p.inFlight);
  if(p.remaining===null)return byConcurrency;// only reachable when policy tolerates unknown quota
  const calls=Math.floor((p.remaining-stopPercent-p.reserved)/Math.max(p.estimate,0.01));
- return Math.max(0,Math.min(byConcurrency,calls));
+ // The weekly window limits parallelism too: calls that could exhaust it are not planned.
+ const weekly=p.weeklyRemaining==null?Infinity:Math.floor((p.weeklyRemaining-(p.weeklyStop??0)-(p.weeklyReserved??0))/Math.max(p.weeklyEstimate??0.1,0.01));
+ return Math.max(0,Math.min(byConcurrency,calls,weekly));
 }
 export function planParallelism(input:{resources:Resources;limits:{maxAgents:number;minFreeMemoryMb:number;maxCpuRatio:number;agentMemoryMb:number};readyNodes:number;providers:ProviderLoad[];stopPercent:number}):ParallelPlan{
  const resourceSlots=capacity(input.resources,input.limits);

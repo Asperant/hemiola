@@ -36,6 +36,12 @@ function quotaBar(row){
     h('div',{class:'bar '+cls+(stale?' stale':''),role:'progressbar','aria-valuenow':unknown?null:Math.round(rem),'aria-valuemin':0,'aria-valuemax':100},unknown?null:h('i',{style:null,'data-w':rem})),
     h('small',{class:'muted'},unknown?'Gerçek kota okunamadı; değer tahmin edilmiyor.':`Yenilenme: ${row.resetsAt?fmtTime(row.resetsAt)+' ('+until(row.resetsAt)+')':'bilinmiyor'} · okundu: ${ago(row.fetchedAt)} · ${row.source} · ${row.reader}`));
 }
+const BLOCK={five_hour:'5 saatlik',seven_day:'haftalık'};
+// Yeni çağrı kapısının (5 saatlik ve haftalık pencereler ayrı) sonucu — yönlendirici ile aynı kural.
+function qstat(list,p){const x=(list||[]).find(y=>y.provider===p);if(!x)return null;
+  if(x.usable&&x.allGroupsUsable)return h('span',{class:'pill ok',title:x.reason},'çağrıya açık');
+  if(x.usable)return h('span',{class:'pill warn',title:x.reason},'kısmen açık');
+  return h('span',{class:'pill '+(x.state==='blocked'||x.state==='would_cross'?'bad':'warn'),title:x.reason},(x.blockedBy?BLOCK[x.blockedBy]+' ':'')+(x.state==='blocked'?'kota tükendi/sınırda':x.state==='would_cross'?'kota sınırı aşılabilir':'kota belirsiz'));}
 function fillBars(root){root.querySelectorAll('.bar i[data-w]').forEach(i=>{i.style.width=i.dataset.w+'%';});}
 function usageBar(label,ratio,detail){const pct=Math.round(Math.max(0,Math.min(1,ratio))*100);return h('div',{class:'qrow'},h('div',{class:'row'},h('b',{},label),h('span',{class:'sp'}),h('span',{},detail||pct+'%')),h('div',{class:'bar '+(pct>=85?'bad':pct>=65?'warn':'')},h('i',{'data-w':pct,id:null})));}
 function table(cols,rows,onclick){return h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},cols.map(c=>h('th',{},c)))),h('tbody',{},rows.length?rows.map(r=>h('tr',{class:onclick?'click':null,onclick:onclick?()=>onclick(r):null},r.cells.map(c=>h('td',{},c)))):h('tr',{},h('td',{colspan:cols.length,class:'muted'},'Kayıt yok')))));}
@@ -58,7 +64,7 @@ views.home=async()=>{
     h('div',{class:'grid g3'},['claude','codex','antigravity'].map(p=>{const rows=(byProv[p]||[]).sort((a,b)=>a.window.localeCompare(b.window));const st=o.providers.find(x=>x.provider===p);const cp=caps[p];
       const conn=cp?(cp.available&&cp.health!=='unavailable'?['Bağlı','ok']:['Bağlantı yok','bad']):['Bilinmiyor','unk'];
       const newest=rows.length?Math.max(...rows.map(r=>r.fetchedAt)):null;
-      return h('div',{class:'card'},h('div',{class:'row'},h('h2',{},pname(p)),h('span',{class:'sp'}),h('span',{class:'pill '+conn[1]},conn[0]),st&&st.blockedUntil>Date.now()?h('span',{class:'pill warn'},'geçici engelli'):null),
+      return h('div',{class:'card'},h('div',{class:'row'},h('h2',{},pname(p)),h('span',{class:'sp'}),h('span',{class:'pill '+conn[1]},conn[0]),qstat(o.quotaStatus,p),st&&st.blockedUntil>Date.now()?h('span',{class:'pill warn'},'geçici engelli'):null),
         rows.length?rows.map(quotaBar):h('p',{class:'muted'},'Kota verisi yok — bilinmiyor.'),
         h('small',{class:'muted'},'Son kota okuması: '+(newest?ago(newest):'hiç')+(cp?` · ${cp.version}`:'')));})),
     h('div',{class:'grid g2'},
@@ -120,10 +126,10 @@ views.agents=async()=>{
 views.quota=async()=>{
   const d=await api('/api/quota');const by={};d.rows.forEach(r=>(by[r.provider]??=[]).push(r));
   const hv=await api('/api/health').catch(()=>null);
-  render(h('div',{},h('h1',{},'Kota ve görev devri'),h('p',{class:'sub'},`Kota kararlarını mevcut kota yöneticisi verir; panel yalnızca gösterir. Beş saatlik kalan %${d.stopPercent} veya altındaysa yeni iş başlatılmaz. ${Math.round(d.staleAfterMs/60000)} dakikadan eski okuma güncel sayılmaz.`),
+  render(h('div',{},h('h1',{},'Kota ve görev devri'),h('p',{class:'sub'},`Kota kararlarını mevcut kota yöneticisi verir; panel yalnızca gösterir. Beş saatlik kalan %${d.stopPercent} veya altındaysa yeni iş başlatılmaz; haftalık kota tükendiyse (veya tahmini tüketim tüketebilecekse) de başlatılmaz. ${Math.round(d.staleAfterMs/60000)} dakikadan eski okuma güncel sayılmaz.`),
     h('div',{class:'grid g3'},['claude','codex','antigravity'].map(p=>{const av=d.availability.find(x=>x.provider===p);const rows=(by[p]||[]).sort((a,b)=>a.window.localeCompare(b.window));const hp=hv?.capabilities.find(x=>x.provider===p);
-      return h('div',{class:'card'},h('div',{class:'row'},h('h2',{},pname(p)),h('span',{class:'sp'}),av.available?h('span',{class:'pill ok'},'kullanılabilir'):h('span',{class:'pill warn'},'engelli: '+until(av.blockedUntil))),rows.length?rows.map(quotaBar):h('p',{class:'muted'},'Gerçek kota verisi yok.'),
-        h('small',{class:'muted'},'Bağlantı: '+(hp?hp.health:'bilinmiyor')+(av.lastError?' · son hata türü: '+av.lastError:'')));})),
+      return h('div',{class:'card'},h('div',{class:'row'},h('h2',{},pname(p)),h('span',{class:'sp'}),av.available?h('span',{class:'pill ok'},'sağlayıcı kullanılabilir'):h('span',{class:'pill warn'},'engelli: '+until(av.blockedUntil)),qstat(d.providerStatus,p)),rows.length?rows.map(quotaBar):h('p',{class:'muted'},'Gerçek kota verisi yok.'),
+        h('small',{class:'muted'},'Bağlantı: '+(hp?hp.health:'bilinmiyor')+(av.lastError?' · son hata türü: '+av.lastError:'')),(()=>{const ps=(d.providerStatus||[]).find(y=>y.provider===p);return ps?h('div',{},h('small',{class:'muted'},'Kapı kararı: '+ps.reason),ps.scopes.length>1?h('ul',{},ps.scopes.map(sc=>h('li',{class:'muted'},`grup ${sc.scope}: ${sc.allowed?'açık':'engelli — '+sc.reason}`))):null):null;})());})),
     h('div',{class:'grid g2'},
       h('div',{class:'card'},h('h2',{},'Kota nedeniyle bekleyen görevler'),table(['Görev','Sonraki kontrol','Bekleme','Neden'],d.waiting.map(w=>({cells:[h('a',{href:'#/tasks/'+w.taskId},short(w.prompt,60)),w.nextAt?fmtTime(w.nextAt)+' ('+until(w.nextAt)+')':'—',w.waits,short(w.reason,100)]})))),
       h('div',{class:'card'},h('h2',{},'Kota açılınca devam edecekler'),table(['Görev','Devam zamanı'],d.resume.map(w=>({cells:[h('a',{href:'#/tasks/'+w.taskId},short(w.prompt,60)),until(w.nextAt)]}))))),

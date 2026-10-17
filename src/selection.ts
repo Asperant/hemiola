@@ -1,18 +1,30 @@
-import type {Capability,ModelMeta} from './claw/capability-check.js';
-/** Task-aware model/effort selection: classification -> requirements -> cheapest sufficient supported option. */
+import type {Capability} from './claw/capability-check.js';
+/** Task-aware model/effort selection: classification -> requirements -> cheapest option whose capability is actually established. */
 export type Tier='economy'|'standard'|'strong';
 export type Effort='low'|'medium'|'high';
 export type TaskKind='mechanical'|'summarize'|'classify'|'code'|'debug'|'architecture'|'verify'|'research'|'plan';
 export type TaskProfile={kind:TaskKind;complexity:number;reasons:string[];source:'planner'|'heuristic'|'planner+heuristic'};
 export type Hints={kind?:string;complexity?:number;effort?:string;scopeCount?:number;readOnly?:boolean};
 export type History=(provider:string,model:string,kind:string)=>{n:number;ok:number}|undefined;
-export type Option={provider:string;model:string;tier:Tier;tierSource:string;effort:Effort;sendEffort:Effort|undefined;effortSource:string;cost:number;adjustedCost:number;capable:boolean;history:{n:number;ok:number}|null};
-export type Selection={option:Option;profile:TaskProfile;required:{tier:Tier;effort:Effort};degraded:boolean;reason:string;alternatives:{model:string;effort:Effort;cost:number;capable:boolean}[]};
+
+/** How well a capability fact is established. Names alone never reach 'cli-metadata'. */
+export type Confidence='configured'|'cli-metadata'|'estimated'|'unknown';
+export type ModelOverride={tier?:Tier;efforts?:Effort[];cost?:number};
+export type ModelCapability={
+ provider:string;model:string;label?:string;
+ tier:{value:Tier|null;source:string;confidence:Confidence};
+ efforts:{values:Effort[];control:'flag'|'model-id'|'none';source:string;confidence:Confidence};
+ cost:{tierCost:number;source:string};
+};
+export type Option={provider:string;model:string;capability:ModelCapability;tier:Tier|null;effort:Effort|null;sendEffort:Effort|undefined;cost:number;adjustedCost:number;meetsRequirement:boolean;history:{n:number;ok:number}|null;uncertainty:string[]};
+export type Selection={option:Option;profile:TaskProfile;required:{tier:Tier;effort:Effort};reason:string;uncertainty:string[];manual?:{requested:string;applied:boolean;meetsRequirement?:boolean;reason:string};alternatives:{model:string;effort:Effort|null;cost:number;meetsRequirement:boolean}[]};
+export type Selections={selections:Selection[];required:{tier:Tier;effort:Effort};unmet:string;manual?:Selection['manual']};
 
 const RANK:Record<Tier,number>={economy:1,standard:2,strong:3};
 const EFFORT_RANK:Record<Effort,number>={low:1,medium:2,high:3};
 const TIER_COST:Record<Tier,number>={economy:1,standard:3,strong:8};
 const EFFORT_COST:Record<Effort,number>={low:1,medium:1.6,high:2.5};
+const UNCERTAINTY:Record<Confidence,number>={configured:1,'cli-metadata':1,estimated:1.1,unknown:1.5};
 const BASE:Record<TaskKind,number>={mechanical:1,classify:1,summarize:2,verify:2,research:3,code:3,plan:3,debug:4,architecture:5};
 const FLOOR:Partial<Record<TaskKind,number>>={architecture:4,debug:3};
 const KINDS=Object.keys(BASE) as TaskKind[];
@@ -51,55 +63,98 @@ export function requirements(profile:TaskProfile,plannerEffort?:string):{tier:Ti
  return {tier,effort};
 }
 
-export function modelTier(provider:string,model:string,meta?:ModelMeta,overrides:Record<string,string>={}):{tier:Tier;source:string}{
- const o=overrides[model];if(o==='economy'||o==='standard'||o==='strong')return {tier:o,source:'config override'};
+/** Capability record for one model. Verified CLI metadata, configuration, name-based estimates and unknowns are kept apart. */
+export function describeModel(cap:Capability,model:string,overrides:Record<string,ModelOverride>={}):ModelCapability{
+ const meta=cap.metadata?.[model];const ov=overrides[model];
+ let tier:ModelCapability['tier']={value:null,source:'no metadata and no recognizable name',confidence:'unknown'};
  const d=meta?.description||'';
- if(d){
-  if(/frontier|most demanding|strongest|flagship/i.test(d))return {tier:'strong',source:'CLI metadata description'};
-  if(/affordable|easier tasks|fast and efficient|lightweight|\bsmall\b/i.test(d))return {tier:'economy',source:'CLI metadata description'};
-  if(/balanced|workhorse|straightforward|everyday/i.test(d))return {tier:'standard',source:'CLI metadata description'};
- }
- if(/haiku|flash|luna|mini|nano|lite/i.test(model))return {tier:'economy',source:'model-name pattern'};
- if(/opus|astra|\bpro\b|ultra|-max/i.test(model))return {tier:'strong',source:'model-name pattern'};
- if(/sonnet|terra|\bsol\b|-sol|oss|medium/i.test(model))return {tier:'standard',source:'model-name pattern'};
- return {tier:'standard',source:'assumed (no metadata)'};
-}
-
-/** Antigravity encodes reasoning effort in the model id (…-low|medium|high); other providers take an effort flag. */
-function effortChoices(cap:Capability,model:string,noEffort?:(provider:string,model:string)=>boolean):{effort:Effort;send:Effort|undefined;source:string}[]{
+ if(ov?.tier)tier={value:ov.tier,source:'configuration (modelCapabilities/modelTiers)',confidence:'configured'};
+ else if(/frontier|most demanding|strongest|flagship/i.test(d))tier={value:'strong',source:'CLI-provided model description',confidence:'cli-metadata'};
+ else if(/affordable|easier tasks|fast and efficient|lightweight|\bsmall\b/i.test(d))tier={value:'economy',source:'CLI-provided model description',confidence:'cli-metadata'};
+ else if(/balanced|workhorse|straightforward|everyday/i.test(d))tier={value:'standard',source:'CLI-provided model description',confidence:'cli-metadata'};
+ else if(/haiku|flash|luna|mini|nano|lite/i.test(model))tier={value:'economy',source:'ESTIMATE from model name',confidence:'estimated'};
+ else if(/opus|astra|\bpro\b|ultra|-max/i.test(model))tier={value:'strong',source:'ESTIMATE from model name',confidence:'estimated'};
+ else if(/sonnet|terra|\bsol\b|-sol|oss|medium/i.test(model))tier={value:'standard',source:'ESTIMATE from model name',confidence:'estimated'};
  const variant=/-(low|medium|high)$/.exec(model)?.[1] as Effort|undefined;
- if(variant)return [{effort:variant,send:undefined,source:'effort encoded in model id'}];
+ let efforts:ModelCapability['efforts'];
+ if(ov?.efforts)efforts={values:ov.efforts,control:variant?'model-id':cap.provider==='antigravity'?'none':'flag',source:'configuration',confidence:'configured'};
+ else if(variant)efforts={values:[variant],control:'model-id',source:'effort level is part of the CLI model id',confidence:'cli-metadata'};
  // Observed in real use: `agy --effort` is rejected for models without an effort variant, so it is never sent for Antigravity.
- if(cap.provider==='antigravity')return [{effort:'medium',send:undefined,source:'Antigravity models take no effort flag'}];
- if(noEffort?.(cap.provider,model))return [{effort:'medium',send:undefined,source:'provider rejected --effort for this model earlier'}];
- const supported=(cap.metadata?.[model]?.efforts?.length?cap.metadata[model]!.efforts!:cap.efforts).filter(e=>e in EFFORT_RANK) as Effort[];
- if(supported.length)return supported.map(e=>({effort:e,send:e,source:cap.metadata?.[model]?.efforts?.length?'CLI per-model levels':'CLI supported levels'}));
- return [{effort:'medium',send:undefined,source:'provider default (no effort control)'}];
+ else if(cap.provider==='antigravity')efforts={values:[],control:'none',source:'Antigravity models without an effort variant take no effort flag',confidence:'cli-metadata'};
+ else if(meta?.efforts?.length)efforts={values:meta.efforts.filter(e=>e in EFFORT_RANK) as Effort[],control:'flag',source:'CLI per-model reasoning levels',confidence:'cli-metadata'};
+ else if(cap.efforts.length)efforts={values:cap.efforts.filter(e=>e in EFFORT_RANK) as Effort[],control:'flag',source:'CLI help (--effort levels)',confidence:'cli-metadata'};
+ else efforts={values:[],control:'none',source:'no effort control reported by the CLI',confidence:'unknown'};
+ const tierCost=ov?.cost??TIER_COST[tier.value??'standard'];
+ return {provider:cap.provider,model,label:meta?.description,tier,efforts,cost:{tierCost,source:ov?.cost!==undefined?'configuration':tier.value?'default relative table':'assumed standard-tier cost (tier unknown)'}};
 }
 
-export function selectOption(cap:Capability,profile:TaskProfile,ctx:{requestedModel?:string;plannerEffort?:string;history?:History;tierOverrides?:Record<string,string>;noEffort?:(provider:string,model:string)=>boolean}={}):Selection|null{
- const required=requirements(profile,ctx.plannerEffort);
- const pool=ctx.requestedModel&&cap.models.includes(ctx.requestedModel)?[ctx.requestedModel]:cap.models;
- const options:Option[]=[];
- for(const model of pool)for(const e of effortChoices(cap,model,ctx.noEffort)){
-  const {tier,source}=modelTier(cap.provider,model,cap.metadata?.[model],ctx.tierOverrides);
-  const hist=ctx.history?.(cap.provider,model,profile.kind)??null;
-  const rate=((hist?.ok??0)+1.6)/((hist?.n??0)+2);// prior 0.8; unproven models are neither favoured nor banned
-  const cost=TIER_COST[tier]*EFFORT_COST[e.effort];
-  const proven=!(hist&&hist.n>=3&&hist.ok/hist.n<0.4);
-  options.push({provider:cap.provider,model,tier,tierSource:source,effort:e.effort,sendEffort:e.send,effortSource:e.source,cost,adjustedCost:cost/Math.max(rate,.2),capable:RANK[tier]>=RANK[required.tier]&&EFFORT_RANK[e.effort]>=EFFORT_RANK[required.effort]&&proven,history:hist});
- }
- if(!options.length){
-  // Provider exposes no model list: use provider defaults; nothing is assumed about them.
-  const e=cap.efforts.find(x=>x===required.effort)as Effort|undefined;
-  const option:Option={provider:cap.provider,model:'',tier:'standard',tierSource:'provider default model (unknown)',effort:required.effort,sendEffort:e,effortSource:e?'CLI supported levels':'provider default',cost:TIER_COST.standard*EFFORT_COST[required.effort],adjustedCost:TIER_COST.standard*EFFORT_COST[required.effort],capable:true,history:null};
-  return {option,profile,required,degraded:false,reason:`${profile.kind}/c${profile.complexity}: provider default model (no model list discovered)`,alternatives:[]};
- }
- const capable=options.filter(o=>o.capable).sort((a,b)=>a.adjustedCost-b.adjustedCost||a.cost-b.cost);
- const fallback=[...options].sort((a,b)=>RANK[b.tier]-RANK[a.tier]||EFFORT_RANK[b.effort]-EFFORT_RANK[a.effort]||a.cost-b.cost);
- const option=(capable[0]??fallback[0])!;const degraded=!capable.length;
- const reason=degraded
-  ?`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}, but ${cap.provider} offers at best ${option.tier}/${option.effort}; using strongest available`
-  :`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}; ${option.model} ${option.tier}/${option.effort} is the cheapest sufficient supported option (relative cost ${option.cost.toFixed(1)}${option.history?`, verified history ${option.history.ok}/${option.history.n}`:''})`;
- return {option,profile,required,degraded,reason,alternatives:options.filter(o=>o!==option).sort((a,b)=>a.adjustedCost-b.adjustedCost).slice(0,3).map(o=>({model:o.model,effort:o.effort,cost:o.cost,capable:o.capable}))};
+type Ctx={requestedModel?:string;plannerEffort?:string;history?:History;overrides?:Record<string,ModelOverride>;noEffort?:(provider:string,model:string)=>boolean};
+
+function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{tier:Tier;effort:Effort},ctx:Ctx):Option[]{
+ const c=describeModel(cap,model,ctx.overrides);const hist=ctx.history?.(cap.provider,model,profile.kind)??null;
+ const rate=((hist?.ok??0)+1.6)/((hist?.n??0)+2);// prior 0.8; unproven models are neither favoured nor banned
+ const proven=!(hist&&hist.n>=3&&hist.ok/hist.n<0.4);
+ const noFlag=c.efforts.control==='flag'&&ctx.noEffort?.(cap.provider,model);
+ const efforts:(Effort|null)[]=c.efforts.control==='none'||noFlag||!c.efforts.values.length?[null]:c.efforts.values;
+ return efforts.map(effort=>{
+  const uncertainty:string[]=[];
+  const tierOk=required.tier==='economy'||(c.tier.value!==null&&RANK[c.tier.value]>=RANK[required.tier]);
+  const effortControlled=effort!==null&&!noFlag;
+  const effortOk=effort===null||EFFORT_RANK[effort]>=EFFORT_RANK[required.effort];
+  if(c.tier.value===null)uncertainty.push(`capability of ${model} is unverified (${c.tier.source}); acceptable only because the task needs just the economy tier`);
+  else if(c.tier.confidence==='estimated')uncertainty.push(`tier ${c.tier.value} of ${model} is an ESTIMATE from its name, not provider-verified`);
+  if(effort===null)uncertainty.push(`no effort control (${noFlag?'provider rejected --effort for this model':c.efforts.source}): required effort ${required.effort} cannot be enforced`);
+  else if(c.efforts.control==='model-id')uncertainty.push(`effort ${effort} comes from the model id; no flag is sent`);
+  const costEffort:Effort=effort??'medium';const cost=c.cost.tierCost*EFFORT_COST[costEffort];
+  const confidence:Confidence=c.tier.value===null?'unknown':c.tier.confidence;
+  return {provider:cap.provider,model,capability:c,tier:c.tier.value,effort,sendEffort:effortControlled&&c.efforts.control==='flag'?effort!:undefined,cost,adjustedCost:cost/Math.max(rate,.2)*UNCERTAINTY[confidence]*(effort===null&&required.effort==='high'?1.5:effort===null&&required.effort==='medium'?1.25:1),meetsRequirement:tierOk&&effortOk&&proven,history:hist,uncertainty};
+ });
 }
+
+const describeOption=(o:Option)=>`${o.model} (${o.tier??'unknown tier'}${o.capability.tier.confidence==='estimated'?' [estimated]':''}${o.effort?'/'+o.effort:'/no effort control'})`;
+
+/**
+ * All usable options for a provider, cheapest first. Manual (pinned) models are honoured exactly; their effort and cost are recomputed.
+ * Without a capable option the result is empty and `unmet` says why (no silent degradation to a weaker or unverified model).
+ */
+export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Selections{
+ const required=requirements(profile,ctx.plannerEffort);
+ const toSelection=(option:Option,all:Option[],manual?:Selection['manual'])=>{
+  const reason=manual?.applied
+   ?`manual model ${option.model} is configured: honoured exactly; ${option.effort?`effort ${option.effort}`:'no effort flag'} chosen for ${profile.kind}/c${profile.complexity} (needs ${required.tier}/${required.effort}), relative cost ${option.cost.toFixed(1)}${option.meetsRequirement?'':'; BELOW the verified requirement for this task'}`
+   :`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}; ${describeOption(option)} is the cheapest option whose capability is established (relative cost ${option.cost.toFixed(1)}${option.history?`, verified history ${option.history.ok}/${option.history.n}`:''})`;
+  return {option,profile,required,reason,uncertainty:option.uncertainty,manual,alternatives:all.filter(o=>o!==option).sort((a,b)=>Number(b.meetsRequirement)-Number(a.meetsRequirement)||a.adjustedCost-b.adjustedCost).slice(0,3).map(o=>({model:o.model,effort:o.effort,cost:o.cost,meetsRequirement:o.meetsRequirement}))} as Selection;
+ };
+ let manual:Selection['manual']|undefined;
+ if(ctx.requestedModel){
+  if(cap.models.includes(ctx.requestedModel)){
+   const opts=buildOptions(cap,ctx.requestedModel,profile,required,ctx);
+   const effortFit=opts.filter(o=>o.effort===null||EFFORT_RANK[o.effort]>=EFFORT_RANK[required.effort]).sort((a,b)=>a.cost-b.cost);
+   const best=effortFit[0]??[...opts].sort((a,b)=>EFFORT_RANK[b.effort??'medium']-EFFORT_RANK[a.effort??'medium'])[0]!;
+   const tierOk=required.tier==='economy'||(best.tier!==null&&RANK[best.tier]>=RANK[required.tier]);
+   const effortOk=best.effort===null||EFFORT_RANK[best.effort]>=EFFORT_RANK[required.effort];
+   best.meetsRequirement=tierOk&&effortOk;
+   if(!tierOk)best.uncertainty.push(`manual model tier ${best.tier??'unknown'} is below the ${required.tier} tier this task needs`);
+   manual={requested:ctx.requestedModel,applied:true,meetsRequirement:best.meetsRequirement,reason:'model fixed by configuration'};
+   return {selections:[toSelection(best,opts,manual)],required,unmet:'',manual};
+  }
+  manual={requested:ctx.requestedModel,applied:false,reason:`configured model "${ctx.requestedModel}" is not offered by the ${cap.provider} CLI (${cap.models.length} discovered models); automatic selection used`};
+ }
+ const all=cap.models.flatMap(m=>buildOptions(cap,m,profile,required,ctx));
+ if(!cap.models.length){
+  const detail=`${cap.provider} exposes no model list: provider-default model capability is unknown`;
+  if(required.tier!=='economy')return {selections:[],required,unmet:`${detail}, but the task needs ${required.tier}`,manual};
+  const option:Option={provider:cap.provider,model:'',capability:{provider:cap.provider,model:'',tier:{value:null,source:'provider default model',confidence:'unknown'},efforts:{values:[],control:'none',source:'unknown',confidence:'unknown'},cost:{tierCost:TIER_COST.standard,source:'assumed'}},tier:null,effort:null,sendEffort:undefined,cost:TIER_COST.standard,adjustedCost:TIER_COST.standard*UNCERTAINTY.unknown,meetsRequirement:true,history:null,uncertainty:[detail+'; used only because the task needs just the economy tier']};
+  return {selections:[toSelection(option,[option],manual)],required,unmet:'',manual};
+ }
+ const ok=all.filter(o=>o.meetsRequirement).sort((a,b)=>a.adjustedCost-b.adjustedCost||a.cost-b.cost);
+ if(!ok.length){
+  const best=[...all].sort((a,b)=>RANK[b.tier??'economy']-RANK[a.tier??'economy']||EFFORT_RANK[b.effort??'low']-EFFORT_RANK[a.effort??'low'])[0]!;
+  const unknown=all.filter(o=>o.tier===null).map(o=>o.model);
+  return {selections:[],required,manual,unmet:`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}, but no ${cap.provider} model has an established capability for it (best: ${describeOption(best)}${unknown.length?`; capability unverified for ${[...new Set(unknown)].join(', ')}`:''}); set modelCapabilities to declare a model's tier`};
+ }
+ return {selections:ok.map(o=>toSelection(o,all,manual)),required,unmet:'',manual};
+}
+
+/** Cheapest established option for the provider, or null. */
+export function selectOption(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Selection|null{return selectOptions(cap,profile,ctx).selections[0]??null;}

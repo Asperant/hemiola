@@ -1,28 +1,40 @@
 import type {Capability} from './claw/capability-check.js';
 import type {Snapshot,Provider} from './quota/cclimits-adapter.js';
-import {evaluateQuota,type QuotaGuard,type QuotaPolicy,type QuotaVerdict} from './quota/quota-guard.js';
-import {selectOption,type TaskProfile,type History,type Selection} from './selection.js';
+import {evaluateQuota,type QuotaGuard,type QuotaPolicy,type QuotaVerdict,type QuotaScope} from './quota/quota-guard.js';
+import {resolveQuotaScope} from './quota/quota-groups.js';
+import {selectOptions,type TaskProfile,type History,type Selection,type ModelOverride} from './selection.js';
 export const DEFAULT_STOP_PERCENT=5;
-export type RouteOptions={effort?:string;model?:string;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number;requireKnownQuota?:boolean;quotaGuard?:QuotaGuard;staleMs?:number;profile?:TaskProfile;history?:History;tierOverrides?:Record<string,string>;weight?:number;noEffort?:(provider:string,model:string)=>boolean};
-export type Choice={provider:Provider;score:number;model:string|undefined;effort:string|undefined;quotaKnown:boolean;selection:Selection;verdict:QuotaVerdict};
+export type RouteOptions={effort?:string;model?:string;pinned?:Record<string,string>;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number;requireKnownQuota?:boolean;quotaGuard?:QuotaGuard;staleMs?:number;profile?:TaskProfile;history?:History;overrides?:Record<string,ModelOverride>;weight?:number;noEffort?:(provider:string,model:string)=>boolean};
+export type Choice={provider:Provider;score:number;model:string|undefined;effort:string|undefined;quotaKnown:boolean;selection:Selection;verdict:QuotaVerdict;scope:QuotaScope};
 export type Rejection={provider:Provider;state:string;reason:string};
 const DEFAULT_PROFILE:TaskProfile={kind:'code',complexity:3,reasons:['no task profile supplied'],source:'heuristic'};
 export function policyOf(options:RouteOptions):QuotaPolicy{return options.quotaGuard?.policy??{stopPercent:options.stopPercent??DEFAULT_STOP_PERCENT,staleMs:options.staleMs??60000,requireKnown:options.requireKnownQuota??true,defaultEstimate:0.5};}
-/** Evaluates every provider for the task: quota gate first (observed vs estimated kept apart), then model/effort selection and scoring. */
+/**
+ * Evaluates every provider for the task. Per provider the capable options are tried cheapest-first; each is gated against the quota
+ * pool it actually draws from (5h and weekly windows separately; Antigravity groups matched only through CLI-verifiable metadata).
+ */
 export function rankProviders(caps:Capability[],quota:Snapshot[],state:(p:Provider)=>any,options:RouteOptions={}):{ranked:Choice[];rejected:Rejection[]}{
  const now=options.now||Date.now();const policy=policyOf(options);const profile=options.profile??DEFAULT_PROFILE;const rejected:Rejection[]=[];const ranked:Choice[]=[];
  for(const c of caps){
   if(!c.available||!c.fullAccess||c.health==='unavailable'||options.exclude?.includes(c.provider)){rejected.push({provider:c.provider,state:'unavailable',reason:!c.available?'CLI unavailable':!c.fullAccess?'no full-access mode':c.health==='unavailable'?'not authenticated':'excluded for this call'});continue;}
   if(state(c.provider).blockedUntil>now){rejected.push({provider:c.provider,state:'blocked',reason:'temporarily blocked after errors'});continue;}
-  const verdict=options.quotaGuard?options.quotaGuard.verdict(c.provider,quota,now,options.weight):evaluateQuota(c.provider,quota,policy,now,{});
-  if(!verdict.allowed){rejected.push({provider:c.provider,state:verdict.state,reason:verdict.reason});continue;}
-  const selection=selectOption(c,profile,{requestedModel:options.model,plannerEffort:options.effort,history:options.history,tierOverrides:options.tierOverrides,noEffort:options.noEffort});if(!selection)continue;
+  const {selections,unmet}=selectOptions(c,profile,{requestedModel:options.pinned?.[c.provider]??options.model,plannerEffort:options.effort,history:options.history,overrides:options.overrides,noEffort:options.noEffort});
+  if(!selections.length){rejected.push({provider:c.provider,state:'no_capable_model',reason:unmet});continue;}
+  let chosen:{selection:Selection;verdict:QuotaVerdict;scope:QuotaScope}|null=null;let firstFail:{verdict:QuotaVerdict;model:string}|null=null;
+  for(const selection of selections){
+   const scope=resolveQuotaScope(c.provider,selection.option.model,c.metadata?.[selection.option.model]?.description,quota);
+   const verdict=options.quotaGuard?options.quotaGuard.verdict(c.provider,quota,now,options.weight,scope):evaluateQuota(c.provider,quota,policy,now,{scope});
+   if(verdict.allowed){chosen={selection,verdict,scope};break;}
+   firstFail??={verdict,model:selection.option.model};
+  }
+  if(!chosen){rejected.push({provider:c.provider,state:firstFail!.verdict.state,reason:`${firstFail!.model||'default model'}: ${firstFail!.verdict.reason}${firstFail!.verdict.scope.verified&&firstFail!.verdict.scope.group?` [quota group ${firstFail!.verdict.scope.group}]`:''}`});continue;}
+  const {selection,verdict,scope}=chosen;
   const observed=verdict.remaining!==null?verdict.remaining/100:.25;
   const history=state(c.provider);const efficiency=1/(1+(history.avgTokens||2000)/8000);const active=options.active?.(c.provider)||0;const latency=.5/(1+active)+.5/(1+(history.avgLatencyMs||5000)/10000);
   const economy=1/(1+Math.log2(1+selection.option.adjustedCost));
-  const fit=selection.degraded?.5:1;
+  const fit=selection.option.meetsRequirement?1:.5;
   const score=.25*fit+.15*economy+.20*observed+.20*(options.success?.(c.provider)??.5)+.10*efficiency+.10*latency;
-  ranked.push({provider:c.provider,score,model:selection.option.model||undefined,effort:selection.option.sendEffort,quotaKnown:verdict.source==='observed',selection,verdict});
+  ranked.push({provider:c.provider,score,model:selection.option.model||undefined,effort:selection.option.sendEffort,quotaKnown:verdict.source==='observed',selection,verdict,scope});
  }
  return {ranked:ranked.sort((a,b)=>b.score-a.score),rejected};
 }
@@ -32,9 +44,20 @@ export function classifyError(error:string):'quota'|'auth'|'transient'|'permanen
  if(/not logged|unauth|authenticat|expired.{0,10}token|\b401\b|\b403\b/i.test(error))return 'auth';
  if(/timeout|ECONN|network|\b50[0234]\b|temporar/i.test(error))return 'transient';return 'permanent';
 }
-/** Known reset => wait for it (but keep re-checking at backoff pace if some provider's quota is merely uncertain); otherwise bounded exponential backoff. */
-export function nextQuotaCheck(quota:Snapshot[],attempt=0,now=Date.now(),stopPercent=DEFAULT_STOP_PERCENT,uncertain=false){
+/**
+ * Next time worth re-checking. A provider (or Antigravity group) that is blocked by one or both windows becomes usable only when
+ * ALL its blocking windows have reset; windows without a known reset fall back to bounded exponential backoff.
+ * `uncertain` = some other provider is merely unknown/stale: keep re-checking at backoff pace as well.
+ */
+export function nextQuotaCheck(quota:Snapshot[],attempt=0,now=Date.now(),stopPercent=DEFAULT_STOP_PERCENT,uncertain=false,weeklyStop=0){
  const backoff=now+Math.min(900000,15000*2**Math.min(attempt,6));
- const resets=quota.filter(q=>q.remaining!==null&&(q.remaining<=0||(q.window.endsWith('five_hour')&&q.remaining<=stopPercent))&&q.resetsAt&&q.resetsAt>now).map(q=>q.resetsAt!);
+ const pools=new Map<string,{reset:number|null;blocked:boolean}>();
+ for(const q of quota){
+  const kind=q.window.endsWith('five_hour')?'five_hour':q.window.endsWith('seven_day')?'seven_day':null;if(!kind||q.remaining===null)continue;
+  const blocking=kind==='five_hour'?q.remaining<=Math.max(stopPercent,0):q.remaining<=weeklyStop;if(!blocking)continue;
+  const pool=q.provider+'|'+(q.window.includes(':')?q.window.split(':')[0]:'*');const cur=pools.get(pool)??{reset:0,blocked:true};
+  cur.reset=cur.reset===null||!q.resetsAt||q.resetsAt<=now?null:Math.max(cur.reset,q.resetsAt);pools.set(pool,cur);
+ }
+ const resets=[...pools.values()].filter(p=>p.reset!==null&&p.reset>now).map(p=>p.reset!);
  if(!resets.length)return backoff;const reset=Math.min(...resets)+1000;return uncertain?Math.min(reset,backoff):reset;
 }

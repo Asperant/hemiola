@@ -16,7 +16,7 @@ import type {Provider,Snapshot} from '../src/quota/cclimits-adapter.js';
 const source=resolve(fileURLToPath(new URL('../..',import.meta.url)));
 const TOKEN='a'.repeat(64);
 const caps:Capability[]=(['claude','codex','antigravity'] as Provider[]).map(provider=>({provider,available:true,version:'test',efforts:['low','high'],models:['supported'],fullAccess:true,health:'healthy'}));
-const config=()=>schema.parse({maxAgents:2,maxCpuRatio:1,minFreeMemoryMb:128,agentMemoryMb:64,quotaTtlMs:1000,maxRetries:1,requireKnownQuota:false});
+const config=()=>schema.parse({maxAgents:2,maxCpuRatio:1,minFreeMemoryMb:128,agentMemoryMb:64,quotaTtlMs:1000,maxRetries:1,requireKnownQuota:false,modelCapabilities:{supported:{tier:'strong'}}});
 const resources=()=>({cpuRatio:.25,freeMemoryMb:4000,totalMemoryMb:8000});
 
 async function setup(t:any,extra:Record<string,unknown>={}){
