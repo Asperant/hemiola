@@ -1,0 +1,5 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {mergeQuotaObservations} from '../src/quota/quota-monitor.js';import type {Snapshot} from '../src/quota/cclimits-adapter.js';
+const snapshot=(provider:Snapshot['provider'],remaining:number|null,freshness:Snapshot['freshness']='fresh'):Snapshot=>({provider,window:'five_hour',remaining,freshness,source:'observed',resetsAt:null,fetchedAt:Date.now()});
+test('native agy observations replace failed legacy quota while preserving Claude and Codex',()=>{const result=mergeQuotaObservations([snapshot('claude',90),snapshot('codex',50),snapshot('antigravity',null,'error')],[snapshot('antigravity',75)]);assert.equal(result.length,3);assert.equal(result.find(q=>q.provider==='antigravity')?.remaining,75);assert.equal(result.find(q=>q.provider==='codex')?.remaining,50);});
+test('native quota failure preserves working legacy observations and otherwise remains unavailable',()=>{assert.equal(mergeQuotaObservations([snapshot('antigravity',40)],[snapshot('antigravity',null,'error')])[0]?.remaining,40);assert.equal(mergeQuotaObservations([],[snapshot('antigravity',null,'error')])[0]?.remaining,null);});

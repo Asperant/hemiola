@@ -1,3 +1,4 @@
+import {subscriptionEnv} from '../security.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -125,7 +126,7 @@ export function parseQuota(input: unknown, now = Date.now(), ttlMs = 60_000): Sn
 export async function readQuota(command: string, now = Date.now()): Promise<Snapshot[]> {
   try {
     const { stdout } = await execute(command, ['--json', '--claude', '--codex', '--antigravity', '--no-cache-write', '--no-stale-fallback'], {
-      timeout: 45_000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8', killSignal: 'SIGKILL',
+      timeout: 45_000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8', env:subscriptionEnv(), killSignal: 'SIGKILL',
     });
     return parseQuota(JSON.parse(stdout), now);
   } catch {

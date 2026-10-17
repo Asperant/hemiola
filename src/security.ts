@@ -1,3 +1,5 @@
+import {existsSync} from 'node:fs';
+import {managedBinDirectory} from './providers/provider-command.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const exec = promisify(execFile);
@@ -9,6 +11,7 @@ export function subscriptionEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BEARER|BASE_URL|GOOGLE_APPLICATION_CREDENTIALS|CLAUDE_CODE_USE_(?:BEDROCK|VERTEX|FOUNDRY))$/.test(key)) delete env[key];
   delete env.CLAUDECODE;
+  const managed=managedBinDirectory();if(existsSync(managed))env.PATH=managed+':'+(env.PATH||'/usr/bin:/bin');
   return env;
 }
 export async function command(bin:string,args:string[],cwd?:string,timeout=15000) {

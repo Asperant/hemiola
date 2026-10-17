@@ -19,3 +19,7 @@ Statuses describe remaining exposure, not feature completeness. Revisit affected
 Project-specific details stay here under Project Memory Sync Rules. Reusable quota-evidence and crash-reconciliation lessons may be summarized in project memory; this review does not modify the vault.
 
 Update startup uses an external stable launcher and stable WorkingDirectory, tested by launching against a missing-source fixture. Default configPath is passed to backup. Batch-union write scope validation and canonical alias/subdirectory locks are verified; they do not create OS isolation.
+
+## Follow-up mitigations — 2026-10-18
+
+The earlier quota/sudo/global-update rows are historical: native agy /usage now supplies real 5h/weekly resets; exact root helper operations are available; all three managed CLI adoptions passed. General root remains unavailable. Managed releases retain disk usage and official vendor trust dependencies. Maintenance marker startup is cooperative, not an atomic shared task/activation kernel transaction. Fixed apt timeout may require dpkg inspection; arbitrary repair is not exposed. Zero-inference health does not prove newly generated model answers. See followup-review.md and provider-cli-activation.json.

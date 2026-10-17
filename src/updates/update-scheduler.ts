@@ -1,12 +1,15 @@
 import { execFile } from 'node:child_process';
 import { readFile, mkdir, writeFile, access, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import {withMaintenance} from './maintenance.js';
+import {providerCommand} from '../providers/provider-command.js';
+import {updateProviderClis} from './provider-updates.js';
 import { stagedUpdate } from './update-manager.js';
 import { parseQuota } from '../quota/cclimits-adapter.js';
 
 export type UpdateRunner = (command: string, args: string[], cwd: string, timeoutMs: number, env?: NodeJS.ProcessEnv) => Promise<{code:number;stdout:string}>;
 const execute: UpdateRunner = (command, args, cwd, timeoutMs, env) => new Promise(done => {
-  execFile(command, args, { cwd, timeout: timeoutMs, killSignal: 'SIGKILL', encoding: 'utf8', maxBuffer: 2 * 1024 * 1024, env: { ...process.env, ...env, npm_config_update_notifier: 'false' } }, (error, stdout) => done({ code: error ? 1 : 0, stdout: stdout ?? '' }));
+  execFile(['claude','codex','agy'].includes(command)?providerCommand(command==='agy'?'antigravity':command as 'claude'|'codex'):command, args, { cwd, timeout: timeoutMs, killSignal: 'SIGKILL', encoding: 'utf8', maxBuffer: 2 * 1024 * 1024, env: { ...process.env, ...env, npm_config_update_notifier: 'false' } }, (error, stdout) => done({ code: error ? 1 : 0, stdout: stdout ?? '' }));
 });
 const exact = /^\d+\.\d+\.\d+$/;
 function newer(candidate: string, current: string) {
@@ -19,7 +22,7 @@ export interface DependencyUpdate { name:string; current:string; latest:string|n
 export interface UpdateCheck {
   checkedAt:number;
   dependencies: DependencyUpdate[];
-  cli: {command:string;available:boolean;version:string|null;updateStatus:'blocked';reason:string}[];
+  cli: {command:string;available:boolean;version:string|null;updateStatus:'supported'|'managed'|'blocked';reason:string}[];
 }
 /** Only official registry metadata is read. Provider CLI binaries are never changed by this routine. */
 export async function checkUpdates(source: string, runner: UpdateRunner = execute): Promise<UpdateCheck> {
@@ -38,14 +41,15 @@ export async function checkUpdates(source: string, runner: UpdateRunner = execut
   }));
   const cli = await Promise.all(['claude', 'codex', 'agy'].map(async command => {
     const result = await runner(command, ['--version'], source, 15_000);
-    return { command, available: result.code === 0, version: result.code === 0 ? result.stdout.match(/\b\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?\b/)?.[0] ?? null : null, updateStatus: 'blocked' as const, reason: 'Automatic global CLI update disabled: official installation channel and noninteractive update contract require independent verification' };
+    return { command, available: result.code === 0, version: result.code === 0 ? result.stdout.match(/\b\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?\b/)?.[0] ?? null : null, updateStatus: 'supported' as const, reason: 'Official verified artifacts staged privately; authentication, capabilities, quota and suite gates precede atomic activation; global binaries preserved' };
   }));
   return { checkedAt: Date.now(), dependencies, cli };
 }
-export interface ScheduledUpdateResult { status:'activated'|'rolled_back'|'up_to_date'|'blocked'; backup?:string; error?:string; check:UpdateCheck; validation?:{doctor:boolean;quotaSchema:boolean} }
+export interface ScheduledUpdateResult { status:'activated'|'rolled_back'|'up_to_date'|'blocked'|'partial'; restartRequired?:boolean;cliUpdates?:any; backup?:string; error?:string; check:UpdateCheck; validation?:{doctor:boolean;quotaSchema:boolean} }
 
 /** The service calls this on its configured weekly cadence, only while idle. */
-export async function runScheduledUpdate(options: { source:string; stateDir:string; configPath?:string; store?:{receipt:(table:'updates',payload:unknown)=>void}; runner?:UpdateRunner }): Promise<ScheduledUpdateResult> {
+export async function runScheduledUpdate(options: { source:string; stateDir:string; configPath?:string; store?:{receipt:(table:'updates',payload:unknown)=>void}; runner?:UpdateRunner;providerUpdater?:(validateSuite:()=>Promise<boolean>)=>Promise<any> }): Promise<ScheduledUpdateResult> {
+  return withMaintenance(options.stateDir,async()=>{
   const source = resolve(options.source), stateDir = resolve(options.stateDir), runner = options.runner ?? execute;
   const check = await checkUpdates(source, runner);
   await mkdir(join(stateDir, 'reports'), { recursive: true, mode: 0o700 });
@@ -55,8 +59,12 @@ export async function runScheduledUpdate(options: { source:string; stateDir:stri
     return result;
   };
   if (check.dependencies.some(item => item.status === 'blocked')) return finish({ status: 'blocked', error: 'Some direct dependency versions, licenses or official metadata could not be verified', check });
+  const suiteGate=async()=> (await runner('npm',['test'],source,300_000)).code===0;
+  const cliUpdates=await (options.providerUpdater?options.providerUpdater(suiteGate):updateProviderClis(stateDir,options.store,suiteGate));
+  const restartRequired=cliUpdates.providers?.some((item:any)=>item.status==='activated')||false;
+  for(const cli of check.cli){const provider=cli.command==='agy'?'antigravity':cli.command;const result=cliUpdates.providers?.find((item:any)=>item.provider===provider);if(result){cli.updateStatus=['activated','up_to_date'].includes(result.status)?'managed':'blocked';cli.reason=result.error||'App-private verified release selected; global install preserved';}}
   const updates = check.dependencies.filter(item => item.newer);
-  if (!updates.length) return finish({ status: 'up_to_date', check });
+  if (!updates.length) return finish({ status:cliUpdates.status==='verified'?'up_to_date':'partial', check,cliUpdates,restartRequired });
   let configPaths: string[] = [];
   if (options.configPath) { try { await access(options.configPath); configPaths = [options.configPath]; } catch { /* Default config does not need a separate backup. */ } }
   const validation = { doctor: false, quotaSchema: false };
@@ -94,5 +102,6 @@ export async function runScheduledUpdate(options: { source:string; stateDir:stri
       } finally { await rm(healthDir, { recursive: true, force: true }); }
     },
   });
-  return finish({ ...outcome, check, validation });
+  return finish({ ...outcome, check, validation,cliUpdates,restartRequired:restartRequired||outcome.status==='activated' });
+ });
 }

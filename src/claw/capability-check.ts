@@ -1,11 +1,12 @@
 import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
+import {providerCommand} from '../providers/provider-command.js';
 import {command} from '../security.js';
 import type {Provider} from '../quota/cclimits-adapter.js';
 export type Capability={provider:Provider;available:boolean;version:string;efforts:string[];models:string[];fullAccess:boolean;health:'healthy'|'unknown'|'unavailable'};
-export async function discover(provider:Provider):Promise<Capability>{
- const bin=provider==='antigravity'?'agy':provider;
+export async function discover(provider:Provider,overrideCommand?:string):Promise<Capability>{
+ const bin=overrideCommand||providerCommand(provider);
  const [version,help]=await Promise.all([command(bin,['--version']),command(bin,['--help'])]);
  let health:Capability['health']=version.ok?'unknown':'unavailable';
  if(provider==='codex'){const r=await command(bin,['login','status']);health=r.ok&&/ChatGPT/i.test(r.stdout+r.stderr)?'healthy':'unavailable';}

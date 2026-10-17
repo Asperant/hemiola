@@ -44,7 +44,7 @@ test('weekly check inspects pinned direct dependencies and CLI versions without 
     const result = await checkUpdates(f.source, m.runner);
     assert.equal(result.dependencies.find(item => item.name === 'cclimits')?.latest, '1.7.3');
     assert.equal(result.dependencies.filter(item => item.newer).length, 1);
-    assert.ok(result.cli.every(item => item.available && item.updateStatus === 'blocked'));
+    assert.ok(result.cli.every(item => item.available && item.updateStatus === 'supported'));
     assert.equal(m.calls.some(call => call.args.includes('install')), false);
   } finally { await rm(f.directory, { recursive: true, force: true }); }
 });
@@ -52,7 +52,7 @@ test('weekly check inspects pinned direct dependencies and CLI versions without 
 test('scheduled update stages exact pins then validates tests doctor and fresh quota before activation', async () => {
   const f = await fixture(), m = mockRunner({ newer: true }); const receipts: unknown[] = [];
   try {
-    const result = await runScheduledUpdate({ ...f, runner: m.runner, store: { receipt: (_table, payload) => { receipts.push(payload); } } });
+    const result = await runScheduledUpdate({ ...f, runner: m.runner,providerUpdater:async()=>({status:'verified',providers:[],health:[]}), store: { receipt: (_table, payload) => { receipts.push(payload); } } });
     assert.equal(result.status, 'activated'); assert.deepEqual(result.validation, { doctor: true, quotaSchema: true });
     assert.equal(JSON.parse(await readFile(join(f.source, 'package.json'), 'utf8')).dependencies.cclimits, '1.7.3');
     assert.ok(m.calls.find(call => call.args[0] === 'install')?.args.includes('--save-exact'));
@@ -66,7 +66,7 @@ test('scheduled update stages exact pins then validates tests doctor and fresh q
 test('test failure rolls update back and does not record command output', async () => {
   const f = await fixture(), m = mockRunner({ newer: true, failTest: true });
   try {
-    const result = await runScheduledUpdate({ ...f, runner: m.runner });
+    const result = await runScheduledUpdate({ ...f, runner: m.runner,providerUpdater:async()=>({status:'verified',providers:[],health:[]}) });
     assert.equal(result.status, 'rolled_back');
     assert.equal(JSON.parse(await readFile(join(f.source, 'package.json'), 'utf8')).dependencies.cclimits, '1.7.2');
     assert.equal((await readFile(join(f.stateDir, 'reports/latest-update.json'), 'utf8')).includes('PRIVATE'), false);
@@ -76,7 +76,7 @@ test('test failure rolls update back and does not record command output', async 
 test('unknown quota schema blocks activation instead of claiming compatibility', async () => {
   const f = await fixture(), m = mockRunner({ newer: true, invalidQuota: true });
   try {
-    const result = await runScheduledUpdate({ ...f, runner: m.runner });
+    const result = await runScheduledUpdate({ ...f, runner: m.runner,providerUpdater:async()=>({status:'verified',providers:[],health:[]}) });
     assert.equal(result.status, 'rolled_back'); assert.equal(result.validation?.quotaSchema, false);
   } finally { await rm(f.directory, { recursive: true, force: true }); }
 });
@@ -86,7 +86,7 @@ test('up-to-date and offline checks never enter installation', async () => {
   try {
     for (const offline of [false, true]) {
       const m = mockRunner({ offline });
-      const result = await runScheduledUpdate({ ...f, runner: m.runner });
+      const result = await runScheduledUpdate({ ...f, runner: m.runner,providerUpdater:async()=>({status:'verified',providers:[],health:[]}) });
       assert.equal(result.status, offline ? 'blocked' : 'up_to_date');
       assert.equal(m.calls.some(call => call.args[0] === 'install'), false);
     }

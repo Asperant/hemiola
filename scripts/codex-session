@@ -1,2 +1,2 @@
 #!/bin/sh
-exec /home/user/.local/bin/codex -a never "$@"
+exec "${ORCHESTRATOR_CODEX_BIN:-/home/user/.local/bin/codex}" -a never "$@"

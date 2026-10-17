@@ -80,7 +80,7 @@ Aynı deponun alias ve alt klasörleri canonical kök kilidini paylaşır. Dosya
 
 Başlangıç HEAD/index/çalışma dosyaları korunur. Ayrı index ile yalnızca görev değişiklikleri commit edilir; önceden dirty dosyaya dokunulmuşsa commit bloklanır. Push/PR/yayınlama kod yolu yoktur. Test yoksa otomatik commit yapılmaz ve `validated=false` kalır. Git dışındaki klasörlerde otomatik Git rollback/commit uygulanmaz. Snapshot sınırı 10 MiB/dosya, toplam 100 MiB. Credential benzeri tracked/untracked dosya adları snapshot'ı bloklar. Ignore edilen dosyalar otomatik rollback kapsamında değildir; fingerprint node_modules/.git/.cache/.venv içeriğini taramaz.
 
-`sudo -n true` başarısızdır; bu kurulumda root işlemi gerekmedi. Sudoers veya sistem güvenliği değiştirilmedi. Gereken somut yönetici komutunu kendi terminalinizde `sudo <komut>` ile çalıştırın; servis için genel `NOPASSWD: ALL` vermeyin.
+Sabit root yardımcısı `orchestrator admin doctor` ve `orchestrator admin install-build-deps` işlemlerini parola beklemeden çalıştırır. Root-owned exact sudoers allowlist doğrulandı; genel `NOPASSWD: ALL` verilmedi. Genel root işlemleri bu kapsamın dışındadır.
 
 ## Araçlar ve hafıza
 
@@ -99,7 +99,7 @@ Proje hafızası `cwd` ile ayrılır. Genel hafızaya yalnızca açıkça doğru
 
 Boştaki servis haftalık resmî npm kontrolü yapar. `orchestrator updates` elle kontrol eder. Yeni exact bağımlılıklar sibling staging'de kurulur; typecheck/test/doctor/kota şeması kontrolleri geçerse etkinleşir. Kaynak, config ve online SQLite/WAL yedeği alınır. Hata durumunda önceki kaynak geri yüklenir; canlı DB eski yedeğe körlemesine döndürülmez.
 
-Global CLI self-update komutlarının headless staging sözleşmeleri doğrulanamadığından servis onları otomatik değiştirmez; `check.cli[].updateStatus=blocked` kaydı tutulur. Bu nedenle **24. karar PARTIAL**. Güncel sürüm kontrolü gerçek, yükseltme/rollback hata senaryoları kontrollü testtir; yeni sürüm olmadığı için gerçek yükseltme yapılmadı.
+Claude, Codex ve agy resmî artifact kanallarından özel immutable release dizinine alınır; imza/checksum, test ve sıfır-inference auth/model/kota kontrollerinden sonra atomik etkinleştirilir. Başarısızlık çalışan sürümü korur; önceki sürümler rollback için tutulur. Üç sağlayıcının mevcut sürüm özel kurulumu gerçekten doğrulandı; global kurulumlar korundu. Kanıt: `reports/evidence/provider-cli-activation.json`.
 
 ## Test ve sorun giderme
 
@@ -110,11 +110,11 @@ npm test
 ./scripts/health-check.sh
 ```
 
-**49 otomatik test** gerçek SQLite, Git, subprocess, failure injection ve boot launcher senaryolarını içerir. Sağlayıcı mock'ları gerçek entegrasyon olarak sayılmaz. Gerçek sağlayıcı testleri `scripts/real-smoke.mjs` ve `scripts/capability-smoke.mjs`; MCP testleri `scripts/mcp-smoke.mjs` ve `scripts/browser-provider-smoke.mjs` ile çalıştırılır. Bunlar abonelik isteği yapar. `scripts/e2e-submit.mjs` iki görev, `scripts/parallel-submit.mjs` paralel görev oluşturur. `scripts/recovery-smoke.mjs` yalnızca servis boşken kontrollü SIGKILL uygular.
+**82 otomatik test** gerçek SQLite, Git, subprocess, failure injection ve boot launcher senaryolarını içerir. Sağlayıcı mock'ları gerçek entegrasyon olarak sayılmaz. Gerçek sağlayıcı testleri `scripts/real-smoke.mjs` ve `scripts/capability-smoke.mjs`; MCP testleri `scripts/mcp-smoke.mjs` ve `scripts/browser-provider-smoke.mjs` ile çalıştırılır. Bunlar abonelik isteği yapar. `scripts/e2e-submit.mjs` iki görev, `scripts/parallel-submit.mjs` paralel görev oluşturur. `scripts/recovery-smoke.mjs` yalnızca servis boşken kontrollü SIGKILL uygular.
 
 - Servis yoksa: `systemctl --user restart ai-orchestrator.service`, ardından `orchestrator doctor`.
 - Kota/auth bekliyorsa: `orchestrator logs <id>`; sağlayıcının resmî oturum akışını kontrol edin. Token'ı config'e yapıştırmayın.
-- Antigravity pencereleri: `cclimits --antigravity --json --no-cache-write`. Çalışan agy oturumu, cclimits'in legacy credential kaynağıyla aynı değildir; upstream uyum olmadan gerçek pencere yüzdeleri doğrulanamaz.
+- Antigravity pencereleri: `agy -p /usage --output-format json` sıfır-inference yerel komutuyla okunur. Native adaptör gerçek 5h/weekly/reset verilerini alır; cclimits legacy oturum hatası sahte kotayla doldurulmaz.
 - Dosya uyuşmazlığı: Git status/diff'i inceleyin; otomatik reset uygulamayın.
 
 [Test sonuçları](reports/test-results.md), [handoff](reports/implementation-handoff.md), [risk kaydı](docs/risk-registry.md).
