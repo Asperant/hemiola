@@ -1,0 +1,33 @@
+import {join,resolve} from 'node:path';
+import {writeFileSync,unlinkSync,existsSync,readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import pino from 'pino';
+import {dataDir,configPath,initDirs,loadConfig} from './config.js';
+import {Store} from './queue/task-store.js';
+import {Coordinator} from './coordinator.js';
+import {discover} from './claw/capability-check.js';
+import {readQuota} from './quota/cclimits-adapter.js';
+import {recoverInterruptedUpdate} from './updates/update-manager.js';
+import {runScheduledUpdate} from './updates/update-scheduler.js';
+import {redact} from './security.js';
+initDirs();const lock=join(dataDir,'service.pid');
+try{writeFileSync(lock,String(process.pid),{mode:0o600,flag:'wx'});}catch(error:any){
+ if(error.code!=='EEXIST')throw error;
+ const previous=readFileSync(lock,'utf8');const pid=Number(previous);
+ if(!Number.isInteger(pid)||pid<=0)throw new Error('Invalid service owner; inspect service.pid');
+ try{process.kill(pid,0);throw new Error('Service already running');}catch(e:any){if(e.code!=='ESRCH')throw e;}
+ if(readFileSync(lock,'utf8')!==previous)throw new Error('Service owner changed during recovery');
+ unlinkSync(lock);writeFileSync(lock,String(process.pid),{mode:0o600,flag:'wx'});
+}
+const store=new Store(join(dataDir,'state.sqlite3'));const config=loadConfig();
+const logger=pino({redact:['token','password','secret','authorization']},pino.destination({dest:join(dataDir,'logs/service.jsonl'),mkdir:true,sync:false}));
+await recoverInterruptedUpdate(dataDir);
+const heartbeat=()=>writeFileSync(join(dataDir,'heartbeat.json'),JSON.stringify({pid:process.pid,at:Date.now(),integrity:store.db.pragma('quick_check',{simple:true})}),{mode:0o600});heartbeat();const heartbeatTimer=setInterval(heartbeat,2000);
+const caps=await Promise.all(config.providers.map(discover));const base=resolve(fileURLToPath(new URL('../..',import.meta.url)),'..');
+const quotaBin=resolve(fileURLToPath(new URL('../../node_modules/.bin/cclimits',import.meta.url)));
+const coordinator=new Coordinator(store,config,caps,dataDir,undefined,()=>readQuota(quotaBin));
+coordinator.recover();let stopping=false;let lastBackup=0;let lastCapabilities=Date.now();let lastUpdateCheck=Date.now();try{lastUpdateCheck=Number(readFileSync(join(dataDir,'last-update-check'),'utf8'));}catch{writeFileSync(join(dataDir,'last-update-check'),String(lastUpdateCheck),{mode:0o600});}
+for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>{stopping=true;});
+logger.info({event:'service_started',pid:process.pid,providers:caps.map(c=>({provider:c.provider,available:c.available,health:c.health}))});
+while(!stopping){try{writeFileSync(join(dataDir,'heartbeat.json'),JSON.stringify({pid:process.pid,at:Date.now(),integrity:store.db.pragma('quick_check',{simple:true})}),{mode:0o600});if(Date.now()-lastBackup>86400000){await store.db.backup(join(dataDir,'state-backup.sqlite3'));lastBackup=Date.now();}await coordinator.tick();if(config.autoUpdate&&Date.now()-lastUpdateCheck>config.updateIntervalMs&&!store.tasks().some(t=>['RUNNING','RECOVERING','READY'].includes(t.status))){lastUpdateCheck=Date.now();writeFileSync(join(dataDir,'last-update-check'),String(lastUpdateCheck),{mode:0o600});const result=await runScheduledUpdate({source:resolve(fileURLToPath(new URL('../..',import.meta.url))),stateDir:dataDir,configPath,store});if(result.status==='activated')stopping=true;}if(Date.now()-lastCapabilities>300000){const fresh=await Promise.all(config.providers.map(discover));caps.splice(0,caps.length,...fresh);lastCapabilities=Date.now();}}catch(e:any){logger.error({error:redact(e.message)});}await new Promise(r=>setTimeout(r,config.pollMs));}
+clearInterval(heartbeatTimer);store.close();try{unlinkSync(lock);}catch{}logger.info({event:'service_stopped'});logger.flush();

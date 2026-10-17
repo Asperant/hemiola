@@ -1,0 +1,22 @@
+// One isolated worker per Claw SDK session. Credentials stay in provider-owned stores.
+import {PersistentClaudeSession,PersistentCodexSession,PersistentAgySession,type SessionConfig,type ISession} from '@enderfga/claw-orchestrator';
+import {redact} from '../security.js';
+process.once('message',async (input:any)=>{
+ let session:ISession|undefined;
+ const finish=(value:any)=>{process.send?.(value,undefined,undefined,()=>{process.exit(0);});};
+ try {
+  const config:SessionConfig={name:input.id,cwd:input.cwd,engine:input.provider==='antigravity'?'agy':input.provider,permissionMode:'bypassPermissions',dangerouslySkipPermissions:true,sandboxMode:'danger-full-access',ignoreUserConfig:true,effort:input.effort||'auto',...(input.model?{model:input.model}:{}),...(input.sessionId?{resumeSessionId:input.sessionId}:{}),settings:JSON.stringify({sandbox:{enabled:false},apiKeyHelper:''}),crossSessionInbound:'refuse'};
+  const Constructor=input.provider==='claude'?PersistentClaudeSession:input.provider==='codex'?PersistentCodexSession:PersistentAgySession;
+  session=input.provider==='codex'?new PersistentCodexSession(config,new URL('../../../scripts/codex-session',import.meta.url).pathname):new Constructor(config);
+  session.on('error',()=>{});
+  process.on('SIGTERM',()=>{session?.stop();process.exit(143);});
+  await session.start();
+  const result:any=await session.send(input.prompt,{waitForComplete:true,timeout:input.timeout});
+  const event=result.event||{};
+  const stats:any=session.getStats();
+  const denials=event.permission_denials||[];
+  if(event.is_error||event.subtype?.startsWith('error')||denials.length)throw new Error(redact(event.result||result.text||'Provider error / permission denied'));
+  finish({ok:true,text:redact(result.text||''),sessionId:stats.codexThreadId||stats.agyConversationId||stats.sessionId||session.sessionId,usage:{input:stats.tokensIn??null,output:stats.tokensOut??null,requests:stats.turns??1,source:stats.tokensEstimated?'estimated':'reported'},model:stats.model||input.model||null});
+ }catch(e:any){finish({ok:false,error:redact(e.message||String(e)),sessionId:(session?.getStats() as any)?.codexThreadId||(session?.getStats() as any)?.agyConversationId||session?.sessionId||null});}
+ finally{session?.stop();}
+});

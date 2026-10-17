@@ -1,0 +1,2 @@
+import {overlaps} from './execution/file-locks.js';
+export function readyNodes(nodes:any[],limit:number){const done=new Set(nodes.filter(n=>n.status==='COMPLETED').map(n=>n.key));const selected:any[]=[];for(const n of nodes.filter(n=>n.status==='READY'&&n.dependsOn.every((d:string)=>done.has(d))).sort((a,b)=>b.priority-a.priority)){if(selected.length>=limit)break;if(selected.some(s=>(s.readOnly!==n.readOnly)||s.scopes.some((a:string)=>n.scopes.some((b:string)=>overlaps(a,b)))))continue;selected.push(n);}return selected;}

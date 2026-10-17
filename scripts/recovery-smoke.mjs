@@ -1,0 +1,10 @@
+import {Store} from '../dist/src/queue/task-store.js';import {fingerprint} from '../dist/src/execution/checkpoints.js';import {execFileSync} from 'node:child_process';import {mkdtempSync,writeFileSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
+const store=new Store('/home/user/.local/share/ai-orchestrator/state.sqlite3');
+if(store.tasks().some(t=>['RUNNING','READY'].includes(t.status)))throw new Error('Wait for existing smoke tasks');
+const cwd=mkdtempSync(join(tmpdir(),'orchestrator-recovery-'));writeFileSync(join(cwd,'completed.txt'),'preserved\n');
+const id=store.submit('This is a completed-work recovery smoke test. Final answer must be exactly RECOVERY_OK. Do not modify any files.',cwd);
+store.patch(id,'RUNNING',{phase:'final',validated:true,checksResult:[{cmd:'fixture-independent-check',ok:true}],plan:{nodes:[],checks:[]}});store.saveNode(id,{id:id+':done',key:'done',goal:'Completed before simulated crash',status:'COMPLETED',result:'completed.txt contains preserved',dependsOn:[],scopes:['completed.txt'],priority:0});store.checkpoint(id,{fingerprint:fingerprint(cwd),phase:'final'});
+const oldPid=Number(execFileSync('systemctl',['--user','show','ai-orchestrator.service','-p','MainPID','--value'],{encoding:'utf8'}));
+execFileSync('systemctl',['--user','kill','--signal=SIGKILL','--kill-who=main','ai-orchestrator.service']);
+let task;for(let i=0;i<90;i++){await new Promise(r=>setTimeout(r,1000));task=store.get(id);if(['COMPLETED','BLOCKED','FAILED'].includes(task.status))break;}
+const newPid=Number(execFileSync('systemctl',['--user','show','ai-orchestrator.service','-p','MainPID','--value'],{encoding:'utf8'}));const events=store.events(id);const result={kind:'REAL_SYSTEMD_SIGKILL_RESTART',id,cwd,oldPid,newPid,restarted:oldPid!==newPid&&newPid>0,status:task.status,output:JSON.parse(task.payload).result,recoveringEvent:events.some(e=>e.type==='RECOVERING'),events,rebootTested:false};writeFileSync('reports/evidence/service-recovery.json',JSON.stringify(result,null,2));console.log(JSON.stringify({...result,events:undefined}));store.close();

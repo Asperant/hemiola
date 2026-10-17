@@ -1,0 +1,31 @@
+{
+  "name": "personal-ai-orchestrator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "orchestrator": "dist/src/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "doctor": "node dist/src/cli.js doctor"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@enderfga/claw-orchestrator": "7.12.0",
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "better-sqlite3": "13.0.3",
+    "cclimits": "1.7.2",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "7.6.13",
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}
