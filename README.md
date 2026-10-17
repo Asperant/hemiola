@@ -17,6 +17,21 @@ orchestrator logs <id>
 orchestrator doctor
 ```
 
+## Web yönetim paneli (ayrı özellik)
+
+Yalnızca yerel bilgisayarda çalışır: `http://127.0.0.1:7878` (LAN/internete açılmaz, root değildir, ayrı kullanıcı servisi `ai-orchestrator-panel.service`). Panel mevcut SQLite veritabanını ve kota yöneticisini okur; görevleri aynı kuyruğa ekler. İkinci bir görev yöneticisi, veritabanı veya genel shell endpoint'i yoktur.
+
+```sh
+npm run build
+sh scripts/install-panel.sh      # bir kez: servisi kurar ve başlatır
+orchestrator panel               # giriş bağlantısını yazdırır; bu bilgisayardaki tarayıcıda açın
+systemctl --user restart ai-orchestrator-panel.service   # yeniden başlatma (oturum korunur)
+```
+
+Giriş bağlantısı `data-dir/panel-token` içindeki yerel anahtarı kullanır (0600); açılınca HttpOnly/SameSite=Strict oturum çerezi verilir. Tüm POST işlemleri Origin, Host ve CSRF anahtarı kontrolünden geçer. Ekranlar: ana ekran, görevler/görev detayı (durdur, devam ettir, yeniden dene, iptal), ajanlar, kota ve devir, geçmiş/olaylar, sağlayıcı sağlığı, güncellemeler, testler, hafıza, yapılandırma. Canlı güncelleme SSE ile yapılır; açık/koyu tema vardır. Port: `ORCHESTRATOR_PANEL_PORT`.
+
+Durdur/iptal çalışan görevde bir istektir: koordinatör bunu çalışan model çağrısı bittikten sonraki güvenli noktada uygular; dosyalar silinmez veya geri alınmaz. Servis her 2 dakikada bir çıkarımsız gerçek kota okuması yapar; 5 dakikadan eski veya sıfırlanma zamanı geçmiş veri “eski”, okunamayan veri “bilinmiyor” gösterilir. Kalan beş saatlik kota `quotaStopPercent` (varsayılan %5) veya altındaysa yeni iş başlatılmaz.
+
 ## Kurulum ve servis
 
 Kurulu uygulama: `/home/user/ai-orchestrator`. Node **24+**, Python 3, Git ve oturum açılmış sağlayıcı CLI'ları gerekir. Mevcut Node 24.18.0, Claude 2.1.302, Codex 0.163.0 ve agy 1.4.1 ile doğrulandı.

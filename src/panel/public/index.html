@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orkestratör Paneli</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<aside id="nav">
+  <div class="brand"><span class="dot" id="svc-dot"></span><b>Orkestratör</b></div>
+  <nav>
+    <a href="#/" data-r="home">Ana ekran</a>
+    <a href="#/tasks" data-r="tasks">Görevler</a>
+    <a href="#/agents" data-r="agents">Ajanlar</a>
+    <a href="#/quota" data-r="quota">Kota ve devir</a>
+    <a href="#/history" data-r="history">Geçmiş ve olaylar</a>
+    <a href="#/health" data-r="health">Sağlayıcı sağlığı</a>
+    <a href="#/updates" data-r="updates">Güncellemeler</a>
+    <a href="#/tests" data-r="tests">Test sonuçları</a>
+    <a href="#/memory" data-r="memory">Hafıza</a>
+    <a href="#/config" data-r="config">Yapılandırma</a>
+  </nav>
+  <div class="side-foot">
+    <button id="new-task" class="primary">+ Yeni görev</button>
+    <button id="theme" class="ghost" title="Temayı değiştir">Tema: otomatik</button>
+    <small id="live">bağlanıyor…</small>
+  </div>
+</aside>
+<main id="content"><p class="muted">Yükleniyor…</p></main>
+<dialog id="task-dialog">
+  <form id="task-form" method="dialog">
+    <h2>Yeni görev</h2>
+    <label>Görev açıklaması
+      <textarea id="f-prompt" rows="7" maxlength="20000" required placeholder="Ne yapılmasını istiyorsunuz?"></textarea></label>
+    <label>Proje dizini (mutlak yol)
+      <input id="f-cwd" type="text" required placeholder="/home/kullanici/proje" spellcheck="false"></label>
+    <p id="f-error" class="error" hidden></p>
+    <div class="row end"><button type="button" id="f-cancel" class="ghost">Vazgeç</button><button type="submit" class="primary">Görevi başlat</button></div>
+    <small class="muted">Lider sağlayıcı, model, effort ve ajan sayısını orkestratör otomatik seçer.</small>
+  </form>
+</dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

@@ -19,15 +19,18 @@ import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
 import {redact} from './security.js';
 export class Deferred extends Error{}
+export class ControlStop extends Deferred{}
 function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());}catch{return realpathSync(cwd);}}
 function projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd));}
 export class Coordinator {
  private locks:FileLocks;private memory:Memory;private quota:Snapshot[]=[];private quotaAt=0;private providerActive=new Map<Provider,number>();
  constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader=()=>readQuota(join(data,'..','unused'))){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);}
- async refreshQuota(){if(Date.now()-this.quotaAt<this.config.quotaTtlMs)return;this.quota=await this.quotaReader();this.quotaAt=Date.now();for(const q of this.quota)this.store.receipt('quota_snapshots',q);}
+ async refreshQuota(force=false){if(!force&&Date.now()-this.quotaAt<this.config.quotaTtlMs)return;this.quota=await this.quotaReader();this.quotaAt=Date.now();for(const q of this.quota)this.store.receipt('quota_snapshots',q);}
+ /** Applies a pending pause/cancel request at an atomic boundary (never between a model call and its result). */
+ private checkControl(task:Task){const action=this.store.pendingControl(task.id);if(!action)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase,control:action});this.store.patch(task.id,action==='pause'?'PAUSED':'CANCELLED',{...payload,controlledAt:Date.now()});throw new ControlStop('Task '+action+' applied');}
  private state(p:Provider){return this.store.provider(p);}
  private async invoke(task:Task,prompt:string,node?:any):Promise<Reply>{
-  await this.refreshQuota();const exclude:Provider[]=[];let transientError:string|undefined;
+  this.checkControl(task);await this.refreshQuota();const exclude:Provider[]=[];let transientError:string|undefined;
   for(let i=0;i<this.caps.length;i++){
    const chosen=chooseProvider(this.caps.filter(c=>(this.providerActive.get(c.provider)||0)<this.config.providerConcurrency),this.quota,p=>this.state(p),{effort:node?.effort||'high',model:node?.model||undefined,exclude,stopPercent:this.config.quotaStopPercent,active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
    if(!chosen){if(transientError)throw new Error(transientError);if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:'No healthy, unblocked provider above the 5h quota stop threshold; unknown quota is not proof of exhaustion',waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent));throw new Deferred('Waiting for provider/quota');}
@@ -60,7 +63,7 @@ export class Coordinator {
   const release=this.locks.acquire(projectRoot(task.cwd),['*'],task.id);if(!release)return;
   let git:GitManager|undefined;let baseline:Baseline|undefined;
   try {
-   let payload=JSON.parse(task.payload);let currentFingerprint=projectFingerprint(task.cwd);
+   this.checkControl(task);let payload=JSON.parse(task.payload);let currentFingerprint=projectFingerprint(task.cwd);
    if(payload.phase){const cp=this.store.latestCheckpoint(task.id);if(cp&&cp.fingerprint!==currentFingerprint)throw new Error('Project changed since checkpoint while suspended; reconciliation required');}
    if(payload.baseline)baseline=payload.baseline;
    try {const root=execFileSync('git',['rev-parse','--show-toplevel'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();git=new GitManager(realpathSync(root),join(this.data,'checkpoints',task.id));}catch{}
@@ -73,7 +76,7 @@ export class Coordinator {
     this.store.db.transaction(()=>{for(const node of plan.nodes)this.store.saveNode(task.id,{...node,id:task.id+':'+node.key,status:'READY',attempts:0});this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});})();
    }
    if(payload.phase==='execution'){
-    while(true){const nodes=this.store.nodes(task.id);if(nodes.every(n=>n.status==='COMPLETED'))break;
+    while(true){this.checkControl(task);const nodes=this.store.nodes(task.id);if(nodes.every(n=>n.status==='COMPLETED'))break;
      const slots=capacity(sampleResources(),this.config);if(!slots){this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});this.store.patch(task.id,'WAITING_FOR_RESOURCES',payload,Date.now()+10000);return;}
      const batch=readyNodes(nodes,slots);if(!batch.length){throw new Error('Dependency graph cannot progress');}
      const beforeBatch=manifest(projectRoot(task.cwd));this.store.event(task.id,'batch_scheduled',{slots,nodes:batch.map(n=>n.key)});
@@ -89,6 +92,7 @@ export class Coordinator {
     payload={...payload,phase:'verification'};this.store.patch(task.id,'RUNNING',payload);
    }
    if(payload.phase==='verification'){
+    this.checkControl(task);
     git?.diff();const checks=[...this.config.verification,...projectChecks(task.cwd),...payload.plan.checks];const unique=[...new Map(checks.map(c=>[JSON.stringify(c),c])).values()];
     const check=await verify(task.cwd,unique);if(check.validated){for(const provider of new Set(this.store.nodes(task.id).map(n=>n.provider).filter(Boolean))){const state=this.store.provider(provider as string);this.store.setProvider(provider as string,{...state,verifiedTotal:(state.verifiedTotal||0)+1,verifiedPasses:(state.verifiedPasses||0)+(check.ok?1:0)});}}payload={...payload,checksResult:check.results,validated:check.validated};this.store.event(task.id,'verification',check);
     if(!check.ok){const attempts=(payload.repairs||0)+1;if(attempts>this.config.maxRetries){git?.diff();if(git&&baseline)git.rollback(baseline);this.store.patch(task.id,'FAILED',{...payload,error:'Verification failed; task changes rolled back where safe'});return;}
@@ -106,5 +110,5 @@ export class Coordinator {
   finally{release();}
  }
  recover(){for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==projectFingerprint(task.cwd)){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Crash checkpoint differs from current files; ambiguous effects require reconciliation. No automatic replay.'});continue;}const nodes=this.store.nodes(task.id);for(const node of nodes.filter(n=>n.status==='RUNNING')){node.status='READY';this.store.saveNode(task.id,node);}this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}
- async tick(){for(const task of this.store.tasks().filter(t=>['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(t.status)&&t.next_at<=Date.now()))await this.run(task);}
+ async tick(){for(const listed of this.store.tasks().filter(t=>['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(t.status)&&t.next_at<=Date.now())){const task=this.store.get(listed.id);if(task&&['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(task.status))await this.run(task);}}
 }

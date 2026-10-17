@@ -21,12 +21,13 @@ export class Store {
  CREATE TABLE IF NOT EXISTS project_memory(id INTEGER PRIMARY KEY,project TEXT,topic TEXT,content TEXT,source_task TEXT,verified INTEGER,created_at INTEGER);
  CREATE TABLE IF NOT EXISTS global_memory(id INTEGER PRIMARY KEY,topic TEXT,content TEXT,source_task TEXT,verified INTEGER,created_at INTEGER);
  CREATE TABLE IF NOT EXISTS updates(id INTEGER PRIMARY KEY,payload TEXT,created_at INTEGER);
+ CREATE TABLE IF NOT EXISTS task_controls(task_id TEXT PRIMARY KEY,action TEXT NOT NULL,requested_at INTEGER NOT NULL);
  PRAGMA user_version = 1;`);
  }
  submit(prompt:string,cwd:string,priority=0){const id=randomUUID();const now=Date.now();this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,now,now);this.event(id,'submitted',{cwd});return id;}
  get(id:string){return this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Task|undefined;}
  tasks(){return this.db.prepare('SELECT * FROM tasks ORDER BY priority DESC,created_at').all() as Task[];}
- patch(id:string,status:string,payload:unknown,nextAt=0){this.db.transaction(()=>{this.db.prepare('UPDATE tasks SET status=?,payload=?,next_at=?,updated_at=? WHERE id=?').run(status,redact(JSON.stringify(payload)),nextAt,Date.now(),id);this.event(id,status,{nextAt});})();}
+ patch(id:string,status:string,payload:unknown,nextAt=0){this.db.transaction(()=>{if(['COMPLETED','FAILED','BLOCKED','CANCELLED','PAUSED'].includes(status))this.db.prepare('DELETE FROM task_controls WHERE task_id=?').run(id);this.db.prepare('UPDATE tasks SET status=?,payload=?,next_at=?,updated_at=? WHERE id=?').run(status,redact(JSON.stringify(payload)),nextAt,Date.now(),id);this.event(id,status,{nextAt});})();}
  event(id:string,type:string,payload:unknown){this.db.prepare('INSERT INTO events(task_id,type,payload,created_at) VALUES(?,?,?,?)').run(id,type,redact(JSON.stringify(payload)),Date.now());}
  events(id:string){return this.db.prepare('SELECT * FROM events WHERE task_id=? ORDER BY id').all(id);}
  checkpoint(id:string,payload:unknown){this.db.prepare('INSERT INTO checkpoints(task_id,payload,created_at) VALUES(?,?,?)').run(id,redact(JSON.stringify(payload)),Date.now());}
@@ -36,5 +37,10 @@ export class Store {
  provider(id:string){const r=this.db.prepare('SELECT payload FROM provider_state WHERE provider=?').get(id) as any;return r?JSON.parse(r.payload):{blockedUntil:0,healthy:null,failures:0};}
  setProvider(id:string,payload:unknown){this.db.prepare('INSERT INTO provider_state VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET payload=excluded.payload').run(id,redact(JSON.stringify(payload)));}
  receipt(table:'quota_snapshots'|'usage_events'|'handoffs'|'updates',payload:any,taskId?:string){const now=Date.now();if(table==='quota_snapshots')this.db.prepare('INSERT INTO quota_snapshots(provider,payload,created_at) VALUES(?,?,?)').run(payload.provider,JSON.stringify(payload),now);else if(table==='usage_events')this.db.prepare('INSERT INTO usage_events(task_id,provider,source,payload,created_at) VALUES(?,?,?,?,?)').run(taskId,payload.provider,payload.source,JSON.stringify(payload),now);else if(table==='handoffs')this.db.prepare('INSERT INTO handoffs(task_id,payload,created_at) VALUES(?,?,?)').run(taskId,redact(JSON.stringify(payload)),now);else this.db.prepare('INSERT INTO updates(payload,created_at) VALUES(?,?)').run(redact(JSON.stringify(payload)),now);}
+ /** Panel control requests: applied by the coordinator at the next safe boundary. */
+ requestControl(id:string,action:'pause'|'cancel'){this.db.prepare("INSERT INTO task_controls(task_id,action,requested_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET action=CASE WHEN task_controls.action='cancel' THEN 'cancel' ELSE excluded.action END,requested_at=excluded.requested_at").run(id,action,Date.now());this.event(id,'control_requested',{action});}
+ pendingControl(id:string){const r=this.db.prepare('SELECT action FROM task_controls WHERE task_id=?').get(id) as any;return r?r.action as 'pause'|'cancel':null;}
+ /** Conditional status transition for tasks that are not executing; returns false when the state changed meanwhile. */
+ transition(id:string,from:string[],to:string,nextAt=0){return this.db.transaction(()=>{const r=this.db.prepare(`UPDATE tasks SET status=?,next_at=?,updated_at=? WHERE id=? AND status IN (${from.map(()=>'?').join(',')})`).run(to,nextAt,Date.now(),id,...from);if(!r.changes)return false;if(['CANCELLED','PAUSED','COMPLETED','FAILED','BLOCKED'].includes(to))this.db.prepare('DELETE FROM task_controls WHERE task_id=?').run(id);this.event(id,to,{nextAt,by:'control'});return true;})();}
  close(){this.db.close();}
 }

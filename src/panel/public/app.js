@@ -1,0 +1,192 @@
+// Orkestratör paneli — çerçevesiz, yalnızca textContent ile DOM üretir (sunucudan gelen metin asla HTML olarak yorumlanmaz).
+const $=s=>document.querySelector(s);
+const content=$('#content');
+let csrf='';let current={route:'',id:null};let reloadTimer=null;let taskFilter={status:'',q:''};let historyTab='tasks';
+
+function h(tag,attrs,...kids){const e=document.createElement(tag);for(const [k,v] of Object.entries(attrs||{})){if(v==null||v===false)continue;if(k==='class')e.className=v;else if(k.startsWith('on'))e.addEventListener(k.slice(2),v);else if(k==='value')e.value=v;else e.setAttribute(k,v===true?'':v);}for(const kid of kids.flat(2)){if(kid==null||kid===false)continue;e.append(kid.nodeType?kid:document.createTextNode(String(kid)));}return e;}
+const pad=n=>String(n).padStart(2,'0');
+const fmtTime=t=>{if(!t)return '—';const d=new Date(t);return `${pad(d.getDate())}.${pad(d.getMonth()+1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;};
+const ago=t=>{if(!t)return '—';const s=Math.max(0,Math.round((Date.now()-t)/1000));if(s<60)return s+' sn önce';if(s<3600)return Math.floor(s/60)+' dk önce';if(s<86400)return Math.floor(s/3600)+' sa önce';return Math.floor(s/86400)+' gün önce';};
+const until=t=>{if(!t)return '—';const s=Math.round((t-Date.now())/1000);if(s<=0)return 'şimdi';const d=Math.floor(s/86400),hh=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+' gün ':'')+(hh?hh+' sa ':'')+(m||!hh&&!d?m+' dk':'')+(s<120&&!d&&!hh?` ${s%60} sn`:'');};
+const STATUS={RUNNING:['Çalışıyor','run'],RECOVERING:['Kurtarılıyor','run'],READY:['Sırada','unk'],WAITING_FOR_QUOTA:['Kota bekliyor','warn'],WAITING_FOR_RESOURCES:['Kaynak bekliyor','warn'],PAUSED:['Durduruldu','warn'],BLOCKED:['Engellendi','bad'],FAILED:['Başarısız','bad'],COMPLETED:['Tamamlandı','ok'],CANCELLED:['İptal edildi','unk'],COMPLETED_NODE:['Tamamlandı','ok']};
+const pill=(s,label)=>{const [t,c]=STATUS[s]||[s,'unk'];return h('span',{class:'pill '+c},label||t);};
+const PROV={claude:'Claude',codex:'Codex',antigravity:'Antigravity'};
+const pname=p=>PROV[p]||p||'—';
+const short=(t,n=90)=>t&&t.length>n?t.slice(0,n)+'…':t||'';
+
+async function api(path,opts){const res=await fetch(path,opts);if(res.status===401){showLogin();throw new Error('auth');}const data=await res.json().catch(()=>({}));if(!res.ok)throw new Error(data.error||('HTTP '+res.status));return data;}
+const post=(path,body={})=>api(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)});
+function toast(msg){const t=$('#toast');t.textContent=msg;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,5000);}
+function showLogin(){content.replaceChildren(h('div',{class:'card'},h('h1',{},'Oturum gerekli'),h('p',{},'Bu panel yalnızca yerel oturumla açılır. Terminalde şu komutu çalıştırıp çıkan bağlantıyı bu bilgisayarda açın:'),h('pre',{},'orchestrator panel')));}
+
+// ---- tema ----
+const themes=['auto','light','dark'];const themeLabel={auto:'otomatik',light:'açık',dark:'koyu'};
+function applyTheme(t){if(t==='auto')document.documentElement.removeAttribute('data-theme');else document.documentElement.setAttribute('data-theme',t);$('#theme').textContent='Tema: '+themeLabel[t];}
+let theme='auto';try{theme=localStorage.getItem('theme')||'auto';}catch{}applyTheme(theme);
+$('#theme').addEventListener('click',()=>{theme=themes[(themes.indexOf(theme)+1)%3];try{localStorage.setItem('theme',theme);}catch{}applyTheme(theme);});
+
+// ---- ortak bileşenler ----
+function quotaBar(row){
+  const unknown=row.remaining==null||row.state==='unknown';const stale=row.state==='stale';
+  const rem=unknown?0:Math.max(0,Math.min(100,row.remaining));
+  const cls=unknown?'unk':rem<=5?'bad':rem<=20?'warn':'';
+  return h('div',{class:'qrow'},
+    h('div',{class:'row'},h('b',{},(row.kind==='five_hour'?'5 saatlik':row.kind==='seven_day'?'Haftalık':row.kind)+(row.bucket?` · ${row.bucket}`:'')),h('span',{class:'sp'}),
+      unknown?h('span',{class:'pill unk'},'bilinmiyor'):h('span',{},`%${rem.toFixed(rem%1?1:0)} kaldı`),stale?h('span',{class:'pill warn',title:'Veri güncel kabul edilmiyor'},'eski veri'):null),
+    h('div',{class:'bar '+cls+(stale?' stale':''),role:'progressbar','aria-valuenow':unknown?null:Math.round(rem),'aria-valuemin':0,'aria-valuemax':100},unknown?null:h('i',{style:null,'data-w':rem})),
+    h('small',{class:'muted'},unknown?'Gerçek kota okunamadı; değer tahmin edilmiyor.':`Yenilenme: ${row.resetsAt?fmtTime(row.resetsAt)+' ('+until(row.resetsAt)+')':'bilinmiyor'} · okundu: ${ago(row.fetchedAt)} · ${row.source} · ${row.reader}`));
+}
+function fillBars(root){root.querySelectorAll('.bar i[data-w]').forEach(i=>{i.style.width=i.dataset.w+'%';});}
+function usageBar(label,ratio,detail){const pct=Math.round(Math.max(0,Math.min(1,ratio))*100);return h('div',{class:'qrow'},h('div',{class:'row'},h('b',{},label),h('span',{class:'sp'}),h('span',{},detail||pct+'%')),h('div',{class:'bar '+(pct>=85?'bad':pct>=65?'warn':'')},h('i',{'data-w':pct,id:null})));}
+function table(cols,rows,onclick){return h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},cols.map(c=>h('th',{},c)))),h('tbody',{},rows.length?rows.map(r=>h('tr',{class:onclick?'click':null,onclick:onclick?()=>onclick(r):null},r.cells.map(c=>h('td',{},c)))):h('tr',{},h('td',{colspan:cols.length,class:'muted'},'Kayıt yok')))));}
+function progressBar(p){return h('div',{class:'row',style:null},h('div',{class:'bar',style:null},h('i',{'data-w':p})),h('small',{},'%'+p));}
+function kv(pairs){return h('dl',{class:'kv'},pairs.filter(Boolean).flatMap(([k,v])=>[h('dt',{},k),h('dd',{},v??'—')]));}
+const tokenText=t=>!t?'—':t.reported?.available?`rapor: ${t.reported.input??'?'} giriş / ${t.reported.output??'?'} çıkış`:`rapor edilmedi${t.estimated?.input!=null?` (tahmini: ~${t.estimated.input}/${t.estimated.output??'?'} — gerçek değil)`:''}`;
+
+// ---- ekranlar ----
+const views={};
+views.home=async()=>{
+  const o=await api('/api/overview');const c=o.counts;const up=o.service.state==='healthy';
+  $('#svc-dot').className='dot '+(up?'ok':'bad');
+  const stat=(n,l,cls)=>h('div',{class:'card stat'},h('b',{class:cls},n),h('span',{},l));
+  const byProv={};for(const q of o.quota)(byProv[q.provider]??=[]).push(q);
+  const caps={};try{(await api('/api/health')).capabilities.forEach(x=>caps[x.provider]=x);}catch{}
+  const root=h('div',{},
+    h('h1',{},'Ana ekran'),h('p',{class:'sub'},up?`Servis çalışıyor (PID ${o.service.pid}, son nabız ${Math.round(o.service.heartbeatAgeMs/1000)} sn önce)`:'Servis yanıt vermiyor — systemctl --user status ai-orchestrator.service'),
+    h('div',{class:'grid g4'},stat(c.active,'Aktif görev'),stat(c.waiting+c.paused,'Bekleyen / durdurulmuş'),stat(c.completed,'Tamamlanan','ok'),stat(c.failed,'Başarısız / engelli'),stat(o.activeAgents,'Aktif ajan')),
+    h('h3',{},'Sağlayıcılar ve kota'),
+    h('div',{class:'grid g3'},['claude','codex','antigravity'].map(p=>{const rows=(byProv[p]||[]).sort((a,b)=>a.window.localeCompare(b.window));const st=o.providers.find(x=>x.provider===p);const cp=caps[p];
+      const conn=cp?(cp.available&&cp.health!=='unavailable'?['Bağlı','ok']:['Bağlantı yok','bad']):['Bilinmiyor','unk'];
+      const newest=rows.length?Math.max(...rows.map(r=>r.fetchedAt)):null;
+      return h('div',{class:'card'},h('div',{class:'row'},h('h2',{},pname(p)),h('span',{class:'sp'}),h('span',{class:'pill '+conn[1]},conn[0]),st&&st.blockedUntil>Date.now()?h('span',{class:'pill warn'},'geçici engelli'):null),
+        rows.length?rows.map(quotaBar):h('p',{class:'muted'},'Kota verisi yok — bilinmiyor.'),
+        h('small',{class:'muted'},'Son kota okuması: '+(newest?ago(newest):'hiç')+(cp?` · ${cp.version}`:'')));})),
+    h('div',{class:'grid g2'},
+      h('div',{class:'card'},h('h2',{},'Sistem kaynakları'),h('div',{id:'res'},resBars(o.resources))),
+      h('div',{class:'card'},h('h2',{},'Son hatalar'),o.errors.length?o.errors.map(e=>h('div',{class:'muted'},`${fmtTime(e.at)} · ${e.type} · `,h('span',{},short(e.detail,160)))):h('p',{class:'muted'},'Son hata yok.'))),
+    h('div',{class:'card'},h('h2',{},'Önemli sistem olayları'),table(['Zaman','Olay','Görev','Ayrıntı'],o.events.map(e=>({cells:[fmtTime(e.at),e.type,h('a',{href:'#/tasks/'+e.taskId},short(e.taskId,8)),h('span',{class:'trunc mono'},short(e.detail,100))]})))));
+  render(root);
+};
+function resBars(r){if(!r)return h('p',{class:'muted'},'bilinmiyor');const used=r.totalMemoryMb-r.freeMemoryMb;return [usageBar('CPU',r.cpuRatio),usageBar('RAM',used/r.totalMemoryMb,`${Math.round(used)} / ${Math.round(r.totalMemoryMb)} MB`)];}
+
+views.tasks=async()=>{
+  const d=await api('/api/tasks?limit=200'+(taskFilter.status?'&status='+taskFilter.status:'')+(taskFilter.q?'&q='+encodeURIComponent(taskFilter.q):''));
+  const statusSel=h('select',{onchange:e=>{taskFilter.status=e.target.value;reload();}},h('option',{value:''},'Tüm durumlar'),Object.entries(STATUS).filter(([k])=>k!=='COMPLETED_NODE').map(([k,[l]])=>h('option',{value:k,selected:taskFilter.status===k},l)));
+  const search=h('input',{type:'search',placeholder:'Ara: açıklama, dizin, kimlik…',value:taskFilter.q,onchange:e=>{taskFilter.q=e.target.value;reload();}});
+  render(h('div',{},h('h1',{},'Görevler'),h('p',{class:'sub'},`${d.total} görev`),h('div',{class:'row'},h('div',{style:null},statusSel),h('div',{class:'sp'},search)),
+    h('div',{class:'card'},table(['Durum','Görev','Dizin','İlerleme','Güncelleme',''],d.items.map(t=>({id:t.id,cells:[pill(t.status),h('span',{class:'trunc'},short(t.prompt,110)),h('span',{class:'mono trunc'},t.cwd),progressBar(t.progress),ago(t.updatedAt),t.pendingControl?h('span',{class:'pill warn'},t.pendingControl==='pause'?'durdurma bekliyor':'iptal bekliyor'):null]})),r=>location.hash='#/tasks/'+r.id))));
+};
+
+function actions(t){
+  const b=(label,action,cls,confirmMsg)=>h('button',{class:cls||'',onclick:async()=>{if(confirmMsg&&!confirm(confirmMsg))return;try{const r=await post(`/api/tasks/${t.id}/${action}`);toast(r.message||'İşlem uygulandı: '+(STATUS[r.status]?.[0]||r.status));reload();}catch(e){toast(e.message);}}},label);
+  const s=t.status;const out=[];
+  if(['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES','RUNNING','RECOVERING'].includes(s)&&!t.pendingControl)out.push(b('Durdur','pause'));
+  if(s==='PAUSED')out.push(b('Devam ettir','resume','primary'));
+  if(['BLOCKED','FAILED'].includes(s))out.push(b('Yeniden dene','retry','primary','Görev, dosya durumu uzlaştırıldı varsayılarak yeniden denenecek. Devam edilsin mi?'));
+  if(['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES','RUNNING','RECOVERING','PAUSED','BLOCKED'].includes(s)&&t.pendingControl!=='cancel')out.push(b('İptal et','cancel','danger','Görev iptal edilsin mi? Yapılmış dosya değişiklikleri silinmez veya geri alınmaz.'));
+  return h('div',{class:'row'},out,t.pendingControl?h('span',{class:'pill warn'},t.pendingControl==='pause'?'Durdurma isteği bekliyor (güvenli noktada uygulanır)':'İptal isteği bekliyor (güvenli noktada uygulanır)'):null);
+}
+views.task=async id=>{
+  const t=await api('/api/tasks/'+id);
+  const root=h('div',{},h('p',{},h('a',{href:'#/tasks'},'← Görevler')),
+    h('div',{class:'row'},h('h1',{},'Görev '+short(t.id,8)),pill(t.status),h('span',{class:'sp'}),actions(t)),
+    h('p',{class:'sub'},t.cwd),
+    h('div',{class:'grid g2'},
+      h('div',{class:'card'},h('h2',{},'Özet'),progressBar(t.progress),kv([['Aşama',t.phase],['Başlangıç',fmtTime(t.startedAt)],['Bitiş',t.finishedAt?fmtTime(t.finishedAt):(['COMPLETED','FAILED','CANCELLED','BLOCKED'].includes(t.status)?'—':'devam ediyor')],['Lider',t.leader?`${pname(t.leader.provider)} · ${t.leader.model} · effort ${t.leader.effort}`:'henüz atanmadı'],t.waitReason&&['Bekleme nedeni',t.waitReason],t.nextAt&&['Sonraki deneme',fmtTime(t.nextAt)+' ('+until(t.nextAt)+')'],t.error&&['Hata',h('span',{class:'error'},t.error)],t.commit&&['Yerel commit',h('span',{class:'mono'},t.commit)],['Doğrulama',t.validated==null?'—':t.validated?'bağımsız test çalıştı':'doğrulanmadı (test yok)']])),
+      h('div',{class:'card'},h('h2',{},'İstek'),h('pre',{},t.prompt))),
+    h('div',{class:'card'},h('h2',{},'Alt görevler ve çalışan ajanlar'),table(['Anahtar','Hedef','Durum','Sağlayıcı / model','Effort','Deneme'],t.nodes.map(n=>({cells:[h('span',{class:'mono'},n.key),h('span',{},short(n.goal,160)),pill(n.status==='COMPLETED'?'COMPLETED':n.status==='RUNNING'?'RUNNING':'READY',n.status==='COMPLETED'?'Tamamlandı':n.status==='RUNNING'?'Çalışıyor':'Sırada'),n.provider?`${pname(n.provider)} · ${n.model||'varsayılan'}`+(n.handedOff?' (devredildi)':''):'—',n.effort||'—',n.attempts]})))),
+    h('div',{class:'grid g2'},
+      h('div',{class:'card'},h('h2',{},'Sağlayıcı değişimleri ve devirler'),t.handoffs.length?table(['Zaman','Kimden','Kime','Neden'],t.handoffs.map(x=>({cells:[fmtTime(x.at),pname(x.from),x.to?pname(x.to):'beklemede',short(x.reason,120)]}))):h('p',{class:'muted'},'Devir yok.'),
+        h('h3',{},'Atamalar'),table(['Zaman','Düğüm','Sağlayıcı','Model','Sonuç'],t.assignments.map(a=>({cells:[fmtTime(a.startedAt),a.node,pname(a.provider),a.model,a.error?pill('BLOCKED',a.handedOff?'kota → devir':a.error):'—']})))),
+      h('div',{class:'card'},h('h2',{},'Test sonuçları'),t.verification.length?t.verification.map(v=>h('div',{},h('b',{},fmtTime(v.at)+' · ',v.ok?'geçti':'başarısız',v.validated?'':' (doğrulanmamış)'),v.results.map(r=>h('details',{},h('summary',{},`${r.ok?'✔':'✖'} ${r.cmd} ${r.args.join(' ')}`),h('pre',{},r.output||'(çıktı yok)'))))):h('p',{class:'muted'},'Henüz test sonucu yok.'),
+        h('h3',{},'Sağlayıcı hataları'),t.errors.length?t.errors.map(e=>h('div',{class:'muted mono'},fmtTime(e.at)+' '+short(e.detail,300))):h('p',{class:'muted'},'Hata yok.'))),
+    h('div',{class:'grid g2'},
+      h('div',{class:'card'},h('h2',{},'Üretilen / değiştirilen dosyalar'),h('small',{class:'muted'},'Kaynak: '+t.files.source+(t.files.ref?' '+t.files.ref:'')),t.files.files.length?h('ul',{},t.files.files.map(f=>h('li',{class:'mono'},`${f.status}  ${f.path}`))):h('p',{class:'muted'},'Dosya değişikliği kaydı yok.')),
+      h('div',{class:'card'},h('h2',{},'Token kullanımı'),t.usage.length?t.usage.map(u=>h('div',{},h('b',{},pname(u.provider)+': '),tokenText(u))):h('p',{class:'muted'},'Yok.'),h('small',{class:'muted'},'Sağlayıcı sayı raporlamadıysa tahmini değer gerçek tüketim değildir.'))),
+    h('div',{class:'card'},h('h2',{},'Nihai çıktı'),t.result?h('pre',{},t.result):h('p',{class:'muted'},t.status==='COMPLETED'?'Çıktı boş.':'Görev henüz tamamlanmadı.')),
+    h('div',{class:'card'},h('details',{},h('summary',{},'Olay zaman çizelgesi ('+t.timeline.length+')'),h('div',{class:'tl'},t.timeline.map(e=>h('div',{},h('b',{},e.type),' ',h('span',{class:'muted'},fmtTime(e.at)),' ',h('span',{class:'mono muted'},short(e.detail,140))))))));
+  render(root);
+};
+
+views.agents=async()=>{
+  const a=await api('/api/agents');
+  render(h('div',{},h('h1',{},'Ajanlar'),h('p',{class:'sub'},'Salt okunur izleme: lider sağlayıcı/model/effort/ajan sayısı seçimleri orkestratöre aittir. '+a.note),
+    h('h3',{},`Aktif ajanlar (${a.active.length})`),
+    a.active.length?h('div',{class:'grid g3'},a.active.map(x=>h('div',{class:'card'},h('div',{class:'row'},h('b',{},x.role),h('span',{class:'pill run'},x.status),x.handedOff?h('span',{class:'pill warn'},'kota nedeniyle devredildi'):null),
+      kv([['Sağlayıcı',pname(x.provider)],['Model',x.model],['Effort',x.effort],['Görev',h('a',{href:'#/tasks/'+x.taskId},short(x.taskId,8))],['Hedef',short(x.goal,140)],['Başlangıç',fmtTime(x.startedAt)],['Son aktivite',ago(x.lastActivity)],['Token',tokenText(x.tokens)]])))):h('div',{class:'card muted'},'Şu anda çalışan ajan yok.'),
+    h('h3',{},'Son ajan çalıştırmaları'),h('div',{class:'card'},table(['Başlangıç','Sağlayıcı','Model','Effort','Rol/Düğüm','Görev','Sonuç','Token'],a.recent.map(r=>({cells:[fmtTime(r.startedAt),pname(r.provider),r.model,r.effort,r.node,h('a',{href:'#/tasks/'+r.taskId},short(r.taskId,8)),r.handedOff?pill('WAITING_FOR_QUOTA','kota → devredildi'):r.error?pill('BLOCKED',r.error):'—',tokenText(r.tokens)]}))))));
+};
+
+views.quota=async()=>{
+  const d=await api('/api/quota');const by={};d.rows.forEach(r=>(by[r.provider]??=[]).push(r));
+  const hv=await api('/api/health').catch(()=>null);
+  render(h('div',{},h('h1',{},'Kota ve görev devri'),h('p',{class:'sub'},`Kota kararlarını mevcut kota yöneticisi verir; panel yalnızca gösterir. Beş saatlik kalan %${d.stopPercent} veya altındaysa yeni iş başlatılmaz. ${Math.round(d.staleAfterMs/60000)} dakikadan eski okuma güncel sayılmaz.`),
+    h('div',{class:'grid g3'},['claude','codex','antigravity'].map(p=>{const av=d.availability.find(x=>x.provider===p);const rows=(by[p]||[]).sort((a,b)=>a.window.localeCompare(b.window));const hp=hv?.capabilities.find(x=>x.provider===p);
+      return h('div',{class:'card'},h('div',{class:'row'},h('h2',{},pname(p)),h('span',{class:'sp'}),av.available?h('span',{class:'pill ok'},'kullanılabilir'):h('span',{class:'pill warn'},'engelli: '+until(av.blockedUntil))),rows.length?rows.map(quotaBar):h('p',{class:'muted'},'Gerçek kota verisi yok.'),
+        h('small',{class:'muted'},'Bağlantı: '+(hp?hp.health:'bilinmiyor')+(av.lastError?' · son hata türü: '+av.lastError:'')));})),
+    h('div',{class:'grid g2'},
+      h('div',{class:'card'},h('h2',{},'Kota nedeniyle bekleyen görevler'),table(['Görev','Sonraki kontrol','Bekleme','Neden'],d.waiting.map(w=>({cells:[h('a',{href:'#/tasks/'+w.taskId},short(w.prompt,60)),w.nextAt?fmtTime(w.nextAt)+' ('+until(w.nextAt)+')':'—',w.waits,short(w.reason,100)]})))),
+      h('div',{class:'card'},h('h2',{},'Kota açılınca devam edecekler'),table(['Görev','Devam zamanı'],d.resume.map(w=>({cells:[h('a',{href:'#/tasks/'+w.taskId},short(w.prompt,60)),until(w.nextAt)]}))))),
+    h('div',{class:'grid g2'},
+      h('div',{class:'card'},h('h2',{},'Devredilen görevler'),table(['Zaman','Düğüm','Kimden','Kime'],d.transferred.map(x=>({cells:[fmtTime(x.at),h('a',{href:'#/tasks/'+x.taskId},x.node),pname(x.from),x.to?pname(x.to):'beklemede']})))),
+      h('div',{class:'card'},h('h2',{},'Devri bekleyen işler'),table(['Görev','Düğüm','Kimden'],d.pendingTransfer.map(x=>({cells:[h('a',{href:'#/tasks/'+x.taskId},short(x.taskId,8)),x.node,pname(x.from)]}))))),
+    h('div',{class:'card'},h('h2',{},'Son sağlayıcı hataları'),table(['Zaman','Sağlayıcı','Tür','Hata'],d.lastErrors.map(e=>({cells:[fmtTime(e.at),pname(e.provider),e.kind,h('span',{class:'mono'},short(e.error,200))]}))))));
+};
+
+views.history=async()=>{
+  const tabs=h('div',{class:'tabs'},[['tasks','Görev geçmişi'],['events','Sistem olayları'],['errors','Hata kayıtları']].map(([k,l])=>h('button',{class:historyTab===k?'on':'',onclick:()=>{historyTab=k;reload();}},l)));
+  let body;
+  if(historyTab==='tasks'){const d=await api('/api/tasks?limit=200');body=table(['Durum','Görev','Dizin','Oluşturulma','Güncelleme'],d.items.filter(t=>['COMPLETED','FAILED','CANCELLED','BLOCKED'].includes(t.status)).map(t=>({id:t.id,cells:[pill(t.status),short(t.prompt,120),h('span',{class:'mono'},t.cwd),fmtTime(t.createdAt),fmtTime(t.updatedAt)]})),r=>location.hash='#/tasks/'+r.id);}
+  else{const ev=await api('/api/events?limit=200'+(historyTab==='errors'?'&problems=1':''));body=table(['Zaman','Olay','Görev','Ayrıntı'],ev.map(e=>({cells:[fmtTime(e.at),e.type,h('a',{href:'#/tasks/'+e.taskId},short(e.taskId,8)),h('span',{class:'mono'},short(e.detail,200))]})));}
+  render(h('div',{},h('h1',{},'Geçmiş ve olaylar'),tabs,h('div',{class:'card'},body)));
+};
+
+views.health=async()=>{
+  const d=await api('/api/health');
+  render(h('div',{},h('h1',{},'Sağlayıcı sağlığı'),h('p',{class:'sub'},'Kontrol: '+(d.checkedAt?ago(d.checkedAt):'—')+' · sıfır model çağrısı (sürüm/oturum komutları)'),
+    h('div',{class:'grid g3'},d.capabilities.map(c=>{const st=d.state.find(s=>s.provider===c.provider);return h('div',{class:'card'},h('div',{class:'row'},h('h2',{},pname(c.provider)),h('span',{class:'sp'}),h('span',{class:'pill '+(c.health==='healthy'?'ok':c.health==='unknown'?'warn':'bad')},c.health==='healthy'?'sağlıklı':c.health==='unknown'?'bilinmiyor':'ulaşılamıyor')),
+      kv([['Sürüm',c.version],['Tam erişim kipi',c.fullAccess?'destekleniyor':'yok'],['Modeller',c.models.join(', ')||'sağlayıcı varsayılanı'],['Effort',c.efforts.join(', ')||'—'],['Çağrılar',`${st.successes}/${st.total} başarılı`],['Ardışık hata',st.failures],['Ort. gecikme',st.avgLatencyMs?Math.round(st.avgLatencyMs/1000)+' sn':'—'],['Son hata türü',st.lastError||'—']]));}))));
+};
+views.updates=async()=>{const d=await api('/api/updates');render(h('div',{},h('h1',{},'Güncelleme geçmişi'),h('div',{class:'card'},table(['Zaman','Durum','Özet'],d.map(u=>({cells:[fmtTime(u.at),pill('x',u.status||'—'),h('span',{class:'mono'},short(u.summary,400))]}))))));};
+views.tests=async()=>{const d=await api('/api/tests');render(h('div',{},h('h1',{},'Test sonuçları'),h('p',{class:'sub'},'Otomatik test kayıtları mock/hata enjeksiyonu içerir; gerçek sağlayıcı doğrulaması kabul matrisinde ayrıdır.'),
+  h('div',{class:'card'},h('h2',{},'Otomatik test kanıtları'),table(['Dosya','Zaman','Toplam','Geçen','Başarısız'],d.automated.map(t=>({cells:[t.file,fmtTime(t.at),t.tests,t.pass,t.fail>0?pill('BLOCKED',String(t.fail)):t.fail]})))),
+  h('div',{class:'card'},h('h2',{},'Görev doğrulamaları'),d.verification.length?d.verification.map(v=>h('div',{},h('a',{href:'#/tasks/'+v.taskId},short(v.taskId,8)),' · '+fmtTime(v.at)+' · ',v.ok?'geçti':'başarısız')):h('p',{class:'muted'},'Kayıt yok.'))));};
+views.memory=async()=>{const d=await api('/api/memory');render(h('div',{},h('h1',{},'Hafıza'),
+  h('div',{class:'grid g2'},h('div',{class:'card'},h('h2',{},'Proje hafızası'),table(['Proje','Kayıt','Doğrulanmış','Son'],d.projects.map(p=>({cells:[h('span',{class:'mono'},p.project),p.entries,p.verified,ago(p.last)]})))),
+  h('div',{class:'card'},h('h2',{},`Genel hafıza (${d.globalTotal})`),table(['Konu','Not','Doğrulanmış'],d.global.map(g=>({cells:[g.topic,short(g.content,160),g.verified?'evet':'hayır']}))))),
+  h('div',{class:'card'},h('h2',{},'Son proje kayıtları'),table(['Zaman','Proje','Konu','İçerik'],d.recent.map(m=>({cells:[ago(m.at),h('span',{class:'mono'},m.project),m.topic,short(m.content,160)]}))))));};
+views.config=async()=>{const d=await api('/api/config');render(h('div',{},h('h1',{},'Sistem yapılandırması'),h('p',{class:'sub'},d.note),h('div',{class:'card'},kv([...Object.entries(d.config).map(([k,v])=>[k,typeof v==='object'?JSON.stringify(v):String(v)]),['panel',`${d.panel.host}:${d.panel.port} (yalnızca yerel)`],['veri dizini',d.dataDir]]))));};
+
+// ---- yönlendirme / canlı güncelleme ----
+function render(node){const y=scrollY;content.replaceChildren(node);fillBars(content);scrollTo(0,y);}
+async function reload(){
+  try{
+    if(current.route==='task')await views.task(current.id);else await views[current.route]();
+    $('#live').textContent=$('#live').dataset.ok==='1'?'canlı bağlantı':$('#live').textContent;
+  }catch(e){if(e.message!=='auth')content.replaceChildren(h('div',{class:'card'},h('h1',{},'Hata'),h('p',{class:'error'},e.message)));}
+}
+function route(){
+  const hash=location.hash.replace(/^#\/?/,'');const [r,id]=hash.split('/');
+  const name=!r?'home':r==='tasks'&&id?'task':views[r]?r:'home';
+  current={route:name,id};
+  document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('active',a.dataset.r===(name==='task'?'tasks':name)));
+  reload();
+}
+addEventListener('hashchange',route);
+function schedule(){clearTimeout(reloadTimer);reloadTimer=setTimeout(reload,250);}
+function connect(){
+  const es=new EventSource('/api/stream');const live=$('#live');
+  es.addEventListener('open',()=>{live.dataset.ok='1';live.textContent='canlı bağlantı';});
+  es.addEventListener('rev',schedule);
+  es.addEventListener('res',e=>{const d=JSON.parse(e.data);const box=$('#res');if(box&&d.resources){box.replaceChildren(...resBars(d.resources));fillBars(box);}$('#svc-dot').className='dot '+(d.heartbeat&&d.now-d.heartbeat<15000?'ok':'bad');});
+  es.addEventListener('error',()=>{live.dataset.ok='0';live.textContent='bağlantı koptu — yeniden deneniyor…';});
+}
+// ---- yeni görev ----
+const dlg=$('#task-dialog');
+$('#new-task').addEventListener('click',()=>{$('#f-error').hidden=true;dlg.showModal();$('#f-prompt').focus();});
+$('#f-cancel').addEventListener('click',()=>dlg.close());
+$('#task-form').addEventListener('submit',async e=>{e.preventDefault();const err=$('#f-error');err.hidden=true;
+  try{const r=await post('/api/tasks',{prompt:$('#f-prompt').value,cwd:$('#f-cwd').value.trim()});dlg.close();$('#f-prompt').value='';toast('Görev kuyruğa eklendi.');location.hash='#/tasks/'+r.id;}
+  catch(ex){err.textContent=ex.message;err.hidden=false;}});
+
+try{csrf=(await api('/api/session')).csrf;route();connect();}catch(e){if(e.message!=='auth')showLogin();}

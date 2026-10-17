@@ -1,0 +1,179 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,statSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import http from 'node:http';
+import {Store} from '../src/queue/task-store.js';
+import {Coordinator} from '../src/coordinator.js';
+import {schema} from '../config/schema.js';
+import {createPanel} from '../src/panel/server.js';
+import {controlTask,createTask,ControlError} from '../src/panel/control.js';
+import type {Capability} from '../src/claw/capability-check.js';
+import type {Provider,Snapshot} from '../src/quota/cclimits-adapter.js';
+
+const source=resolve(fileURLToPath(new URL('../..',import.meta.url)));
+const TOKEN='a'.repeat(64);
+const caps:Capability[]=(['claude','codex','antigravity'] as Provider[]).map(provider=>({provider,available:true,version:'test',efforts:['low','high'],models:['supported'],fullAccess:true,health:'healthy'}));
+const config=()=>schema.parse({maxAgents:2,maxCpuRatio:1,minFreeMemoryMb:128,agentMemoryMb:64,quotaTtlMs:1000,maxRetries:1});
+const resources=()=>({cpuRatio:.25,freeMemoryMb:4000,totalMemoryMb:8000});
+
+async function setup(t:any,extra:Record<string,unknown>={}){
+ const dir=mkdtempSync(join(tmpdir(),'orchestrator-panel-test-'));const cwd=join(dir,'project');mkdirSync(cwd);const data=join(dir,'state');
+ const store=new Store(join(data,'state.sqlite3'));
+ const panel=createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:config(),resources,capabilities:async()=>caps,sessionFile:join(data,'sessions.json'),...extra} as any);
+ await panel.listen();const port=panel.address().port;
+ t.after(async()=>{await panel.close();store.close();rmSync(dir,{recursive:true,force:true});});
+ return {dir,cwd,data,store,panel,port,base:`http://127.0.0.1:${port}`};
+}
+async function login(base:string){const r=await fetch(base+'/login?key='+TOKEN,{redirect:'manual'});const cookie=(r.headers.get('set-cookie')||'').split(';')[0]!;const s=await (await fetch(base+'/api/session',{headers:{cookie}})).json() as any;return {r,cookie,csrf:s.csrf as string};}
+const post=(base:string,path:string,s:{cookie:string;csrf:string},body:unknown={},over:Record<string,string>={})=>fetch(base+path,{method:'POST',headers:{cookie:s.cookie,'content-type':'application/json','x-csrf-token':s.csrf,origin:base,...over},body:JSON.stringify(body)});
+const snap=(provider:Provider,window:string,remaining:number|null,age:number,freshness:Snapshot['freshness']='fresh',resetsAt:number|null=Date.now()+3600000):Snapshot=>({provider,window,remaining,resetsAt,fetchedAt:Date.now()-age,freshness,source:'observed'});
+
+test('panel serves UI on loopback and requires a local session for all API data',async t=>{
+ const f=await setup(t);assert.equal(f.panel.address().address,'127.0.0.1');
+ const page=await fetch(f.base+'/');assert.equal(page.status,200);assert.match(await page.text(),/Orkestratör Paneli/);
+ assert.match(page.headers.get('content-security-policy')||'',/default-src 'self'/);
+ for(const path of ['/api/overview','/api/tasks','/api/stream','/api/config'])assert.equal((await fetch(f.base+path)).status,401);
+ assert.equal((await fetch(f.base+'/login?key=wrong')).status,401);
+ const s=await login(f.base);assert.equal(s.r.status,302);assert.match(s.r.headers.get('set-cookie')||'',/HttpOnly; SameSite=Strict/);
+ const o=await (await fetch(f.base+'/api/overview',{headers:{cookie:s.cookie}})).json() as any;
+ assert.equal(o.service.state,'unavailable');assert.equal(o.counts.total,0);assert.equal(o.resources.cpuRatio,.25);
+});
+
+test('panel rejects foreign Host headers, missing Origin/CSRF, bad content type and path traversal',async t=>{
+ const f=await setup(t);const s=await login(f.base);
+ const raw=(host:string)=>new Promise<number>(res=>{http.get({host:'127.0.0.1',port:f.port,path:'/',headers:{host}},r=>{r.resume();res(r.statusCode||0);});});
+ assert.equal(await raw('evil.example'),403);assert.equal(await raw('127.0.0.1:1'),403);
+ const body={prompt:'Do something useful',cwd:f.cwd};
+ assert.equal((await post(f.base,'/api/tasks',s,body,{origin:'http://evil.example'})).status,403);
+ assert.equal((await fetch(f.base+'/api/tasks',{method:'POST',headers:{cookie:s.cookie,'content-type':'application/json','x-csrf-token':s.csrf},body:'{}'})).status,403);
+ assert.equal((await post(f.base,'/api/tasks',s,body,{'x-csrf-token':'nope'})).status,403);
+ assert.equal((await post(f.base,'/api/tasks',s,body,{'content-type':'text/plain'})).status,415);
+ assert.equal((await fetch(f.base+'/api/tasks',{method:'DELETE',headers:{cookie:s.cookie}})).status,405);
+ assert.equal((await fetch(f.base+'/api/shell',{method:'POST',headers:{cookie:s.cookie,'content-type':'application/json','x-csrf-token':s.csrf,origin:f.base},body:'{"cmd":"id"}'})).status,404);
+ for(const p of ['/..%2f..%2fpackage.json','/%2e%2e/package.json','/panel-token'])assert.equal((await fetch(f.base+p)).status,404);
+ assert.equal(f.store.tasks().length,0);
+});
+
+test('panel shows fresh, stale and unknown quota for all three providers without inventing values',async t=>{
+ const f=await setup(t);const s=await login(f.base);
+ for(const q of [snap('claude','five_hour',42,1000),snap('claude','seven_day',80,10*60000),snap('codex','five_hour',null,1000,'unknown',null),snap('codex','seven_day',70,1000,'fresh',Date.now()-1000),snap('antigravity','gemini:five_hour',3,1000),snap('antigravity','gemini:seven_day',null,1000,'error',null)])f.store.receipt('quota_snapshots',q);
+ const d=await (await fetch(f.base+'/api/quota',{headers:{cookie:s.cookie}})).json() as any;
+ const row=(p:string,w:string)=>d.rows.find((r:any)=>r.provider===p&&r.window===w);
+ assert.equal(row('claude','five_hour').state,'fresh');assert.equal(row('claude','five_hour').remaining,42);
+ assert.equal(row('claude','seven_day').state,'stale');
+ assert.equal(row('codex','five_hour').state,'unknown');assert.equal(row('codex','five_hour').remaining,null);
+ assert.equal(row('codex','seven_day').state,'stale');// reset time already passed => not trusted
+ assert.equal(row('antigravity','gemini:five_hour').bucket,'gemini');assert.equal(row('antigravity','gemini:seven_day').state,'unknown');
+ assert.equal(d.stopPercent,5);assert.ok(d.rows.every((r:any)=>r.source==='gözlenen'));
+});
+
+test('panel creates tasks through the existing queue and validates project directory',async t=>{
+ const f=await setup(t);const s=await login(f.base);
+ const ok=await post(f.base,'/api/tasks',s,{prompt:'Projeyi incele',cwd:f.cwd});assert.equal(ok.status,201);const {id}=await ok.json() as any;
+ const task=f.store.get(id)!;assert.equal(task.status,'READY');assert.equal(task.cwd,join(f.dir,'project'));assert.ok(f.store.events(id).some((e:any)=>e.type==='submitted_via_panel'));
+ for(const bad of [{prompt:'x',cwd:f.cwd},{prompt:'Valid prompt',cwd:'relative/path'},{prompt:'Valid prompt',cwd:join(f.dir,'missing')},{prompt:'Valid prompt',cwd:'/'},{prompt:'Valid prompt',cwd:join(f.cwd,'..','..','..')+'/etc/passwd'}])assert.equal((await post(f.base,'/api/tasks',s,bad)).status,400);
+ assert.equal(f.store.tasks().length,1);
+});
+
+test('task detail exposes subtasks, leader, agents, handoffs, tokens, tests and final output; tokens stay honest',async t=>{
+ const f=await setup(t);const s=await login(f.base);
+ const id=f.store.submit('Build feature',f.cwd);
+ f.store.patch(id,'RUNNING',{phase:'execution'});
+ f.store.event(id,'provider_assigned',{provider:'codex',node:'leader',model:'gpt-x',effort:'high',quotaKnown:true});
+ f.store.saveNode(id,{id:id+':a',key:'a',goal:'Do A',dependsOn:[],scopes:['a'],effort:'medium',readOnly:false,status:'COMPLETED',attempts:1,provider:'codex',model:'gpt-x',result:'A done'});
+ f.store.saveNode(id,{id:id+':b',key:'b',goal:'Do B',dependsOn:['a'],scopes:['b'],effort:'high',readOnly:false,status:'RUNNING',attempts:1,provider:'claude',model:'sonnet'});
+ f.store.event(id,'provider_assigned',{provider:'claude',node:'b',model:'sonnet',effort:'high',quotaKnown:false});
+ f.store.event(id,'provider_error',{provider:'claude',kind:'quota',error:'usage limit hit'});
+ f.store.event(id,'provider_assigned',{provider:'antigravity',node:'b',model:'gemini',effort:'high',quotaKnown:true});
+ f.store.receipt('handoffs',{from:'claude',to:null,goal:'Do B',error:'usage limit hit',completed:[1],remaining:[1]},id);
+ f.store.receipt('usage_events',{provider:'codex',source:'estimated',input:100,output:50,requests:1},id);
+ f.store.receipt('usage_events',{provider:'codex',source:'reported',input:null,output:null,requests:1},id);
+ f.store.event(id,'verification',{ok:true,validated:true,results:[{cmd:'node',args:['-e','0'],ok:true,code:0,output:'password=hunter2 passed'}]});
+ const d=await (await fetch(f.base+'/api/tasks/'+id,{headers:{cookie:s.cookie}})).json() as any;
+ assert.equal(d.nodes.length,2);assert.deepEqual(d.leader,{provider:'codex',model:'gpt-x',effort:'high'});
+ assert.equal(d.progress,45);assert.equal(d.handoffs[0].from,'claude');assert.equal(d.assignments.find((a:any)=>a.provider==='claude').handedOff,true);
+ assert.equal(d.nodes.find((n:any)=>n.key==='b').handedOff,true);
+ const u=d.usage.find((x:any)=>x.provider==='codex');assert.equal(u.reported.available,false);assert.equal(u.reported.input,null);assert.equal(u.estimated.input,100);assert.equal(u.estimated.label,'tahmini');
+ assert.equal(d.verification[0].ok,true);assert.ok(!JSON.stringify(d).includes('hunter2'));
+ const a=await (await fetch(f.base+'/api/agents',{headers:{cookie:s.cookie}})).json() as any;
+ const live=a.active.find((x:any)=>x.node==='b');assert.ok(live);assert.equal(live.provider,'antigravity');assert.equal(live.handedOff,true);assert.ok(live.startedAt>0);
+ const q=await (await fetch(f.base+'/api/quota',{headers:{cookie:s.cookie}})).json() as any;
+ assert.equal(q.transferred[0].from,'claude');assert.equal(q.transferred[0].to,'antigravity');assert.equal(q.pendingTransfer.length,0);
+ assert.equal((await fetch(f.base+'/api/tasks/00000000-0000-0000-0000-000000000000',{headers:{cookie:s.cookie}})).status,404);
+});
+
+test('pause, resume, retry and cancel follow existing task states',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'orchestrator-panel-ctl-'));mkdirSync(join(dir,'p'));const store=new Store(join(dir,'s.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+ const id=store.submit('Task',join(dir,'p'));
+ assert.equal(controlTask(store,id,'pause').status,'PAUSED');assert.equal(store.get(id)!.status,'PAUSED');
+ assert.throws(()=>controlTask(store,id,'pause'),ControlError);
+ assert.equal(controlTask(store,id,'resume').status,'READY');assert.throws(()=>controlTask(store,id,'resume'),ControlError);
+ store.patch(id,'WAITING_FOR_QUOTA',{waits:1},Date.now()+10000);assert.equal(controlTask(store,id,'pause').status,'PAUSED');controlTask(store,id,'resume');
+ store.patch(id,'BLOCKED',{error:'x'});assert.equal(controlTask(store,id,'retry').status,'READY');
+ assert.throws(()=>controlTask(store,id,'retry'),ControlError);
+ store.patch(id,'RUNNING',{phase:'execution'});
+ const r=controlTask(store,id,'pause');assert.equal(r.applied,false);assert.equal(store.get(id)!.status,'RUNNING');assert.equal(store.pendingControl(id),'pause');
+ controlTask(store,id,'cancel');assert.equal(store.pendingControl(id),'cancel');controlTask(store,id,'pause');assert.equal(store.pendingControl(id),'cancel');// cancel is never downgraded
+ store.patch(id,'COMPLETED',{result:'x'});assert.equal(store.pendingControl(id),null);
+ assert.throws(()=>controlTask(store,id,'cancel'),ControlError);assert.throws(()=>controlTask(store,id,'pause'),ControlError);
+ assert.throws(()=>controlTask(store,'missing','cancel'),/bulunamadı/);assert.throws(()=>controlTask(store,id,'rm -rf'),ControlError);
+ const other=store.submit('Other',join(dir,'p'));assert.equal(controlTask(store,other,'cancel').status,'CANCELLED');assert.throws(()=>controlTask(store,other,'resume'),ControlError);
+});
+
+test('coordinator applies pause and cancel requests at atomic boundaries without losing work',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'orchestrator-panel-coord-'));const cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'input.txt'),'data\n');
+ const store=new Store(join(dir,'state','state.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+ const plan=JSON.stringify({nodes:[{key:'inspect',goal:'Inspect',dependsOn:[],scopes:['inspect'],priority:1,effort:'high',readOnly:true}],checks:[{cmd:process.execPath,args:['-e','process.exit(0)']}]});
+ let calls=0;let hook:(()=>void)|null=null;
+ const executor=async(input:any)=>{calls++;hook?.();return {text:input.prompt.startsWith('You are the planner.')?plan:input.prompt.startsWith('Read-only final response.')?'DONE':'ok',sessionId:'s-'+input.provider};};
+ const coordinator=new Coordinator(store,config(),caps,join(dir,'state'),executor as any,async()=>[]);
+ // pause requested while the planner call is in flight: the call finishes, the plan is saved, then the task pauses.
+ const id=store.submit('Read input',cwd);hook=()=>{if(calls===1)controlTask(store,id,'pause');};
+ await coordinator.tick();assert.equal(store.get(id)!.status,'PAUSED');assert.equal(calls,1);assert.equal(store.nodes(id).length,1);assert.equal(store.pendingControl(id),null);
+ const callsAtPause=calls;await coordinator.tick();assert.equal(calls,callsAtPause);// paused tasks consume no model calls
+ controlTask(store,id,'resume');hook=null;await coordinator.tick();assert.equal(store.get(id)!.status,'COMPLETED');assert.equal(JSON.parse(store.get(id)!.payload).result,'DONE');
+ assert.equal(calls,callsAtPause+2);// node + final; planner not repeated
+ // cancel during execution
+ calls=0;const id2=store.submit('Read input 2',cwd);hook=()=>{if(calls===2)controlTask(store,id2,'cancel');};
+ await coordinator.tick();assert.equal(store.get(id2)!.status,'CANCELLED');assert.equal(readFileSync(join(cwd,'input.txt'),'utf8'),'data\n');
+ const before=calls;await coordinator.tick();assert.equal(calls,before);
+});
+
+test('panel lists quota-waiting tasks from the real queue and the 5% stop wording comes from config',async t=>{
+ const f=await setup(t);const s=await login(f.base);const id=f.store.submit('Waiting job',f.cwd);
+ f.store.patch(id,'WAITING_FOR_QUOTA',{waitReason:'No healthy, unblocked provider above the 5h quota stop threshold',waits:2},Date.now()+600000);
+ const d=await (await fetch(f.base+'/api/quota',{headers:{cookie:s.cookie}})).json() as any;
+ assert.equal(d.waiting.length,1);assert.equal(d.waiting[0].taskId,id);assert.equal(d.resume.length,1);
+ const list=await (await fetch(f.base+'/api/tasks?status=WAITING_FOR_QUOTA',{headers:{cookie:s.cookie}})).json() as any;assert.equal(list.total,1);
+ assert.equal((await (await fetch(f.base+'/api/overview',{headers:{cookie:s.cookie}})).json() as any).counts.waiting,1);
+});
+
+test('SSE announces database changes live and a restarted panel reconnects with the persisted session',async t=>{
+ const f=await setup(t);const s=await login(f.base);
+ const events:string[]=[];const ctl=new AbortController();
+ const res=await fetch(f.base+'/api/stream',{headers:{cookie:s.cookie},signal:ctl.signal});assert.equal(res.headers.get('content-type')?.startsWith('text/event-stream'),true);
+ const reader=res.body!.getReader();const dec=new TextDecoder();
+ const waitFor=async(n:number)=>{const end=Date.now()+8000;while(events.length<n&&Date.now()<end){const {value}=await reader.read();if(value)for(const m of dec.decode(value).split('\n\n'))if(m.includes('event: rev'))events.push(m);}};
+ await waitFor(1);assert.equal(events.length,1);
+ f.store.submit('Live task',f.cwd);await waitFor(2);assert.equal(events.length,2);assert.notEqual(events[0],events[1]);
+ ctl.abort();
+ // "service restart": new panel instance on the same database + session file keeps the browser logged in
+ const port=f.port;await f.panel.close();await new Promise(r=>setTimeout(r,150));// let the HTTP client observe the closed keep-alive sockets
+ 
+ const again=createPanel({store:f.store,dataDir:f.data,sourceDir:source,port,token:TOKEN,config:config(),resources,capabilities:async()=>caps,sessionFile:join(f.data,'sessions.json')});await again.listen();t.after(()=>again.close());
+ const o=await fetch(f.base+'/api/overview',{headers:{cookie:s.cookie,connection:'close'}});assert.equal(o.status,200);assert.equal((await o.json() as any).counts.total,1);
+ assert.equal(statSync(join(f.data,'sessions.json')).mode&0o777,0o600);assert.ok(!readFileSync(join(f.data,'sessions.json'),'utf8').includes(s.cookie.split('=')[1]!));
+});
+
+test('panel never returns credentials: secrets in stored events/tasks are redacted and config exposes no token',async t=>{
+ const f=await setup(t);const s=await login(f.base);
+ const id=f.store.submit('use token sk-abcdefghijklmnop1234 and password=hunter2',f.cwd);
+ f.store.event(id,'provider_error',{provider:'claude',kind:'auth',error:'Authorization: Bearer eyJhbGciOi.eyJzdWIiOiIx.abcdef refresh_token=abc123'});
+ f.store.setProvider('claude',{healthy:false,blockedUntil:0,failures:1,lastError:'auth'});
+ f.store.receipt('updates',{status:'activated',error:'api_key=zzz999'});
+ const paths=['/api/overview','/api/tasks','/api/tasks/'+id,'/api/agents','/api/quota','/api/events?limit=50','/api/health','/api/updates','/api/tests','/api/memory','/api/config'];
+ for(const p of paths){const text=await (await fetch(f.base+p,{headers:{cookie:s.cookie}})).text();for(const secret of ['hunter2','sk-abcdefghijklmnop1234','eyJhbGciOi','abc123','zzz999',TOKEN])assert.ok(!text.includes(secret),`${p} leaked ${secret}`);}
+});
