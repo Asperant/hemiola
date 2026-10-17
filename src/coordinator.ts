@@ -29,8 +29,8 @@ export class Coordinator {
  private async invoke(task:Task,prompt:string,node?:any):Promise<Reply>{
   await this.refreshQuota();const exclude:Provider[]=[];let transientError:string|undefined;
   for(let i=0;i<this.caps.length;i++){
-   const chosen=chooseProvider(this.caps.filter(c=>(this.providerActive.get(c.provider)||0)<this.config.providerConcurrency),this.quota,p=>this.state(p),{effort:node?.effort||'high',model:node?.model||undefined,exclude,active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
-   if(!chosen){if(transientError)throw new Error(transientError);if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:'No healthy, unblocked provider; unknown quota is not proof of exhaustion',waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0));throw new Deferred('Waiting for provider/quota');}
+   const chosen=chooseProvider(this.caps.filter(c=>(this.providerActive.get(c.provider)||0)<this.config.providerConcurrency),this.quota,p=>this.state(p),{effort:node?.effort||'high',model:node?.model||undefined,exclude,stopPercent:this.config.quotaStopPercent,active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
+   if(!chosen){if(transientError)throw new Error(transientError);if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:'No healthy, unblocked provider above the 5h quota stop threshold; unknown quota is not proof of exhaustion',waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent));throw new Deferred('Waiting for provider/quota');}
    exclude.push(chosen.provider);this.providerActive.set(chosen.provider,(this.providerActive.get(chosen.provider)||0)+1);
    const configuredModel=this.config.models[chosen.provider];if(configuredModel&&this.caps.find(c=>c.provider===chosen.provider)?.models.includes(configuredModel))chosen.model=configuredModel;
    const priorProvider=node?.provider;const priorSession=node?.sessionId;const state=this.state(chosen.provider);if(node){node.provider=chosen.provider;node.model=chosen.model||null;this.store.saveNode(task.id,node);}
@@ -54,7 +54,7 @@ export class Coordinator {
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
    }finally{this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));}
   }
-  if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0));throw new Deferred('Waiting for provider');
+  if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent));throw new Deferred('Waiting for provider');
  }
  async run(task:Task){
   const release=this.locks.acquire(projectRoot(task.cwd),['*'],task.id);if(!release)return;

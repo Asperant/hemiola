@@ -1,10 +1,11 @@
 import type {Capability} from './claw/capability-check.js';
 import type {Snapshot,Provider} from './quota/cclimits-adapter.js';
-export function chooseProvider(caps:Capability[],quota:Snapshot[],state:(p:Provider)=>any,options:{effort?:string;model?:string;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number}={}){
+export const DEFAULT_STOP_PERCENT=5;
+export function chooseProvider(caps:Capability[],quota:Snapshot[],state:(p:Provider)=>any,options:{effort?:string;model?:string;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number}={}){
  const now=options.now||Date.now();
  const ranked=caps.filter(c=>c.available&&c.fullAccess&&c.health!=='unavailable'&&!options.exclude?.includes(c.provider)&&state(c.provider).blockedUntil<=now).map(c=>{
   const windows=quota.filter(q=>q.provider===c.provider&&q.freshness==='fresh'&&now-q.fetchedAt<=60000&&q.remaining!==null);
-  if(windows.some(q=>q.remaining!<=0))return null;
+  if(windows.some(q=>q.remaining!<=0||(q.window.endsWith('five_hour')&&q.remaining!<=(options.stopPercent??DEFAULT_STOP_PERCENT))))return null;
   const observed=windows.length?Math.min(...windows.map(q=>q.remaining!))/100:.25;
   const capability=options.model&&c.models.includes(options.model)?1:.8;
   const active=options.active?.(c.provider)||0;
@@ -19,4 +20,4 @@ export function classifyError(error:string):'quota'|'auth'|'transient'|'permanen
  if(/not logged|unauth|authenticat|expired.{0,10}token|\b401\b|\b403\b/i.test(error))return 'auth';
  if(/timeout|ECONN|network|\b50[0234]\b|temporar/i.test(error))return 'transient';return 'permanent';
 }
-export function nextQuotaCheck(quota:Snapshot[],attempt=0,now=Date.now()){const resets=quota.filter(q=>q.remaining===0&&q.resetsAt&&q.resetsAt>now).map(q=>q.resetsAt!);return resets.length?Math.min(...resets)+1000:now+Math.min(900000,15000*2**Math.min(attempt,6));}
+export function nextQuotaCheck(quota:Snapshot[],attempt=0,now=Date.now(),stopPercent=DEFAULT_STOP_PERCENT){const resets=quota.filter(q=>q.remaining!==null&&(q.remaining<=0||(q.window.endsWith('five_hour')&&q.remaining<=stopPercent))&&q.resetsAt&&q.resetsAt>now).map(q=>q.resetsAt!);return resets.length?Math.min(...resets)+1000:now+Math.min(900000,15000*2**Math.min(attempt,6));}

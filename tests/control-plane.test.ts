@@ -173,3 +173,16 @@ test('leader selection can choose every available provider and incorporates hist
  const selected=chooseProvider(caps,[],provider=>({blockedUntil:0,avgTokens:provider==='claude'?100000:1000,avgLatencyMs:provider==='claude'?60000:1000}),{});
  assert.notEqual(selected?.provider,'claude');
 });
+
+test('5h remaining at or below stop threshold blocks new work; weekly and unknown windows do not; reset is awaited',()=>{
+ const now=Date.now();const w=(provider:Provider,window:string,remaining:number|null,resetsAt:number|null=null):Snapshot=>({provider,window,remaining,resetsAt,fetchedAt:now,freshness:'fresh',source:'observed'});
+ const quota=[w('claude','five_hour',5,now+9000),w('codex','five_hour',5.1),w('antigravity','seven_day',3)];
+ const selected=chooseProvider(caps,quota,()=>({blockedUntil:0}),{now});
+ assert.notEqual(selected?.provider,'claude');
+ assert.equal(chooseProvider([caps[0]!],quota,()=>({blockedUntil:0}),{now}),null);
+ assert.equal(chooseProvider([caps[1]!],quota,()=>({blockedUntil:0}),{now})?.provider,'codex');
+ assert.equal(chooseProvider([caps[2]!],quota,()=>({blockedUntil:0}),{now})?.provider,'antigravity');
+ assert.equal(chooseProvider([caps[0]!],[w('claude','five_hour',null)],()=>({blockedUntil:0}),{now})?.provider,'claude');
+ assert.equal(chooseProvider([caps[0]!],[w('claude','five_hour',9)],()=>({blockedUntil:0}),{now,stopPercent:10}),null);
+ assert.equal(nextQuotaCheck(quota,0,now),now+10000);
+});
