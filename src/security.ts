@@ -18,7 +18,12 @@ export function subscriptionEnv(): NodeJS.ProcessEnv {
   const toolBin=join(process.env.ORCHESTRATOR_DATA_DIR||join(homedir(),'.local/share/ai-orchestrator'),'tools/bin');if(existsSync(toolBin))env.PATH=(env.PATH||'/usr/bin:/bin')+':'+toolBin;
   return env;
 }
-export async function command(bin:string,args:string[],cwd?:string,timeout=15000) {
-  try { const r=await exec(bin,args,{cwd,timeout,maxBuffer:4*1024*1024,env:subscriptionEnv()});return {ok:true,stdout:redact(r.stdout),stderr:redact(r.stderr)}; }
+/** Variables that keep agent- and verification-run interpreters from writing build side effects into the project (Python writes __pycache__/*.pyc next to the sources). */
+export const NO_BYTECODE_ENV: NodeJS.ProcessEnv = { PYTHONDONTWRITEBYTECODE: '1' };
+/** Environment for provider (agent) processes: the subscription environment plus the no-bytecode setting. Provider CLIs and the commands they start inherit it.
+ *  It is a mitigation, not a guarantee: an agent that removes the variable is still caught by the batch scope check. Only the process it is passed to is affected (process.env and the user's shell are never modified). */
+export function agentEnv(): NodeJS.ProcessEnv { return { ...subscriptionEnv(), ...NO_BYTECODE_ENV }; }
+export async function command(bin:string,args:string[],cwd?:string,timeout=15000,extraEnv?:NodeJS.ProcessEnv) {
+  try { const r=await exec(bin,args,{cwd,timeout,maxBuffer:4*1024*1024,env:{...subscriptionEnv(),...(extraEnv||{})}});return {ok:true,stdout:redact(r.stdout),stderr:redact(r.stderr)}; }
   catch(e:any){return {ok:false,stdout:redact(e.stdout||''),stderr:redact(e.stderr||e.message||'command failed')};}
 }

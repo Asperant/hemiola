@@ -1,4 +1,4 @@
-import {join,relative} from 'node:path';
+import {join,relative,normalize,sep,isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {realpathSync,rmSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
@@ -24,6 +24,16 @@ import {execute,type Executor,type Reply} from './claw/claw-client.js';
 import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
 import {redact} from './security.js';
+const MAX_VIOLATION_PATHS=20;
+/** A repository-relative path made safe for an event record: normalised, never absolute, no control characters, bounded, secret-looking text redacted. */
+export function safeRelativePath(p:string):string{const n=normalize(p.split(sep).join('/')).replace(/[\u0000-\u001f\u007f]/g,'?');if(!n||isAbsolute(n)||n==='..'||n.startsWith('../'))return '[unsafe path]';return redact(n.length>240?n.slice(0,237)+'...':n);}
+export type ScopeViolationRecord={taskId:string;nodes:string[];allowedScopes:string[];files:{path:string;change:'added'|'modified'|'deleted'}[];total:number;truncated:boolean};
+/** Structured, bounded record of a batch scope violation: relative paths and change kinds only (no contents, no absolute paths). */
+export function scopeViolationRecord(taskId:string,nodes:string[],allowedScopes:string[],outside:{path:string;change:'added'|'modified'|'deleted'}[]):ScopeViolationRecord{
+ const sorted=[...outside].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+ return {taskId,nodes:nodes.slice(0,50),allowedScopes:[...new Set(allowedScopes.map(safeRelativePath))].slice(0,50),files:sorted.slice(0,MAX_VIOLATION_PATHS).map(f=>({path:safeRelativePath(f.path),change:f.change})),total:sorted.length,truncated:sorted.length>MAX_VIOLATION_PATHS};
+}
+export function scopeViolationMessage(r:ScopeViolationRecord):string{const shown=r.files.slice(0,5).map(f=>`${f.path} (${f.change})`).join(', ');return `Provider wrote outside assigned batch file scopes; automatic commit blocked: ${r.total} path(s) outside the allowed scopes${shown?` (${shown}${r.total>5?', ...':''})`:''}; see the scope_violation event`;}
 export class Deferred extends Error{}
 export class ControlStop extends Deferred{}
 function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());}catch{return realpathSync(cwd);}}
@@ -266,9 +276,19 @@ export class Coordinator {
       const toolNotes=await this.prepareTools(task,node);
       const lastHandoff=this.store.db.prepare('SELECT payload FROM handoffs WHERE task_id=? ORDER BY id DESC LIMIT 1').get(task.id) as any;const history=lastHandoff?JSON.parse(lastHandoff.payload):null;
       const prompt=`Work in the actual cwd ${task.cwd}. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. ${node.readOnly?'Read-only task; do not modify files.':'Write only inside scopes: '+JSON.stringify(node.scopes)}. Do not delegate additional agents. Inspect current files and diff before continuing. Original user request:\n${task.prompt}\nSubtask:\n${node.goal}\nCompleted prerequisite results:\n${JSON.stringify(nodes.filter(n=>node.dependsOn.includes(n.key)).map(n=>({key:n.key,result:n.result})))}\nProject memory:\n${this.memory.retrieve(task.cwd,task.prompt+' '+node.goal)}\nHandoff context:\n${JSON.stringify(history||null)}\nReturn a factual result and actual tests; final formatting is handled later.${toolNotes}`;
-      const before=projectFingerprint(task.cwd);try{const result=await this.invoke(task,prompt,node,'node');if(node.readOnly&&projectFingerprint(task.cwd)!==before)throw new Error('Read-only node modified files');node.status='COMPLETED';node.result=result.text;this.store.db.transaction(()=>{this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution',node:node.key,sessionId:result.sessionId});})();}catch(e){node.status='READY';this.store.saveNode(task.id,node);throw e;}
+      const before=projectFingerprint(task.cwd);try{const result=await this.invoke(task,prompt,node,'node');if(node.readOnly&&projectFingerprint(task.cwd)!==before)throw new Error('Read-only node modified files');/* The provider answered: the node stays RUNNING (result kept) until the whole batch passes the scope check below. */node.result=result.text;this.store.db.transaction(()=>{this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution',node:node.key,sessionId:result.sessionId});})();}catch(e){node.status='READY';this.store.saveNode(task.id,node);throw e;}
      }));
-     const afterBatch=manifest(projectRoot(task.cwd));const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const allowed=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>s==='*'?(scopePrefix||'*'):(scopePrefix?scopePrefix+'/'+s:s)));if(changed.some(p=>!allowed.some((s:string)=>s==='*'||p===s||p.startsWith(s+'/'))))throw new Error('Provider wrote outside assigned batch file scopes; automatic commit blocked');
+     const afterBatch=manifest(projectRoot(task.cwd));const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const allowed=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>s==='*'?(scopePrefix||'*'):(scopePrefix?scopePrefix+'/'+s:s)));
+     const outside=changed.filter(p=>!allowed.some((s:string)=>s==='*'||p===s||p.startsWith(s+'/')));
+     // Batch acceptance: only nodes whose provider call succeeded AND whose batch passed the scope check become COMPLETED (nodes of an earlier accepted batch are untouched).
+     const answered=batch.filter((_,i)=>outcomes[i]?.status==='fulfilled');
+     if(outside.length){
+      for(const n of answered){n.status='READY';this.store.saveNode(task.id,n);}// not accepted: never shown as COMPLETED
+      const record=scopeViolationRecord(task.id,batch.map(n=>n.key),allowed,outside.map(p=>({path:p,change:beforeBatch[p]===undefined?'added':afterBatch[p]===undefined?'deleted':'modified'})));
+      this.store.event(task.id,'scope_violation',record);
+      throw new Error(scopeViolationMessage(record));
+     }
+     this.store.db.transaction(()=>{for(const n of answered){n.status='COMPLETED';this.store.saveNode(task.id,n);}})();
      const error=outcomes.find(o=>o.status==='rejected') as PromiseRejectedResult|undefined;if(error)throw error.reason;
     }
     payload={...payload,phase:'verification'};this.store.patch(task.id,'RUNNING',payload);

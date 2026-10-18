@@ -123,19 +123,47 @@ export function taskDetail(store:Store,id:string,now=Date.now()){
  return {id:t.id,prompt:text(t.prompt,20000),cwd:t.cwd,status:t.status,priority:t.priority,phase:payload.phase??null,progress:progress(store,id,t.status,payload.phase),createdAt:t.created_at,startedAt:first,finishedAt:terminal?t.updated_at:null,updatedAt:t.updated_at,nextAt:t.next_at||null,waitReason:text(payload.waitReason,400),error:text(payload.error,2000),pendingControl:store.pendingControl(id),
   leader:leader?{provider:leader.provider,model:leader.model,effort:leader.effort}:null,finalOutput:lp?.finalBy?{provider:lp.finalBy.provider,model:lp.finalBy.model??'sağlayıcı varsayılanı',effort:lp.finalBy.effort??'sağlayıcı varsayılanı',switchedFromLeader:!!lp.switched,status:lp.status}:null,memory:payload.memory?{status:payload.memory.status,entries:payload.memory.entries??null,error:payload.memory.error?text(payload.memory.error,300):null}:null,rollback:payload.rollback??null,
   nodes:nodes.map(n=>({key:n.key,goal:text(n.goal,1000),status:n.status,attempts:n.attempts,provider:n.provider??null,model:n.model??null,effort:n.routing?.effort??n.effort??null,routing:n.routing??null,dependsOn:n.dependsOn||[],scopes:n.scopes||[],readOnly:!!n.readOnly,result:text(n.result,3000),handedOff:all.some(a=>a.node===n.key&&a.handedOff)})),
-  assignments:all,handoffs,verification,errors,usage,commit:typeof payload.commit==='string'?payload.commit:null,result:text(payload.result,20000),validated:payload.validated??null,files:changedFiles(t.cwd,payload.commit,t.status),
+  assignments:all,handoffs,verification,errors,usage,commit:typeof payload.commit==='string'?payload.commit:null,result:text(payload.result,20000),validated:payload.validated??null,files:{...changedFiles(t.cwd,payload.commit,t.status),scopeViolation:latestScopeViolation(events)},
   timeline:events.slice(-150).map(e=>({id:e.id,type:e.type,at:e.created_at,detail:text(e.payload,500)}))};
 }
 
 function sanitizeChecks(v:any){return {ok:!!v.ok,validated:!!v.validated,results:(Array.isArray(v.results)?v.results:[]).slice(0,20).map((r:any)=>({cmd:text(r.cmd,200),args:Array.isArray(r.args)?r.args.map((a:any)=>text(String(a),200)):[],ok:r.ok??(r.code===0),code:r.code??null,output:text(r.output??r.stdout??'',1500)}))};}
 
 function git(cwd:string,args:string[]){return execFileSync('git',['-C',cwd,...args],{encoding:'utf8',timeout:5000,maxBuffer:1<<20,stdio:['ignore','pipe','ignore']});}
-export function changedFiles(cwd:string,commit:unknown,status:string){
+const FILE_LIMIT=300;
+const cleanPath=(p:string)=>redact(p.replace(/[\u0000-\u001f\u007f]/g,'?')).slice(0,300);
+export type FileChanges={source:string;ref:string|null;/** false = the list could not be determined (NOT the same as "no changes") */available:boolean;note:string|null;files:{status:string;path:string}[];total:number;truncated:boolean;scopeViolation:ScopeViolationView|null};
+export type ScopeViolationView={at:number;nodes:string[];allowedScopes:string[];files:{path:string;change:string}[];total:number;truncated:boolean};
+/** Parses `git status --porcelain=v1 -z --untracked-files=all` (NUL-separated, paths unquoted). A rename/copy entry is followed by its origin path, which is skipped. */
+export function parsePorcelainZ(out:string):{status:string;path:string}[]{
+ const parts=out.split('\0');const files:{status:string;path:string}[]=[];
+ for(let i=0;i<parts.length;i++){const e=parts[i]!;if(e.length<4||e[2]!==' ')continue;const xy=e.slice(0,2);files.push({status:xy==='??'?'??':xy.trim()||'?',path:e.slice(3)});if(/[RC]/.test(xy))i++;}
+ return files;
+}
+function gitStatusZ(cwd:string){return execFileSync('git',['-C',cwd,'status','--porcelain=v1','-z','--untracked-files=all'],{encoding:'utf8',timeout:8000,maxBuffer:16<<20,stdio:['ignore','pipe','ignore']});}
+/** Files of a task. Three honest cases: the task's commit, the live working tree (active, BLOCKED, FAILED, CANCELLED tasks) or "not available" — never an empty list that reads as "no changes" when nothing was determined. */
+export function changedFiles(cwd:string,commit:unknown,status:string):Omit<FileChanges,'scopeViolation'>{
+ const base={ref:null as string|null,available:false,note:null as string|null,files:[] as {status:string;path:string}[],total:0,truncated:false};
  try{
-  if(typeof commit==='string'&&/^[0-9a-f]{7,64}$/.test(commit))return {source:'commit',ref:commit,files:git(cwd,['show','--name-status','--format=','--no-renames',commit]).split('\n').filter(Boolean).slice(0,300).map(l=>{const [s,...p]=l.split('\t');return {status:s,path:p.join('\t')};})};
-  if(['RUNNING','RECOVERING','PAUSED','READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(status))return {source:'çalışma ağacı (anlık)',ref:null,files:git(cwd,['status','--porcelain']).split('\n').filter(Boolean).slice(0,300).map(l=>({status:l.slice(0,2).trim()||'?',path:l.slice(3)}))};
- }catch{}
- return {source:'yok',ref:null,files:[]};
+  if(typeof commit==='string'&&/^[0-9a-f]{7,64}$/.test(commit)){
+   const all=git(cwd,['show','--name-status','--format=','--no-renames',commit]).split('\n').filter(Boolean).map(l=>{const [s,...p]=l.split('\t');return {status:s!,path:cleanPath(p.join('\t'))};});
+   return {...base,source:'commit',ref:commit,available:true,files:all.slice(0,FILE_LIMIT),total:all.length,truncated:all.length>FILE_LIMIT};
+  }
+  if(['RUNNING','RECOVERING','PAUSED','READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES','BLOCKED','FAILED','CANCELLED'].includes(status)){
+   const all=parsePorcelainZ(gitStatusZ(cwd)).map(f=>({status:f.status,path:cleanPath(f.path)}));
+   return {...base,source:'çalışma ağacı (anlık)',available:true,files:all.slice(0,FILE_LIMIT),total:all.length,truncated:all.length>FILE_LIMIT};
+  }
+  return {...base,source:'yok',note:'Bu durumdaki görev için dosya değişikliği bilgisi tutulmuyor (commit yok).'};
+ }catch(e:any){
+  const text=String(e?.code==='ENOENT'||/ENOENT/.test(String(e?.message))?'Proje dizini bulunamadı.':e?.killed?'Git zaman aşımına uğradı.':/ENOBUFS|maxBuffer/.test(String(e?.message))?'Değişiklik listesi çok büyük.':'Proje dizini okunamadı veya bir Git deposu değil.');
+  return {...base,source:'yok',note:text+' Dosya değişikliği bilgisi alınamadı (değişiklik olmadığı anlamına gelmez).'};
+ }
+}
+/** The violation recorded WHEN it happened (scope_violation event). It is history: it may differ from the current working tree. */
+export function latestScopeViolation(events:{type:string;payload:string;created_at:number}[]):ScopeViolationView|null{
+ const e=[...events].reverse().find(x=>x.type==='scope_violation');if(!e)return null;const p=parse(e.payload);
+ const arr=(v:unknown,n:number)=>Array.isArray(v)?v.slice(0,n):[];
+ return {at:e.created_at,nodes:arr(p.nodes,50).map((x:any)=>cleanPath(String(x))),allowedScopes:arr(p.allowedScopes,50).map((x:any)=>cleanPath(String(x))),files:arr(p.files,20).map((f:any)=>({path:cleanPath(String(f?.path??'')),change:['added','modified','deleted'].includes(f?.change)?f.change:'?'})),total:Number.isFinite(p.total)?p.total:arr(p.files,20).length,truncated:!!p.truncated};
 }
 
 export function quotaTransfers(store:Store){

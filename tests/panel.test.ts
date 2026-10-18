@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,statSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {parsePorcelainZ} from '../src/panel/queries.js';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -179,4 +181,47 @@ test('panel never returns credentials: secrets in stored events/tasks are redact
  f.store.receipt('updates',{status:'activated',error:'api_key=zzz999'});
  const paths=['/api/overview','/api/tasks','/api/tasks/'+id,'/api/agents','/api/quota','/api/events?limit=50','/api/health','/api/updates','/api/tests','/api/memory','/api/config'];
  for(const p of paths){const text=await (await fetch(f.base+p,{headers:{cookie:s.cookie}})).text();for(const secret of ['hunter2','sk-abcdefghijklmnop1234','eyJhbGciOi','abc123','zzz999',TOKEN])assert.ok(!text.includes(secret),`${p} leaked ${secret}`);}
+});
+
+// ======================= changed files for BLOCKED / FAILED tasks (live E2E finding) =======================
+const gitRepo=(cwd:string)=>{for(const a of [['init','-q'],['config','user.name','Panel Test'],['config','user.email','panel-test@example.invalid']])execFileSync('git',a,{cwd});writeFileSync(join(cwd,'tracked.txt'),'one\n');writeFileSync(join(cwd,'renamed-from.txt'),'r\n');execFileSync('git',['add','-A'],{cwd});execFileSync('git',['commit','-q','-m','init'],{cwd});};
+const detail=async(f:{base:string},s:{cookie:string},id:string)=>await (await fetch(f.base+'/api/tasks/'+id,{headers:{cookie:s.cookie}})).json() as any;
+const fileMap=(d:any)=>Object.fromEntries(d.files.files.map((x:any)=>[x.path,x.status]));
+
+test('T11/T12 BLOCKED and FAILED tasks show the current working-tree changes, untracked files included, parsed from NUL-separated porcelain output',async t=>{
+ const f=await setup(t);const s=await login(f.base);gitRepo(f.cwd);
+ writeFileSync(join(f.cwd,'tracked.txt'),'changed\n');mkdirSync(join(f.cwd,'__pycache__'));writeFileSync(join(f.cwd,'__pycache__','slugify.cpython-310.pyc'),'SECRET-CONTENT-sk-abcdefghijklmnop1234');writeFileSync(join(f.cwd,'name with spaces.txt'),'x');execFileSync('git',['mv','renamed-from.txt','renamed-to.txt'],{cwd:f.cwd});
+ for(const status of ['BLOCKED','FAILED'] as const){
+  const id=f.store.submit('Task '+status,f.cwd);f.store.patch(id,status,{phase:'execution',error:'x'});const d=await detail(f,s,id);
+  assert.equal(d.files.source,'çalışma ağacı (anlık)');assert.equal(d.files.available,true);assert.equal(d.files.note,null);const m=fileMap(d);
+  assert.equal(m['tracked.txt'],'M');assert.equal(m['__pycache__/slugify.cpython-310.pyc'],'??','untracked files are listed individually');assert.equal(m['name with spaces.txt'],'??');assert.equal(m['renamed-to.txt'],'R');assert.ok(!('renamed-from.txt' in m),'a rename is one entry');
+  assert.equal(d.files.truncated,false);assert.ok(!JSON.stringify(d).includes('SECRET-CONTENT'),'file contents are never returned');
+ }
+});
+test('T13 the violation recorded at event time and the current working tree are shown separately and never merged',async t=>{
+ const f=await setup(t);const s=await login(f.base);gitRepo(f.cwd);
+ const id=f.store.submit('Blocked by scope',f.cwd);f.store.patch(id,'BLOCKED',{phase:'execution',error:'Provider wrote outside assigned batch file scopes'});
+ f.store.event(id,'scope_violation',{taskId:id,nodes:['create-tests'],allowedScopes:['test_slugify.py'],files:[{path:'__pycache__/slugify.cpython-310.pyc',change:'added'},{path:'/abs/should-not-be-trusted\u0000.txt',change:'weird'}],total:7,truncated:true});
+ // the user has since cleaned the cache: the working tree is clean, the history still says what happened
+ let d=await detail(f,s,id);assert.deepEqual(d.files.files,[],'current working tree: nothing');assert.equal(d.files.available,true);assert.equal(d.files.total,0);
+ assert.equal(d.files.scopeViolation.total,7);assert.equal(d.files.scopeViolation.truncated,true);assert.deepEqual(d.files.scopeViolation.nodes,['create-tests']);assert.deepEqual(d.files.scopeViolation.allowedScopes,['test_slugify.py']);
+ assert.equal(d.files.scopeViolation.files[0].path,'__pycache__/slugify.cpython-310.pyc');assert.equal(d.files.scopeViolation.files[1].change,'?','unknown change kinds are not trusted');assert.ok(typeof d.files.scopeViolation.at==='number');
+ // a new, different file appears later: it shows only in the live list
+ writeFileSync(join(f.cwd,'later.txt'),'x');d=await detail(f,s,id);assert.deepEqual(fileMap(d),{'later.txt':'??'});assert.ok(!d.files.scopeViolation.files.some((x:any)=>x.path==='later.txt'));
+ // a task without a violation has no violation card
+ const other=f.store.submit('Other',f.cwd);f.store.patch(other,'BLOCKED',{error:'x'});assert.equal((await detail(f,s,other)).files.scopeViolation,null);
+});
+test('the file list never claims "no changes" when it could not be determined (missing directory, no Git repository, no commit) and a bad directory does not break the panel',async t=>{
+ const f=await setup(t);const s=await login(f.base);
+ const notGit=f.store.submit('not git',f.cwd);f.store.patch(notGit,'BLOCKED',{error:'x'});let d=await detail(f,s,notGit);assert.equal(d.files.available,false);assert.deepEqual(d.files.files,[]);assert.match(d.files.note,/alınamadı.*değişiklik olmadığı anlamına gelmez/);
+ const gone=join(f.dir,'deleted-project');mkdirSync(gone);const missing=f.store.submit('missing',gone);f.store.patch(missing,'FAILED',{error:'x'});rmSync(gone,{recursive:true});
+ const r=await fetch(f.base+'/api/tasks/'+missing,{headers:{cookie:s.cookie}});assert.equal(r.status,200);d=await r.json() as any;assert.equal(d.files.available,false);assert.match(d.files.note,/bulunamadı|okunamadı/);
+ const done=f.store.submit('done without commit',f.cwd);f.store.patch(done,'COMPLETED',{result:'ok'});d=await detail(f,s,done);assert.equal(d.files.available,false);assert.match(d.files.note,/bilgisi tutulmuyor/);
+ gitRepo(f.cwd);const clean=f.store.submit('clean',f.cwd);f.store.patch(clean,'BLOCKED',{error:'x'});d=await detail(f,s,clean);assert.equal(d.files.available,true);assert.equal(d.files.total,0,'a verified clean tree is the only case that means "no changes"');
+});
+test('large working trees are bounded to 300 files with the true total, and parsePorcelainZ handles renames, spaces and newlines',async t=>{
+ const f=await setup(t);const s=await login(f.base);gitRepo(f.cwd);for(let i=0;i<350;i++)writeFileSync(join(f.cwd,`bulk-${String(i).padStart(3,'0')}.txt`),'x');
+ const id=f.store.submit('bulk',f.cwd);f.store.patch(id,'BLOCKED',{error:'x'});const d=await detail(f,s,id);assert.equal(d.files.files.length,300);assert.equal(d.files.total,350);assert.equal(d.files.truncated,true);
+ assert.deepEqual(parsePorcelainZ(' M a b.txt\0R  new.txt\0old.txt\0?? we\nird.txt\0A  x.txt\0'),[{status:'M',path:'a b.txt'},{status:'R',path:'new.txt'},{status:'??',path:'we\nird.txt'},{status:'A',path:'x.txt'}]);
+ assert.deepEqual(parsePorcelainZ(''),[]);assert.deepEqual(parsePorcelainZ('garbage\0'),[]);
 });
