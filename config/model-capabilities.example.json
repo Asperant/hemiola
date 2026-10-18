@@ -1,0 +1,13 @@
+{
+  "_comment": "Owner declarations for models whose CLI publishes no capability metadata. Copy the \"modelCapabilities\" block into ~/.config/ai-orchestrator/config.json. These are DECLARATIONS (recorded as confidence=configured), not provider-verified facts. A model with no flag, id-encoded or declared effort level cannot satisfy effort above 'low'.",
+  "modelCapabilities": {
+    "sonnet": {"tier": "standard"},
+    "opus": {"tier": "strong"},
+    "gemini-3.8-flash-low": {"tier": "economy"},
+    "gemini-3.8-flash-medium": {"tier": "economy"},
+    "gemini-3.8-flash-high": {"tier": "economy"},
+    "claude-sonnet-4-6": {"tier": "standard"},
+    "claude-opus-4-6-thinking": {"tier": "strong"},
+    "gpt-oss-120b-medium": {"tier": "standard"}
+  }
+}

@@ -25,6 +25,7 @@ const q=(provider:Provider,remaining:number|null,o:{age?:number;freshness?:Snaps
 const healthy=(now=Date.now())=>[...q('claude',80,{now}),...q('codex',80,{now}),...q('antigravity',80,{now})];
 const POLICY:QuotaPolicy={stopPercent:5,staleMs:120000,requireKnown:true,defaultEstimate:0.5};
 const st=()=>({blockedUntil:0});
+const DECLARED={sonnet:{tier:'standard' as const},opus:{tier:'strong' as const},'gemini-3.8-flash-low':{tier:'economy' as const},'gemini-3.8-flash-medium':{tier:'economy' as const},'gemini-3.8-flash-high':{tier:'economy' as const},'claude-sonnet-4-6':{tier:'standard' as const},'claude-opus-4-6-thinking':{tier:'strong' as const}};
 
 // ---------- model / effort / provider selection ----------
 test('task classification: mechanical, summarization, classification stay cheap; architecture and hard debugging escalate',()=>{
@@ -63,7 +64,12 @@ test('selection picks the cheapest sufficient supported model/effort and explain
  const mid=selectOption(codex,classifyTask('Implement pagination for the list endpoint'))!;assert.equal(mid.option.tier,'standard');assert.equal(mid.option.effort,'medium');
  // Antigravity encodes effort in the model id and has no effort flag.
  const e=selectOption(agy,classifyTask('Rename the variable foo to bar'))!;assert.equal(e.option.model,'gemini-3.8-flash-low');assert.equal(e.option.sendEffort,undefined);
- const h=selectOption(agy,classifyTask('Design the system architecture and trade-offs'))!;assert.equal(h.option.model,'claude-opus-4-6-thinking');assert.ok(h.uncertainty.some(u=>/ESTIMATE/.test(u)),'name-derived tier must be flagged');
+ // Antigravity's opus has no effort flag: its effort level is unknown, so it can NOT be shown to meet 'high'...
+ assert.equal(selectOption(agy,classifyTask('Design the system architecture and trade-offs')),null);
+ // ...unless the owner declares the level; the declaration and the name-based tier estimate are both flagged
+ const h=selectOption(agy,classifyTask('Design the system architecture and trade-offs'),{overrides:{'claude-opus-4-6-thinking':{tier:'strong',efforts:['high']}}})!;assert.equal(h.option.model,'claude-opus-4-6-thinking');assert.equal(h.option.sendEffort,undefined);assert.equal(h.option.capability.tier.confidence,'configured');assert.ok(h.uncertainty.some(u=>/declared by configuration/.test(u)));
+ // a name-derived (estimated) tier alone does not qualify a model for strong work, even with a declared effort
+ assert.equal(selectOption(agy,classifyTask('Design the system architecture and trade-offs'),{overrides:{'claude-opus-4-6-thinking':{efforts:['high']}}}),null);
 });
 
 test('unsupported model/effort are never assumed: requested model ignored with a recorded reason, effort limited to what the CLI supports',()=>{
@@ -73,7 +79,8 @@ test('unsupported model/effort are never assumed: requested model ignored with a
  assert.equal(hard.selections.length,0);assert.match(hard.unmet,/no codex model has an established capability/);assert.equal(hard.manual?.applied,false);assert.match(hard.manual!.reason,/not offered by the codex CLI/);
  const easy=selectOption(limited,classifyTask('Rename x'),{requestedModel:'not-a-model'})!;assert.ok(limited.models.includes(easy.option.model));assert.equal(easy.option.sendEffort,'low');assert.equal(easy.manual?.applied,false);
  const pinned=selectOption(codex,classifyTask('Rename x'),{requestedModel:'gpt-6.1-sol'})!;assert.equal(pinned.option.model,'gpt-6.1-sol');assert.equal(pinned.manual?.applied,true);
- const noEffort:Capability={...claude,efforts:[]};const ne=selectOption(noEffort,classifyTask('Implement feature X in the API'))!;assert.equal(ne.option.sendEffort,undefined);assert.ok(ne.uncertainty.some(u=>/no effort control/.test(u)));
+ const noEffort:Capability={...claude,efforts:[]};assert.equal(selectOptions(noEffort,classifyTask('Implement feature X in the API')).selections.length,0,'no effort control => cannot be shown to meet effort medium');
+ const ne=selectOption(noEffort,classifyTask('Rename the variable foo to bar'))!;assert.equal(ne.option.sendEffort,undefined);assert.ok(ne.uncertainty.some(u=>/no effort control/.test(u)));
  const none:Capability={...claude,models:[],efforts:['low','medium','high']};
  assert.equal(selectOptions(none,classifyTask('Implement feature X in the API')).selections.length,0);// provider-default model capability unknown: not enough for standard
  const eco=selectOption(none,classifyTask('Rename the variable foo to bar'))!;assert.equal(eco.option.model,'');assert.ok(eco.uncertainty.some(u=>/unknown/.test(u)));
@@ -153,7 +160,7 @@ function harness(t:any,opts:{caps?:Capability[];quota?:()=>Snapshot[]|Promise<Sn
   const failure=opts.fail?.(input.provider,input.prompt,calls.length);if(failure)throw new Error(failure);
   return {text:input.prompt.startsWith('You are the planner.')?plan(nodes):input.prompt.startsWith('Read-only final response.')?'DONE':'ok',sessionId:'s-'+input.provider};}finally{live--;}};
  const reader={fn:async()=>opts.quota?await opts.quota():healthy(),count:0};const resources={v:{cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}};
- const config=schema.parse({maxAgents:3,maxCpuRatio:.85,minFreeMemoryMb:512,agentMemoryMb:256,quotaTtlMs:1000,maxRetries:1,quotaRetries:2,providerConcurrency:1,quotaPostCallMinMs:0,quotaMinReadMs:0,...opts.config});
+ const config=schema.parse({maxAgents:3,maxCpuRatio:.85,minFreeMemoryMb:512,agentMemoryMb:256,quotaTtlMs:1000,maxRetries:1,quotaRetries:2,providerConcurrency:1,quotaPostCallMinMs:0,quotaMinReadMs:0,modelCapabilities:DECLARED,...opts.config});
  const coordinator=new Coordinator(store,config,opts.caps??ALL,data,executor as any,async()=>{reader.count++;return reader.fn();},()=>resources.v);
  return {dir,cwd,data,store,calls,reader,resources,coordinator,peak:()=>peak,tasks:()=>store.tasks()};
 }
@@ -226,7 +233,7 @@ test('coordinator: all providers at the stop limit leaves the task durably queue
  const h=harness(t,{quota:()=>[...q('claude',3),...q('codex',2),...q('antigravity',4)]});const id=h.store.submit('Inspect',h.cwd);await h.coordinator.tick();
  assert.equal(h.store.get(id)!.status,'WAITING_FOR_QUOTA');assert.equal(h.calls.length,0);
  const reopened=new Store(join(h.data,'state.sqlite3'));t.after(()=>reopened.close());assert.equal(reopened.get(id)!.status,'WAITING_FOR_QUOTA');assert.ok(reopened.get(id)!.next_at>Date.now());
- const gate=events(h,id,'quota_gate')[0];assert.equal(gate.rejected.length,3);assert.ok(gate.rejected.every((r:any)=>r.state==='blocked'));
+ const gate=events(h,id,'quota_gate')[0];assert.equal(gate.rejected.length,3);assert.deepEqual(gate.rejected.filter((r:any)=>r.state==='blocked').map((r:any)=>r.provider).sort(),['claude','codex']);assert.equal(gate.rejected.find((r:any)=>r.provider==='antigravity').state,'no_capable_model','antigravity cannot show the effort level this task needs, independent of its quota');
 });
 
 test('coordinator: routing decisions are stored with task profile, requirements, choice, alternatives and quota evidence; verified history is recorded',async t=>{
@@ -305,15 +312,15 @@ function ledger(store:Store){return store;}
 function toolFixture(t:any){const dir=mkdtempSync(join(tmpdir(),'orchestrator-tools-test-'));const store=new Store(join(dir,'state.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});return {dir,toolsDir:join(dir,'tools'),store};}
 
 test('apt policy parsing accepts only archive.ubuntu.com style origins for the candidate version',()=>{
- assert.deepEqual(parseAptPolicy(POLICY_OFFICIAL),{candidate:'1.6-2.1ubuntu3',origins:['http://tr.archive.ubuntu.com/ubuntu']});
+ assert.deepEqual(parseAptPolicy(POLICY_OFFICIAL),{candidate:'1.6-2.1ubuntu3',installed:null,origins:['http://tr.archive.ubuntu.com/ubuntu']});
  assert.equal(parseAptPolicy('x:\n  Candidate: (none)\n').candidate,null);
  assert.deepEqual(parseAptPolicy(POLICY_PPA).origins,['https://ppa.launchpadcontent.net/someone/tools/ubuntu']);
 });
 
 test('tool installer: an available tool is detected and never reinstalled',async t=>{
- const f=toolFixture(t);const {runner,calls}=fakeRunner(c=>c.cmd==='jq'?{code:0,stdout:'jq-1.6\n'}:undefined);
+ const f=toolFixture(t);const {runner,calls}=fakeRunner(c=>c.cmd==='jq'?{code:0,stdout:c.args[0]==='-n'?'2\n':'jq-1.6\n'}:undefined);
  const out=await ensureTool('jq',{runner,ledger:ledger(f.store),toolsDir:f.toolsDir});
- assert.equal(out.status,'present');assert.equal(out.version,'1.6');assert.equal(calls.length,1);assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM tool_installs').get() as any).n,0);
+ assert.equal(out.status,'present');assert.equal(out.version,'1.6');assert.equal(out.capabilityVerified,true);assert.equal(calls.length,2);// version + real functional check, no installassert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM tool_installs').get() as any).n,0);
 });
 
 test('tool installer: a missing tool is found in the official archive, installed, smoke+functionally tested and recorded once',async t=>{
@@ -380,7 +387,7 @@ test('tool installer: npm candidates use the official registry only, record lice
 test('planner integration: nodes that list tools trigger one check/installation per tool; failures become non-blocking notes for the agent',async t=>{
  const h=harness(t,{caps:[codex],nodes:[{key:'a',goal:'Convert the data using jq',scopes:['a'],tools:['jq','nonexistent-tool'],kind:'mechanical',complexity:1},{key:'b',goal:'Convert more using jq',scopes:['b'],tools:['jq'],kind:'mechanical',complexity:1}]});
  const asked:string[]=[];
- h.coordinator.ensure=async(name:string)=>{asked.push(name);return name==='jq'?{tool:'jq',status:'installed',version:'1.6',method:'apt',license:'MIT',source:'http://archive.ubuntu.com/ubuntu',attempts:[]}:{tool:name,status:'failed',version:null,method:null,license:null,source:null,attempts:[{method:'apt',pkg:name,status:'failed',detail:'no installable candidate'}]};};
+ h.coordinator.ensure=(async(name:string)=>{asked.push(name);return name==='jq'?{tool:'jq',status:'installed',version:'1.6',method:'apt',license:'MIT',source:'http://archive.ubuntu.com/ubuntu',attempts:[]}:{tool:name,status:'failed',version:null,method:null,license:null,source:null,attempts:[{method:'apt',pkg:name,status:'failed',detail:'no installable candidate'}]};}) as any;
  const id=h.store.submit('Convert',h.cwd);await h.coordinator.tick();assert.equal(h.store.get(id)!.status,'COMPLETED');
  assert.deepEqual(asked.sort(),['jq','nonexistent-tool']);// jq asked once, cached for node b
  const checks=events(h,id,'tool_check');assert.equal(checks.length,2);assert.equal(checks.find((c:any)=>c.tool==='jq').license,'MIT');
@@ -414,15 +421,17 @@ test('forced quota reads are throttled so post-call and pre-call checks cannot f
  assert.equal(await h.coordinator.refreshQuota(true),'ok');for(let i=0;i<5;i++)assert.equal(await h.coordinator.refreshQuota(true),'throttled');assert.equal(h.reader.count,1);
 });
 
-test('a model that rejects --effort is remembered and the same provider is retried once without the flag',async t=>{
- let first=true;const h=harness(t,{caps:[claude],fail:(p,prompt)=>{if(first&&prompt.startsWith('You are the planner.')){first=false;return 'invalid model selection: --effort is not supported for model "sonnet"';}return null;}});
+test('a model that rejects --effort is remembered: it is never used again for work that needs an effort level, and no call is sent without the flag',async t=>{
+ let first=true;const h=harness(t,{caps:[claude,codex],fail:(p,prompt)=>{if(first&&prompt.startsWith('You are the planner.')){first=false;return 'invalid model selection: --effort is not supported for model';}return null;}});
  const id=h.store.submit('Inspect the project',h.cwd);await h.coordinator.tick();
- assert.equal(h.store.get(id)!.status,'COMPLETED');assert.ok(h.calls[0]!.effort);assert.equal(h.calls[1]!.effort,undefined);assert.equal(h.calls[1]!.provider,'claude');
- assert.equal(h.store.provider('claude').noEffort[h.calls[0]!.model!],true);
+ assert.equal(h.store.get(id)!.status,'COMPLETED');const bad=h.calls[0]!;assert.ok(bad.effort);assert.equal(h.store.provider(bad.provider as any).noEffort[bad.model!],true);
+ const next=h.calls[1]!;assert.ok(next.effort,'the retry still states an effort the CLI supports');assert.ok(!(next.provider===bad.provider&&next.model===bad.model),'the rejecting model is not retried without the flag');
+ assert.ok(h.calls.every((c,i)=>i===0||!(c.provider===bad.provider&&c.model===bad.model)));
 });
 
 test('Antigravity never receives an effort flag: effort is part of the gemini model id; other models take none',()=>{
- for(const goal of ['Rename x','Implement the pagination endpoint','Design the system architecture and trade-offs']){const s=selectOption(agy,classifyTask(goal))!;assert.equal(s.option.sendEffort,undefined,goal);}
+ for(const goal of ['Rename x','Implement the pagination endpoint','Design the system architecture and trade-offs']){const s=selectOption(agy,classifyTask(goal));if(s)assert.equal(s.option.sendEffort,undefined,goal);}
+ assert.ok(selectOption(agy,classifyTask('Rename x')));
 });
 
 test('post-call observation is recorded only after a genuine re-read, never from a throttled/cached value',async t=>{

@@ -1,3 +1,5 @@
+// SUPERSEDED: this first-delivery generator would overwrite the current acceptance matrix with stale content. The matrix is maintained by hand from evidence (see reports/acceptance-matrix.md).
+console.error('generate-reports.mjs is superseded; refusing to overwrite reports/acceptance-matrix.*');process.exit(1);
 import {readFileSync,writeFileSync,readdirSync} from 'node:fs';
 const tests=readFileSync('reports/evidence/followup-tests.txt','utf8');const count=Number(/tests (\d+)/.exec(tests)?.[1]);if(!count||!/fail 0/.test(tests))throw new Error('Do not generate passing reports for failing tests');
 const rows=[

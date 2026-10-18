@@ -72,21 +72,24 @@ test('real SQLite locks reject conflicting owners and reclaim expired leases',t=
  assert.throws(()=>locks.acquire(f.cwd,['../escape'],'unsafe'),/Invalid lock scope/);
 });
 
-test('project memory isolation and verified reusable global memory reject private data',t=>{
+test('project memory isolation; general memory is unverified by default, becomes retrievable elsewhere only when verified, and rejects private data',t=>{
  const f=fixture(t);const memory=new Memory(f.store);memory.saveProject(f.cwd,'architecture','Local project architecture','task',true);memory.saveProject('/another/project','private','Other project','task',true);
  assert.match(memory.retrieve(f.cwd),/Local project architecture/);assert.doesNotMatch(memory.retrieve(f.cwd),/Other project/);
- assert.throws(()=>memory.saveGlobal('tip','Useful knowledge','task',false),/verified/);
- for(const content of ['User email user@example.com','File /home/user/private','secret=example'])assert.throws(()=>memory.saveGlobal('tip',content,'task',true),/private data/);
- for(const topic of ['user@example.com','/home/user/private','project-secret'])assert.throws(()=>memory.saveGlobal(topic,'Reusable SQLite technique','task',true),/private data/);
- assert.throws(()=>memory.saveGlobal('tip','Reusable SQLite technique','user@example.com',true),/private data/);
- memory.saveGlobal('tip','SQLite WAL improves read concurrency','task',true);assert.match(memory.retrieve('/another/project'),/SQLite WAL/);
+ assert.throws(()=>memory.saveGlobal('tip','Useful knowledge',''),/source/);
+ for(const content of ['User email user@example.com','File /home/user/private','secret=example'])assert.throws(()=>memory.saveGlobal('tip',content,{source:'task'}),/Rejected from general memory/);
+ for(const topic of ['user@example.com','/home/user/private'])assert.throws(()=>memory.saveGlobal(topic,'Reusable SQLite technique',{source:'task'}),/Rejected from general memory/);
+ assert.throws(()=>memory.saveGlobal('tip','Reusable SQLite technique',{source:'user@example.com'}),/Rejected from general memory/);
+ const id=memory.saveGlobal('sqlite wal','SQLite WAL improves read concurrency',{source:'task',context:'sqlite performance tuning'});
+ assert.doesNotMatch(memory.retrieve('/another/project','sqlite concurrency'),/SQLite WAL/);// unverified entries do not leak into other projects
+ memory.verifyGlobal(id,'Measured read throughput with and without WAL in a benchmark');
+ assert.match(memory.retrieve('/another/project','sqlite concurrency'),/SQLite WAL/);
 });
 
 test('fault injection: coordinator executes planner, nodes, real verification and final response',async t=>{
  const f=fixture(t);const calls:Invocation[]=[];const fake:Executor=async input=>{calls.push(input);return reply(input);};
  const id=f.store.submit('Inspect the document. Return DONE.',f.cwd);const coordinator=new Coordinator(f.store,config(),caps,f.data,fake,async()=>[]);
  await coordinator.tick();assert.equal(f.store.get(id)?.status,'COMPLETED');assert.equal(JSON.parse(f.store.get(id)!.payload).result,'DONE');assert.equal(f.store.nodes(id)[0]?.status,'COMPLETED');assert.equal(calls.length,3);assert.ok(calls.every(call=>call.cwd===f.cwd));
- const rows=f.store.db.prepare('SELECT source FROM usage_events WHERE task_id=?').all(id) as {source:string}[];assert.ok(rows.some(row=>row.source==='estimated'));assert.ok(rows.some(row=>row.source==='reported'));
+ const rows=f.store.db.prepare('SELECT source FROM usage_events WHERE task_id=?').all(id) as {source:string}[];assert.ok(rows.some(row=>row.source==='estimated'));assert.ok(rows.some(row=>row.source==='local_requests'));assert.ok(!rows.some(row=>row.source==='reported'),'the provider reported no tokens, so nothing may be recorded as reported');assert.equal(rows.filter(row=>row.source==='estimated').length,3);// exactly one estimate per call
 });
 
 test('fault injection: rate limit creates durable handoff and alternative provider completes',async t=>{
@@ -170,8 +173,9 @@ test('concurrent repository alias and subdirectory tasks share the canonical roo
 });
 
 test('leader selection can choose every available provider and incorporates historical consumption and latency',()=>{
- for(const capability of caps)assert.equal(chooseProvider([capability],[],()=>({blockedUntil:0}),{effort:'low',requireKnownQuota:false,overrides:OV})?.provider,capability.provider);
- const selected=chooseProvider(caps,[],provider=>({blockedUntil:0,avgTokens:provider==='claude'?100000:1000,avgLatencyMs:provider==='claude'?60000:1000}),{requireKnownQuota:false,overrides:OV});
+ const light={kind:'mechanical' as const,complexity:1,reasons:[],source:'planner' as const};// a model without an effort control can only serve work that needs effort 'low'
+ for(const capability of caps)assert.equal(chooseProvider([capability],[],()=>({blockedUntil:0}),{effort:'low',requireKnownQuota:false,overrides:OV,profile:light})?.provider,capability.provider);
+ const selected=chooseProvider(caps,[],provider=>({blockedUntil:0,avgTokens:provider==='claude'?100000:1000,avgLatencyMs:provider==='claude'?60000:1000}),{requireKnownQuota:false,overrides:OV,profile:light});
  assert.notEqual(selected?.provider,'claude');
 });
 
@@ -183,7 +187,7 @@ test('5h remaining at or below stop threshold blocks new work; weekly and unknow
  assert.equal(chooseProvider([caps[0]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV}),null);
  assert.equal(chooseProvider([caps[1]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV}),null);// 5.1% minus the default 0.5% estimate would cross the 5% limit
  assert.equal(chooseProvider([caps[1]!],[w('codex','five_hour',5.6)],()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV})?.provider,'codex');
- assert.equal(chooseProvider([caps[2]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV})?.provider,'antigravity');
+ assert.equal(chooseProvider([caps[2]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV,profile:{kind:'mechanical',complexity:1,reasons:[],source:'planner'}})?.provider,'antigravity');
  assert.equal(chooseProvider([caps[0]!],[w('claude','five_hour',null)],()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV})?.provider,'claude');
  assert.equal(chooseProvider([caps[0]!],[w('claude','five_hour',9)],()=>({blockedUntil:0}),{now,stopPercent:10,requireKnownQuota:false,overrides:OV}),null);
  assert.equal(nextQuotaCheck(quota,0,now),now+10000);

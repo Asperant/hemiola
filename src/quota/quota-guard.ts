@@ -35,7 +35,9 @@ function evalWindow(provider:Provider,snaps:Snapshot[],kind:WindowKind,policy:Qu
  const base={kind,estimate,reserved,projected:null as number|null,remaining:null as number|null,fetchedAt:null as number|null,ageMs:null as number|null,resetsAt:null as number|null,source:'none' as 'observed'|'none',reader:readerFor(provider),rows:rows.length};
  const label=kind==='five_hour'?'5h':'weekly';
  if(!rows.length)return {...base,allowed:tolerated,state:'unknown',reason:`${label} quota not reported${scope.group?` for group ${scope.group}`:''}${tolerated?' (policy: tolerated)':''}`};
- const usable=(s:Snapshot)=>s.remaining!==null&&s.freshness==='fresh'&&now-s.fetchedAt<=policy.staleMs;
+ // An observation made BEFORE its own reset time has passed describes a window that no longer exists: not usable (tested separately from age).
+ const resetPassed=(s:Snapshot)=>s.resetsAt!==null&&s.resetsAt<=now&&s.fetchedAt<=s.resetsAt;
+ const usable=(s:Snapshot)=>s.remaining!==null&&s.freshness==='fresh'&&now-s.fetchedAt<=policy.staleMs&&!resetPassed(s);
  const good=rows.filter(usable);const bad=rows.filter(s=>!usable(s));
  let observed:Partial<WindowVerdict>={};
  if(good.length){
@@ -49,8 +51,9 @@ function evalWindow(provider:Provider,snaps:Snapshot[],kind:WindowKind,policy:Qu
   if(!bad.length)return {...v,projected,allowed:true,state:'ok',reason:'above limit after estimated consumption'};
   base.projected=projected;
  }
- const state:QuotaState=bad.some(s=>s.freshness==='error')?'error':bad.some(s=>s.remaining!==null&&(s.freshness==='stale'||now-s.fetchedAt>policy.staleMs))?'stale':'unknown';
- const why=state==='error'?'quota reader reported an error':state==='stale'?`last observation older than ${Math.round(policy.staleMs/1000)}s`:`${label} remaining not reported`;
+ const passed=bad.some(s=>s.remaining!==null&&resetPassed(s));
+ const state:QuotaState=bad.some(s=>s.freshness==='error')?'error':passed||bad.some(s=>s.remaining!==null&&(s.freshness==='stale'||now-s.fetchedAt>policy.staleMs))?'stale':'unknown';
+ const why=state==='error'?'quota reader reported an error':passed?'observation predates the window reset time; a new reading is required':state==='stale'?`last observation older than ${Math.round(policy.staleMs/1000)}s`:`${label} remaining not reported`;
  return {...base,...observed,allowed:tolerated,state,reason:`${label}: ${why}${bad.length&&good.length?` (${bad.length} of ${rows.length} rows unusable)`:''}${tolerated?' (policy: tolerated)':''}`};
 }
 
@@ -66,33 +69,52 @@ export function evaluateQuota(provider:Provider,snaps:Snapshot[],policy:QuotaPol
   blockedBy:allowed?null:blocking!.kind,scope,remaining:five.remaining,projected:five.projected,estimate:five.estimate,reserved:five.reserved,fetchedAt:five.fetchedAt,ageMs:five.ageMs,resetsAt:five.resetsAt,source:five.source,windows:{five_hour:five,seven_day:week}};
 }
 
-type Reservation={provider:Provider;scope:string;five:number;weekly:number};
+type Reservation={provider:Provider;scope:string;five:number;weekly:number;state:'active'|'settling';endedAt?:number;dbId?:number|null;taskId?:string};
 const overlaps=(a:string,b:string)=>a==='*'||b==='*'||a===b;
+export type ReservationHooks={open?:(r:{provider:Provider;scope:string;five:number;weekly:number;taskId?:string})=>number|null;close?:(dbId:number,status:'completed'|'failed'|'cancelled'|'settled'|'expired')=>void};
+/** Local, in-memory pool of reserved/settling consumption. Estimates only; never merged into observed values. */
 export class QuotaGuard{
  private reservations=new Map<number,Reservation>();private seq=0;
- private drop5=new Map<string,number>();private dropW=new Map<string,number>();
- constructor(public policy:QuotaPolicy){}
+ private drop5=new Map<string,number>();private dropW=new Map<string,number>();private samples=new Map<string,{five:number;weekly:number}>();
+ constructor(public policy:QuotaPolicy,private hooks:ReservationHooks={}){}
  private key=(p:Provider,scope:QuotaScope)=>p+'|'+scope.key;
  /** Conservative local estimates: never below the configured defaults, raised by measured per-call drops. */
  estimate(provider:Provider,weight=1,scope:QuotaScope=ALL_SCOPE){return Math.max(this.policy.defaultEstimate,this.drop5.get(this.key(provider,scope))??0)*weight;}
  weeklyEstimate(provider:Provider,weight=1,scope:QuotaScope=ALL_SCOPE){return Math.max(this.policy.weeklyEstimate??0.1,this.dropW.get(this.key(provider,scope))??0)*weight;}
- reservedFor(provider:Provider,scope:QuotaScope=ALL_SCOPE){let five=0,weekly=0;for(const r of this.reservations.values())if(r.provider===provider&&overlaps(r.scope,scope.key)){five+=r.five;weekly+=r.weekly;}return {five,weekly};}
- inFlight(provider:Provider){let n=0;for(const r of this.reservations.values())if(r.provider===provider)n++;return n;}
+ /** How well the local estimates are calibrated: configured defaults until real before/after drops were measured. */
+ calibration(provider:Provider,scope:QuotaScope=ALL_SCOPE){const n=this.samples.get(this.key(provider,scope))??{five:0,weekly:0};const level=(c:number)=>c===0?'uncalibrated (configured default floor)':c<5?'low (few measured samples)':'measured';return {fiveHourSamples:n.five,weeklySamples:n.weekly,fiveHour:level(n.five),weekly:level(n.weekly),note:'estimates are local floors raised by observed drops; they are not provider-reported consumption'};}
+ /** Active + still-settling consumption. Settling entries (finished calls not yet visible in a newer observation) expire after staleMs. */
+ reservedFor(provider:Provider,scope:QuotaScope=ALL_SCOPE,now=Date.now()){let five=0,weekly=0;for(const [id,r] of this.reservations){if(r.state==='settling'&&now-(r.endedAt??0)>this.policy.staleMs){this.reservations.delete(id);if(r.dbId)this.hooks.close?.(r.dbId,'expired');continue;}
+  if(r.provider===provider&&overlaps(r.scope,scope.key)){five+=r.five;weekly+=r.weekly;}}return {five,weekly};}
+ inFlight(provider:Provider){let n=0;for(const r of this.reservations.values())if(r.provider===provider&&r.state==='active')n++;return n;}
+ activeCount(){return [...this.reservations.values()].filter(r=>r.state==='active').length;}
+ settlingCount(){return [...this.reservations.values()].filter(r=>r.state==='settling').length;}
  verdict(provider:Provider,snaps:Snapshot[],now:number,weight=1,scope:QuotaScope=ALL_SCOPE){
-  const r=this.reservedFor(provider,scope);
+  const r=this.reservedFor(provider,scope,now);
   return evaluateQuota(provider,snaps,this.policy,now,{estimate:this.estimate(provider,weight,scope),reserved:r.five,weeklyEstimate:this.weeklyEstimate(provider,weight,scope),weeklyReserved:r.weekly,scope});
  }
  /** Synchronous check-and-reserve over BOTH windows: concurrent callers cannot all pass on the same stale remaining values. */
- reserve(provider:Provider,snaps:Snapshot[],now:number,weight=1,scope:QuotaScope=ALL_SCOPE):{id:number|null;verdict:QuotaVerdict}{
+ reserve(provider:Provider,snaps:Snapshot[],now:number,weight=1,scope:QuotaScope=ALL_SCOPE,taskId?:string):{id:number|null;verdict:QuotaVerdict}{
   const verdict=this.verdict(provider,snaps,now,weight,scope);if(!verdict.allowed)return {id:null,verdict};
-  const id=++this.seq;this.reservations.set(id,{provider,scope:scope.key,five:verdict.windows.five_hour.estimate,weekly:verdict.windows.seven_day.estimate});return {id,verdict};
+  const five=verdict.windows.five_hour.estimate,weekly=verdict.windows.seven_day.estimate;const id=++this.seq;
+  this.reservations.set(id,{provider,scope:scope.key,five,weekly,state:'active',dbId:this.hooks.open?.({provider,scope:scope.key,five,weekly,taskId})??null,taskId});return {id,verdict};
  }
- release(id:number|null){if(id!==null)this.reservations.delete(id);}
+ /** Cancelled before the provider was contacted: the reservation disappears. */
+ release(id:number|null,status:'cancelled'|'failed'|'completed'='cancelled'){if(id===null)return;const r=this.reservations.get(id);this.reservations.delete(id);if(r?.dbId)this.hooks.close?.(r.dbId,status);}
+ /** The call ran (successfully or not): keep its estimate as "settling" until an observation newer than the call is available, then drop it so it is never counted twice. */
+ finish(id:number|null,endedAt:number,status:'completed'|'failed'){if(id===null)return;const r=this.reservations.get(id);if(!r)return;
+  // A read that started after the call ended already contains its consumption: nothing left to settle.
+  if(endedAt<=this.lastObservationAt){this.reservations.delete(id);if(r.dbId)this.hooks.close?.(r.dbId,'settled');return;}
+  r.state='settling';r.endedAt=endedAt;if(r.dbId)this.hooks.close?.(r.dbId,status);}
+ /** A successful provider read that STARTED at `readStartedAt` already contains the consumption of calls finished before it. */
+ lastObservationAt=0;
+ noteObservation(readStartedAt:number){this.lastObservationAt=Math.max(this.lastObservationAt,readStartedAt);for(const [id,r] of this.reservations)if(r.state==='settling'&&(r.endedAt??0)<=readStartedAt){this.reservations.delete(id);if(r.dbId)this.hooks.close?.(r.dbId,'settled');}}
  /** Record real observed drops caused by a call. Only raises estimates; never treats an estimate as an observation. */
  observe(provider:Provider,scope:QuotaScope,before:{five:number|null;weekly:number|null},after:{five:number|null;weekly:number|null}){
   const k=this.key(provider,scope);const out:{five:number|null;weekly:number|null}={five:null,weekly:null};
-  if(before.five!==null&&after.five!==null){const d=Math.max(0,before.five-after.five);this.drop5.set(k,Math.max(d,(this.drop5.get(k)??0)*0.7));out.five=d;}
-  if(before.weekly!==null&&after.weekly!==null){const d=Math.max(0,before.weekly-after.weekly);this.dropW.set(k,Math.max(d,(this.dropW.get(k)??0)*0.7));out.weekly=d;}
+  const n=this.samples.get(k)??{five:0,weekly:0};this.samples.set(k,n);
+  if(before.five!==null&&after.five!==null){const d=Math.max(0,before.five-after.five);this.drop5.set(k,Math.max(d,(this.drop5.get(k)??0)*0.7));out.five=d;n.five++;}
+  if(before.weekly!==null&&after.weekly!==null){const d=Math.max(0,before.weekly-after.weekly);this.dropW.set(k,Math.max(d,(this.dropW.get(k)??0)*0.7));out.weekly=d;n.weekly++;}
   return out;
  }
  /** Observed (not estimated) remaining per window for the scope; null when not currently usable/known. */

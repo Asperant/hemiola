@@ -13,7 +13,7 @@ export async function updateProviderClis(stateDir:string,store?:{receipt:(table:
  for(const provider of ['claude','codex','antigravity'] as NativeProvider[]){
   results.push(await updateProviderCli({provider,stateDir,health:async bin=>{const check=await providerHealth(provider,bin);health.push(check);return check.ok;}}));
  }
- const report={checkedAt:new Date().toISOString(),inferenceRequests:0,providers:results,health,status:results.every(r=>r.status==='activated'||r.status==='up_to_date')?'verified':'partial'};
+ const report={checkedAt:new Date().toISOString(),inferenceRequests:0,providers:results,health,modelStepsDeferred:health.some(h=>h.deferModelSteps),deferredReason:health.filter(h=>h.deferModelSteps).map(h=>`${h.provider}: ${h.reason??'quota insufficient'}`),status:results.every(r=>r.status==='activated'||r.status==='up_to_date')?'verified':'partial'};
  await mkdir(join(stateDir,'reports'),{recursive:true,mode:0o700});await writeFile(join(stateDir,'reports/provider-updates.json'),JSON.stringify(report,null,2),{mode:0o600});store?.receipt('updates',report);return report;
  });
 }

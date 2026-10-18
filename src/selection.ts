@@ -88,22 +88,27 @@ export function describeModel(cap:Capability,model:string,overrides:Record<strin
  return {provider:cap.provider,model,label:meta?.description,tier,efforts,cost:{tierCost,source:ov?.cost!==undefined?'configuration':tier.value?'default relative table':'assumed standard-tier cost (tier unknown)'}};
 }
 
-type Ctx={requestedModel?:string;plannerEffort?:string;history?:History;overrides?:Record<string,ModelOverride>;noEffort?:(provider:string,model:string)=>boolean};
+type Ctx={/** accept name-derived (estimated) tiers as sufficient for standard/strong work; default false */trustEstimated?:boolean;requestedModel?:string;plannerEffort?:string;history?:History;overrides?:Record<string,ModelOverride>;noEffort?:(provider:string,model:string)=>boolean};
 
 function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{tier:Tier;effort:Effort},ctx:Ctx):Option[]{
  const c=describeModel(cap,model,ctx.overrides);const hist=ctx.history?.(cap.provider,model,profile.kind)??null;
  const rate=((hist?.ok??0)+1.6)/((hist?.n??0)+2);// prior 0.8; unproven models are neither favoured nor banned
  const proven=!(hist&&hist.n>=3&&hist.ok/hist.n<0.4);
  const noFlag=c.efforts.control==='flag'&&ctx.noEffort?.(cap.provider,model);
- const efforts:(Effort|null)[]=c.efforts.control==='none'||noFlag||!c.efforts.values.length?[null]:c.efforts.values;
+ // Effort control: a flag, or a level encoded in the model id, or a level the owner DECLARED for a model without a flag. A model with
+ // none of these cannot meet an effort requirement above "low": its effort level is unknown, not assumed.
+ const declared=c.efforts.control==='none'&&c.efforts.confidence==='configured'&&c.efforts.values.length?[c.efforts.values.reduce((a,b)=>EFFORT_RANK[b]>EFFORT_RANK[a]?b:a)]:null;
+ const efforts:(Effort|null)[]=declared??(c.efforts.control==='none'||noFlag||!c.efforts.values.length?[null]:c.efforts.values);
  return efforts.map(effort=>{
   const uncertainty:string[]=[];
-  const tierOk=required.tier==='economy'||(c.tier.value!==null&&RANK[c.tier.value]>=RANK[required.tier]);
+  // Name-derived tiers are estimates: they never qualify a model for standard/strong work unless the owner explicitly trusts them or declares the tier.
+  const tierOk=required.tier==='economy'||(c.tier.value!==null&&(c.tier.confidence!=='estimated'||!!ctx.trustEstimated)&&RANK[c.tier.value]>=RANK[required.tier]);
   const effortControlled=effort!==null&&!noFlag;
-  const effortOk=effort===null||EFFORT_RANK[effort]>=EFFORT_RANK[required.effort];
+  const effortOk=effort===null?required.effort==='low':EFFORT_RANK[effort]>=EFFORT_RANK[required.effort];
   if(c.tier.value===null)uncertainty.push(`capability of ${model} is unverified (${c.tier.source}); acceptable only because the task needs just the economy tier`);
-  else if(c.tier.confidence==='estimated')uncertainty.push(`tier ${c.tier.value} of ${model} is an ESTIMATE from its name, not provider-verified`);
-  if(effort===null)uncertainty.push(`no effort control (${noFlag?'provider rejected --effort for this model':c.efforts.source}): required effort ${required.effort} cannot be enforced`);
+  else if(c.tier.confidence==='estimated')uncertainty.push(`tier ${c.tier.value} of ${model} is an ESTIMATE from its name, not provider-verified${ctx.trustEstimated?' (accepted because trustEstimatedCapabilities is on)':''}`);
+  if(effort===null)uncertainty.push(`no effort control (${noFlag?'provider rejected --effort for this model':c.efforts.source}): the model's effort level is unknown, so it can only serve work that needs effort 'low'`);
+  else if(declared)uncertainty.push(`effort ${effort} is declared by configuration; no effort flag is sent`);
   else if(c.efforts.control==='model-id')uncertainty.push(`effort ${effort} comes from the model id; no flag is sent`);
   const costEffort:Effort=effort??'medium';const cost=c.cost.tierCost*EFFORT_COST[costEffort];
   const confidence:Confidence=c.tier.value===null?'unknown':c.tier.confidence;
@@ -129,11 +134,12 @@ export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Sel
  if(ctx.requestedModel){
   if(cap.models.includes(ctx.requestedModel)){
    const opts=buildOptions(cap,ctx.requestedModel,profile,required,ctx);
-   const effortFit=opts.filter(o=>o.effort===null||EFFORT_RANK[o.effort]>=EFFORT_RANK[required.effort]).sort((a,b)=>a.cost-b.cost);
+   const effortFit=opts.filter(o=>o.effort===null?required.effort==='low':EFFORT_RANK[o.effort]>=EFFORT_RANK[required.effort]).sort((a,b)=>a.cost-b.cost);
    const best=effortFit[0]??[...opts].sort((a,b)=>EFFORT_RANK[b.effort??'medium']-EFFORT_RANK[a.effort??'medium'])[0]!;
-   const tierOk=required.tier==='economy'||(best.tier!==null&&RANK[best.tier]>=RANK[required.tier]);
-   const effortOk=best.effort===null||EFFORT_RANK[best.effort]>=EFFORT_RANK[required.effort];
+   const tierOk=required.tier==='economy'||(best.tier!==null&&(best.capability.tier.confidence!=='estimated'||!!ctx.trustEstimated)&&RANK[best.tier]>=RANK[required.tier]);
+   const effortOk=best.effort===null?required.effort==='low':EFFORT_RANK[best.effort]>=EFFORT_RANK[required.effort];
    best.meetsRequirement=tierOk&&effortOk;
+   if(!effortOk)best.uncertainty.push(`manual model cannot be shown to meet the required effort ${required.effort}`);
    if(!tierOk)best.uncertainty.push(`manual model tier ${best.tier??'unknown'} is below the ${required.tier} tier this task needs`);
    manual={requested:ctx.requestedModel,applied:true,meetsRequirement:best.meetsRequirement,reason:'model fixed by configuration'};
    return {selections:[toSelection(best,opts,manual)],required,unmet:'',manual};
@@ -151,7 +157,7 @@ export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Sel
  if(!ok.length){
   const best=[...all].sort((a,b)=>RANK[b.tier??'economy']-RANK[a.tier??'economy']||EFFORT_RANK[b.effort??'low']-EFFORT_RANK[a.effort??'low'])[0]!;
   const unknown=all.filter(o=>o.tier===null).map(o=>o.model);
-  return {selections:[],required,manual,unmet:`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}, but no ${cap.provider} model has an established capability for it (best: ${describeOption(best)}${unknown.length?`; capability unverified for ${[...new Set(unknown)].join(', ')}`:''}); set modelCapabilities to declare a model's tier`};
+  return {selections:[],required,manual,unmet:`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}, but no ${cap.provider} model has an established capability for it (best: ${describeOption(best)}${unknown.length?`; capability unverified for ${[...new Set(unknown)].join(', ')}`:''}${all.some(o=>o.capability.tier.confidence==='estimated')?'; name-derived tiers are estimates and do not qualify':''}); declare a model's tier/effort in modelCapabilities`};
  }
  return {selections:ok.map(o=>toSelection(o,all,manual)),required,unmet:'',manual};
 }

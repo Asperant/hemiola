@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, readFile, writeFile, rm, readlink, access, chmod, lstat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, readlink, access, chmod, lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { discoverProviderRelease, updateProviderCli, type NativeProvider, type ProviderRelease, type ProviderCliRunner } from '../src/updates/provider-cli-updater.js';
@@ -172,4 +172,17 @@ test('up-to-date private provider requires current health and preserves active r
     assert.equal(await readlink(pointer),previous);assert.equal(await readFile(receiptPath,'utf8'),receipt);assert.equal((await lstat(initial.command)).ino,commandInode);
     assert.equal((await testRunner(initial.command,['--version'],f.directory,1000)).stdout.trim(),'1.2.3');
   }finally{await cleanup(f.directory);}
+});
+
+test('activation is withheld when the rollback target (current release) cannot be verified intact; the active release is untouched',async()=>{
+  const old=await fixture('antigravity','1.2.3'),next=await fixture('antigravity','1.2.4');
+  try{
+    const first=await updateProviderCli({provider:'antigravity',stateDir:old.stateDir,release:old.release,fetcher:async()=>old.payload,runner:testRunner,health});assert.equal(first.status,'activated');
+    const root=join(old.stateDir,'provider-cli/antigravity');const previous=await readlink(join(root,'active'));
+    await execute('chmod',['-R','u+w',join(root,previous)]);await writeFile(join(root,previous,'native'),'#!/bin/sh\necho tampered\n');
+    let downloaded=0;
+    const result=await updateProviderCli({provider:'antigravity',stateDir:old.stateDir,release:next.release,fetcher:async()=>{downloaded++;return next.payload;},health,runner:testRunner});
+    assert.equal(result.status,'blocked');assert.equal(downloaded,0,'nothing is downloaded or staged when rollback cannot be guaranteed');assert.equal(await readlink(join(root,'active')),previous,'active pointer unchanged');
+    assert.ok(!(await readdir(join(root,'releases'))).some(n=>n.startsWith('1.2.4')),'the new release was never installed');
+  }finally{await cleanup(old.directory);await cleanup(next.directory);}
 });

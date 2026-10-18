@@ -139,6 +139,8 @@ export async function updateProviderCli(options:{provider:NativeProvider;stateDi
       if(!await options.health(command))return {provider,status:'blocked',command,version:release.version,previous,error:'Existing provider health validation failed; active installation preserved'};
       return {provider,status:'up_to_date',command,version:release.version,previous,integrity:integrity(provider)};
     }
+    // The rollback target must be verifiably intact BEFORE anything is activated; otherwise activation is withheld.
+    if(previous){const priorReceipt=JSON.parse(await readFile(join(root,previous,'receipt.json'),'utf8'));const priorHash=createHash('sha256').update(await readFile(join(root,previous,provider==='codex'?'package/bin/codex':'native'))).digest('hex');if(priorReceipt.nativeSha256!==priorHash)throw new Error('Rollback target integrity cannot be verified');}
     if(previous){const prior=JSON.parse(await readFile(join(root,previous,'receipt.json'),'utf8'));if(VERSION.test(prior.version)&&release.version.split('.').map(Number).reduce((difference,value,index)=>difference||value-Number(prior.version.split('.')[index]),0)<0)throw new Error('Automatic provider downgrade refused');}
     await mkdir(staging,{mode:0o700});
     phase='integrity';

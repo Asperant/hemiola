@@ -23,12 +23,28 @@ export class Store {
  CREATE TABLE IF NOT EXISTS updates(id INTEGER PRIMARY KEY,payload TEXT,created_at INTEGER);
  CREATE TABLE IF NOT EXISTS tool_installs(id INTEGER PRIMARY KEY,name TEXT,method TEXT,pkg TEXT,version TEXT,license TEXT,source TEXT,status TEXT,smoke_exit INTEGER,detail TEXT,created_at INTEGER);
  CREATE TABLE IF NOT EXISTS task_controls(task_id TEXT PRIMARY KEY,action TEXT NOT NULL,requested_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS quota_reservations(id INTEGER PRIMARY KEY,instance TEXT,task_id TEXT,provider TEXT,scope TEXT,five REAL,weekly REAL,status TEXT,created_at INTEGER,closed_at INTEGER);
  PRAGMA user_version = 1;`);
+  this.migrate();
  }
+ /** Additive, idempotent migrations (older databases keep working). */
+ private addColumn(table:string,column:string,decl:string){const cols=this.db.prepare(`PRAGMA table_info(${table})`).all() as any[];if(!cols.some(c=>c.name===column))this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);}
+ private migrate(){
+  this.addColumn('tool_installs','license_status','TEXT');this.addColumn('usage_events','call_id','TEXT');this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS usage_call_source ON usage_events(call_id,source) WHERE call_id IS NOT NULL');
+  for(const [c,d] of [['kind',"TEXT DEFAULT 'note'"],['mem_key','TEXT'],['status',"TEXT DEFAULT 'current'"],['superseded_by','INTEGER'],['confidence','TEXT'],['task_status','TEXT']] as const)this.addColumn('project_memory',c,d);
+  for(const [c,d] of [['source','TEXT'],['context','TEXT'],['status',"TEXT DEFAULT 'current'"],['confidence','TEXT'],['origin_project','TEXT'],['evidence','TEXT'],['verified_at','INTEGER'],['superseded_by','INTEGER']] as const)this.addColumn('global_memory',c,d);
+  this.db.exec('CREATE INDEX IF NOT EXISTS project_memory_project ON project_memory(project,status)');
+ }
+ reservationOpen(r:{instance:string;taskId?:string;provider:string;scope:string;five:number;weekly:number}){return Number(this.db.prepare("INSERT INTO quota_reservations(instance,task_id,provider,scope,five,weekly,status,created_at) VALUES(?,?,?,?,?,?,'active',?)").run(r.instance,r.taskId??null,r.provider,r.scope,r.five,r.weekly,Date.now()).lastInsertRowid);}
+ reservationClose(id:number,status:string){this.db.prepare("UPDATE quota_reservations SET status=?,closed_at=? WHERE id=? AND status IN ('active','completed','failed')").run(status,Date.now(),id);}
+ /** After a crash/restart, reservations of a previous process instance can never be released by their owner: mark them orphaned. */
+ reconcileReservations(currentInstance:string){const rows=this.db.prepare("SELECT id,task_id,provider,scope FROM quota_reservations WHERE status='active' AND instance<>?").all(currentInstance) as any[];for(const r of rows){this.db.prepare("UPDATE quota_reservations SET status='orphaned',closed_at=? WHERE id=?").run(Date.now(),r.id);if(r.task_id)this.event(r.task_id,'reservation_orphaned',{provider:r.provider,scope:r.scope});}return rows.length;}
  submit(prompt:string,cwd:string,priority=0){const id=randomUUID();const now=Date.now();this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,now,now);this.event(id,'submitted',{cwd});return id;}
  get(id:string){return this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Task|undefined;}
  tasks(){return this.db.prepare('SELECT * FROM tasks ORDER BY priority DESC,created_at').all() as Task[];}
  patch(id:string,status:string,payload:unknown,nextAt=0){this.db.transaction(()=>{if(['COMPLETED','FAILED','BLOCKED','CANCELLED','PAUSED'].includes(status))this.db.prepare('DELETE FROM task_controls WHERE task_id=?').run(id);this.db.prepare('UPDATE tasks SET status=?,payload=?,next_at=?,updated_at=? WHERE id=?').run(status,redact(JSON.stringify(payload)),nextAt,Date.now(),id);this.event(id,status,{nextAt});})();}
+ /** Merges fields into the stored payload without changing status or adding a status event. */
+ mergePayload(id:string,extra:Record<string,unknown>){const t=this.get(id);if(!t)return;this.db.prepare('UPDATE tasks SET payload=?,updated_at=? WHERE id=?').run(redact(JSON.stringify({...JSON.parse(t.payload),...extra})),Date.now(),id);}
  event(id:string,type:string,payload:unknown){this.db.prepare('INSERT INTO events(task_id,type,payload,created_at) VALUES(?,?,?,?)').run(id,type,redact(JSON.stringify(payload)),Date.now());}
  events(id:string){return this.db.prepare('SELECT * FROM events WHERE task_id=? ORDER BY id').all(id);}
  checkpoint(id:string,payload:unknown){this.db.prepare('INSERT INTO checkpoints(task_id,payload,created_at) VALUES(?,?,?)').run(id,redact(JSON.stringify(payload)),Date.now());}
@@ -38,7 +54,7 @@ export class Store {
  provider(id:string){const r=this.db.prepare('SELECT payload FROM provider_state WHERE provider=?').get(id) as any;return r?JSON.parse(r.payload):{blockedUntil:0,healthy:null,failures:0};}
  setProvider(id:string,payload:unknown){this.db.prepare('INSERT INTO provider_state VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET payload=excluded.payload').run(id,redact(JSON.stringify(payload)));}
  receipt(table:'quota_snapshots'|'usage_events'|'handoffs'|'updates',payload:any,taskId?:string){const now=Date.now();if(table==='quota_snapshots')this.db.prepare('INSERT INTO quota_snapshots(provider,payload,created_at) VALUES(?,?,?)').run(payload.provider,JSON.stringify(payload),now);else if(table==='usage_events')this.db.prepare('INSERT INTO usage_events(task_id,provider,source,payload,created_at) VALUES(?,?,?,?,?)').run(taskId,payload.provider,payload.source,JSON.stringify(payload),now);else if(table==='handoffs')this.db.prepare('INSERT INTO handoffs(task_id,payload,created_at) VALUES(?,?,?)').run(taskId,redact(JSON.stringify(payload)),now);else this.db.prepare('INSERT INTO updates(payload,created_at) VALUES(?,?)').run(redact(JSON.stringify(payload)),now);}
- toolReceipt(r:{name:string;method:string;pkg:string;version:string|null;license:string|null;source:string|null;status:string;smokeExit:number|null;detail:string}){this.db.prepare('INSERT INTO tool_installs(name,method,pkg,version,license,source,status,smoke_exit,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(r.name,r.method,r.pkg,r.version,r.license,r.source,r.status,r.smokeExit,redact(r.detail),Date.now());}
+ toolReceipt(r:{name:string;method:string;pkg:string;version:string|null;license:string|null;licenseStatus?:string;source:string|null;status:string;smokeExit:number|null;detail:string}){this.db.prepare('INSERT INTO tool_installs(name,method,pkg,version,license,source,status,smoke_exit,detail,created_at,license_status) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(r.name,r.method,r.pkg,r.version,r.license,r.source,r.status,r.smokeExit,redact(r.detail),Date.now(),r.licenseStatus??'unknown');}
  toolFailures(name:string,method:string,pkg:string,since:number){return (this.db.prepare("SELECT COUNT(*) n FROM tool_installs WHERE name=? AND method=? AND pkg=? AND status IN ('failed','smoke_failed') AND created_at>=?").get(name,method,pkg,since) as any).n as number;}
  /** Panel control requests: applied by the coordinator at the next safe boundary. */
  requestControl(id:string,action:'pause'|'cancel'){this.db.prepare("INSERT INTO task_controls(task_id,action,requested_at) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET action=CASE WHEN task_controls.action='cancel' THEN 'cancel' ELSE excluded.action END,requested_at=excluded.requested_at").run(id,action,Date.now());this.event(id,'control_requested',{action});}

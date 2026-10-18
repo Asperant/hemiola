@@ -3,9 +3,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 export interface CommandResult { code: number; stdout: string }
-export type CommandRunner = (command: string, args: string[], timeoutMs: number) => Promise<CommandResult>;
-export const runCommand: CommandRunner = (command, args, timeoutMs) => new Promise((done) => {
-  execFile(command, args, { timeout: timeoutMs, maxBuffer: 1024 * 1024, encoding: 'utf8', env: { ...process.env, npm_config_update_notifier: 'false' } }, (error, stdout) => {
+export type CommandRunner = (command: string, args: string[], timeoutMs: number, options?: { cwd?: string }) => Promise<CommandResult>;
+export const runCommand: CommandRunner = (command, args, timeoutMs, options) => new Promise((done) => {
+  execFile(command, args, { cwd: options?.cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024, encoding: 'utf8', env: { ...process.env, npm_config_update_notifier: 'false' } }, (error, stdout) => {
     done({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout: stdout ?? '' });
   });
 });

@@ -6,6 +6,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import http from 'node:http';
 import {Store} from '../src/queue/task-store.js';
+import {recordUsage,usageRecords} from '../src/quota/usage-ledger.js';
 import {Coordinator} from '../src/coordinator.js';
 import {schema} from '../config/schema.js';
 import {createPanel} from '../src/panel/server.js';
@@ -89,8 +90,7 @@ test('task detail exposes subtasks, leader, agents, handoffs, tokens, tests and 
  f.store.event(id,'provider_error',{provider:'claude',kind:'quota',error:'usage limit hit'});
  f.store.event(id,'provider_assigned',{provider:'antigravity',node:'b',model:'gemini',effort:'high',quotaKnown:true});
  f.store.receipt('handoffs',{from:'claude',to:null,goal:'Do B',error:'usage limit hit',completed:[1],remaining:[1]},id);
- f.store.receipt('usage_events',{provider:'codex',source:'estimated',input:100,output:50,requests:1},id);
- f.store.receipt('usage_events',{provider:'codex',source:'reported',input:null,output:null,requests:1},id);
+ recordUsage(f.store.db,id,usageRecords('call-x','codex',400,200));// estimate + local request counter; the provider reported nothing
  f.store.event(id,'verification',{ok:true,validated:true,results:[{cmd:'node',args:['-e','0'],ok:true,code:0,output:'password=hunter2 passed'}]});
  const d=await (await fetch(f.base+'/api/tasks/'+id,{headers:{cookie:s.cookie}})).json() as any;
  assert.equal(d.nodes.length,2);assert.deepEqual(d.leader,{provider:'codex',model:'gpt-x',effort:'high'});

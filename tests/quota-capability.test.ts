@@ -23,6 +23,7 @@ const codex:Capability={provider:'codex',available:true,version:'t',fullAccess:t
 const claude:Capability={provider:'claude',available:true,version:'t',fullAccess:true,health:'healthy',efforts:['low','medium','high'],models:['sonnet','opus']};
 const LABELS:Record<string,string>={'gemini-3.8-flash-high':'Gemini 3.8 Flash (High)','gemini-3.8-flash-medium':'Gemini 3.8 Flash (Medium)','gemini-3.8-flash-low':'Gemini 3.8 Flash (Low)','claude-sonnet-4-6':'Claude Sonnet 4.6 (Thinking)','claude-opus-4-6-thinking':'Claude Opus 4.6 (Thinking)','gpt-oss-120b-medium':'GPT-OSS 120B (Medium)'};
 const agy:Capability={provider:'antigravity',available:true,version:'t',fullAccess:true,health:'healthy',efforts:[],models:Object.keys(LABELS),metadata:Object.fromEntries(Object.entries(LABELS).map(([m,l])=>[m,{description:l}]))};
+const DECLARED={sonnet:{tier:'standard' as const},opus:{tier:'strong' as const},'gemini-3.8-flash-low':{tier:'economy' as const},'gemini-3.8-flash-medium':{tier:'economy' as const},'gemini-3.8-flash-high':{tier:'economy' as const},'claude-sonnet-4-6':{tier:'standard' as const},'claude-opus-4-6-thinking':{tier:'strong' as const},'gpt-oss-120b-medium':{tier:'standard' as const}};
 const POLICY:QuotaPolicy={stopPercent:5,staleMs:120000,requireKnown:true,defaultEstimate:0.5,requireWeekly:true,weeklyStopPercent:0,weeklyEstimate:0.1};
 const st=()=>({blockedUntil:0});
 type W={five?:number|null;week?:number|null;fiveFresh?:Snapshot['freshness'];weekFresh?:Snapshot['freshness'];fiveAge?:number;weekAge?:number;fiveReset?:number|null;weekReset?:number|null;now?:number};
@@ -110,7 +111,7 @@ function harness(t:any,o:{caps?:Capability[];quota:()=>Snapshot[];nodes?:any[];c
  const data=join(dir,'state');const store=new Store(join(data,'state.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
  const calls:H['calls']=[];const nodes=o.nodes??[{key:'a',goal:'Inspect a',scopes:['a'],kind:'research',complexity:3}];const reader={fn:o.quota};
  const executor=async(input:any)=>{calls.push({provider:input.provider,prompt:input.prompt,model:input.model,effort:input.effort});await new Promise(r=>setTimeout(r,5));return {text:input.prompt.startsWith('You are the planner.')?plan(nodes):input.prompt.startsWith('Read-only final response.')?'DONE':'ok',sessionId:'s'};};
- const config=schema.parse({maxAgents:3,maxCpuRatio:.85,minFreeMemoryMb:512,agentMemoryMb:256,quotaTtlMs:1000,maxRetries:1,quotaRetries:1,providerConcurrency:1,quotaPostCallMinMs:0,quotaMinReadMs:0,...o.config});
+ const config=schema.parse({maxAgents:3,maxCpuRatio:.85,minFreeMemoryMb:512,agentMemoryMb:256,quotaTtlMs:1000,maxRetries:1,quotaRetries:1,providerConcurrency:1,quotaPostCallMinMs:0,quotaMinReadMs:0,modelCapabilities:DECLARED,...o.config});
  const coordinator=new Coordinator(store,config,o.caps??[claude,codex],data,executor as any,async()=>reader.fn(),()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}));
  return {dir,cwd,data,store,calls,coordinator,reader};
 }
@@ -162,10 +163,14 @@ test('capabilities: unknown models are never assumed to be strong enough; they m
  assert.equal(selectOption(mixed,classifyTask('Rename x'))!.option.model,'gpt-6-luna');
 });
 
-test('capabilities: name-derived tiers are ESTIMATES, flagged in the selection, and cost more than verified equivalents',()=>{
- const s=selectOption({...claude,models:['opus']},classifyTask('Design the system architecture and trade-offs'))!;
- assert.equal(s.option.capability.tier.confidence,'estimated');assert.ok(s.uncertainty.some(u=>/ESTIMATE from its name/.test(u)));
- const v=describeModel(codex,'gpt-6-astra');assert.equal(v.tier.confidence,'cli-metadata');
+test('capabilities: name-derived tiers are ESTIMATES and never make a model sufficient for standard/strong work on their own',()=>{
+ const opus:Capability={...claude,models:['opus']};const hard=classifyTask('Design the system architecture and trade-offs');
+ const refused=selectOptions(opus,hard);assert.equal(refused.selections.length,0);assert.match(refused.unmet,/name-derived tiers are estimates and do not qualify/);
+ // economy work may use an estimated tier (flagged); the owner can accept estimates globally or declare the tier
+ const flagged=selectOption({...claude,models:['sonnet']},classifyTask('Rename the variable foo to bar'))!;assert.equal(flagged.option.capability.tier.confidence,'estimated');assert.ok(flagged.uncertainty.some(u=>/ESTIMATE from its name/.test(u)));
+ const trusted=selectOption(opus,hard,{trustEstimated:true})!;assert.ok(trusted.uncertainty.some(u=>/accepted because trustEstimatedCapabilities is on/.test(u)));
+ const declared=selectOption(opus,hard,{overrides:{opus:{tier:'strong'}}})!;assert.equal(declared.option.capability.tier.confidence,'configured');
+ assert.equal(describeModel(codex,'gpt-6-astra').tier.confidence,'cli-metadata');
 });
 
 test('capabilities: task complexity 1..5 maps to tier/effort requirements',()=>{
@@ -182,7 +187,9 @@ test('capabilities: effort the CLI does not support is never sent or assumed',()
  const lowOnly:Capability={...codex,efforts:['low'],metadata:{...codex.metadata!,'gpt-6-astra':{...codex.metadata!['gpt-6-astra']!,efforts:['low']},'gpt-6.1-sol':{...codex.metadata!['gpt-6.1-sol']!,efforts:['low','medium']}}};
  const mid=selectOption(lowOnly,classifyTask('Implement pagination for the list endpoint'))!;assert.equal(mid.option.model,'gpt-6.1-sol');assert.equal(mid.option.sendEffort,'medium');
  assert.equal(selectOptions(lowOnly,classifyTask('Design the system architecture and trade-offs')).selections.length,0);// strong needs high; astra only offers low
- const a=selectOption(agy,classifyTask('Rename x'))!;assert.equal(a.option.sendEffort,undefined);
+ const a=selectOption(agy,classifyTask('Rename x'))!;assert.equal(a.option.sendEffort,undefined);assert.equal(selectOptions(agy,classifyTask('Design the system architecture and trade-offs')).selections.length,0,'strong models without a flagged/encoded/declared effort level cannot satisfy high');
+ assert.equal(selectOption(agy,classifyTask('Implement pagination for the list endpoint'),{overrides:DECLARED})!.option.model,'gpt-oss-120b-medium','a level encoded in the model id counts (tier declared by the owner)');
+ assert.equal(selectOption(agy,classifyTask('Implement pagination for the list endpoint')),null,'without a declaration the estimated tier does not qualify');
  const rejected=selectOption(codex,classifyTask('Rename x'),{noEffort:()=>true})!;assert.equal(rejected.option.sendEffort,undefined);assert.ok(rejected.uncertainty.some(u=>/rejected --effort/.test(u)));
 });
 

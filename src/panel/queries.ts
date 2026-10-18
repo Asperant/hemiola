@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import type {Store} from '../queue/task-store.js';
 import {redact} from '../security.js';
+import {usageTotals} from '../quota/usage-ledger.js';
 import {evaluateQuota,type QuotaPolicy,ALL_SCOPE,type QuotaScope} from '../quota/quota-guard.js';
 import type {Snapshot} from '../quota/cclimits-adapter.js';
 
@@ -17,7 +18,7 @@ export function quotaRows(store:Store,now=Date.now()){
  const newest:Record<string,number>={};for(const r of rows)newest[r.provider]=Math.max(newest[r.provider]||0,r.created_at);
  // A window that the reader stopped reporting (older than the provider's newest read by >10 min) is not shown as current.
  return rows.filter(r=>r.created_at>=newest[r.provider]!-600000).map(r=>{const s=parse(r.payload);const age=now-(s.fetchedAt??r.created_at);
-  const resetPassed=typeof s.resetsAt==='number'&&s.resetsAt<=now;
+  const resetPassed=typeof s.resetsAt==='number'&&s.resetsAt<=now&&(s.fetchedAt??r.created_at)<=s.resetsAt;// observed before its own reset time
   // Honest classification: unknown/error values are never shown as numbers; old data is flagged, not trusted.
   const state=s.remaining==null||s.freshness==='unknown'||s.freshness==='error'?'unknown':age>QUOTA_STALE_MS||s.freshness==='stale'||resetPassed?'stale':'fresh';
   return {provider:r.provider as string,window:String(s.window),bucket:String(s.window).includes(':')?String(s.window).split(':')[0]:null,kind:String(s.window).endsWith('five_hour')?'five_hour':String(s.window).endsWith('seven_day')?'seven_day':String(s.window),remaining:s.remaining==null?null:Number(s.remaining),resetsAt:typeof s.resetsAt==='number'?s.resetsAt:null,fetchedAt:s.fetchedAt??r.created_at,ageMs:age,state,reportedFreshness:s.freshness,source:s.source==='observed'?'gözlenen':'tahmini',reader:r.provider==='antigravity'?'agy yerel /usage (çıkarımsız)':'cclimits (çıkarımsız)'};});
@@ -101,13 +102,11 @@ export function agents(store:Store,now=Date.now()){
  return {active,recent,note:'Token sayıları görev ve sağlayıcı bazındadır. “Tahmini” değerler gerçek tüketim değildir.'};
 }
 
-/** Reported counts stay separate from local/Claw estimates; absent provider counts stay null. */
+/** Reported tokens, local estimates, local request count and monetary cost are separate fields and are never added together. */
 export function tokens(store:Store,taskId:string,provider?:string|null){
  if(!provider)return null;
- const rows=store.db.prepare('SELECT source,payload FROM usage_events WHERE task_id=? AND provider=?').all(taskId,provider) as any[];
- const sum=(source:string)=>{let input:number|null=null,output:number|null=null,requests=0;for(const r of rows){if(r.source!==source)continue;const p=parse(r.payload);requests+=Number(p.requests)||0;if(typeof p.input==='number')input=(input||0)+p.input;if(typeof p.output==='number')output=(output||0)+p.output;}return {input,output,requests};};
- const reported=sum('reported'),estimated=sum('estimated');
- return {reported:{input:reported.input,output:reported.output,available:reported.input!==null||reported.output!==null},estimated:{input:estimated.input,output:estimated.output,label:'tahmini'},requests:reported.requests};
+ const t=usageTotals(store.db,{taskId,provider});
+ return {reported:{input:t.reported.input,output:t.reported.output,calls:t.reported.calls,available:t.reported.input!==null||t.reported.output!==null,costUsd:t.reported.costUsd},estimated:{input:t.estimated.input,output:t.estimated.output,calls:t.estimated.calls,label:'tahmini'},localRequests:t.localRequests,supersededEstimates:t.supersededEstimates,legacyRowsIgnored:t.legacyRowsIgnored,requests:t.localRequests,costNote:t.costNote};
 }
 
 export function taskDetail(store:Store,id:string,now=Date.now()){
@@ -116,13 +115,13 @@ export function taskDetail(store:Store,id:string,now=Date.now()){
  const events=(store.db.prepare('SELECT id,type,payload,created_at FROM events WHERE task_id=? ORDER BY id').all(id) as any[]);
  const first=events[0]?.created_at??t.created_at;
  const terminal=['COMPLETED','FAILED','CANCELLED','BLOCKED'].includes(t.status);
- const leader=all.find(a=>a.node==='leader')??null;
+ const lp=payload.leader;const leader=lp?.provider?{provider:lp.provider,model:lp.model??'sağlayıcı varsayılanı',effort:lp.effort??'sağlayıcı varsayılanı'}:(all.find(a=>a.node==='leader')??null);
  const handoffs=(store.db.prepare('SELECT payload,created_at FROM handoffs WHERE task_id=? ORDER BY id').all(id) as any[]).map(h=>{const p=parse(h.payload);return {at:h.created_at,from:p.from||null,to:p.to||null,goal:text(p.goal,300),reason:text(p.error||p.reason,500),completed:Array.isArray(p.completed)?p.completed.length:0,remaining:Array.isArray(p.remaining)?p.remaining.length:0};});
  const verification=events.filter(e=>e.type==='verification').map(e=>({at:e.created_at,...sanitizeChecks(parse(e.payload))}));
  const errors=events.filter(e=>e.type==='provider_error').map(e=>({at:e.created_at,detail:text(e.payload,800)}));
  const usage=[...new Set(all.map(a=>a.provider))].map(p=>({provider:p,...tokens(store,id,p)!}));
  return {id:t.id,prompt:text(t.prompt,20000),cwd:t.cwd,status:t.status,priority:t.priority,phase:payload.phase??null,progress:progress(store,id,t.status,payload.phase),createdAt:t.created_at,startedAt:first,finishedAt:terminal?t.updated_at:null,updatedAt:t.updated_at,nextAt:t.next_at||null,waitReason:text(payload.waitReason,400),error:text(payload.error,2000),pendingControl:store.pendingControl(id),
-  leader:leader?{provider:leader.provider,model:leader.model,effort:leader.effort}:null,
+  leader:leader?{provider:leader.provider,model:leader.model,effort:leader.effort}:null,finalOutput:lp?.finalBy?{provider:lp.finalBy.provider,model:lp.finalBy.model??'sağlayıcı varsayılanı',effort:lp.finalBy.effort??'sağlayıcı varsayılanı',switchedFromLeader:!!lp.switched,status:lp.status}:null,memory:payload.memory?{status:payload.memory.status,entries:payload.memory.entries??null,error:payload.memory.error?text(payload.memory.error,300):null}:null,rollback:payload.rollback??null,
   nodes:nodes.map(n=>({key:n.key,goal:text(n.goal,1000),status:n.status,attempts:n.attempts,provider:n.provider??null,model:n.model??null,effort:n.routing?.effort??n.effort??null,routing:n.routing??null,dependsOn:n.dependsOn||[],scopes:n.scopes||[],readOnly:!!n.readOnly,result:text(n.result,3000),handedOff:all.some(a=>a.node===n.key&&a.handedOff)})),
   assignments:all,handoffs,verification,errors,usage,commit:typeof payload.commit==='string'?payload.commit:null,result:text(payload.result,20000),validated:payload.validated??null,files:changedFiles(t.cwd,payload.commit,t.status),
   timeline:events.slice(-150).map(e=>({id:e.id,type:e.type,at:e.created_at,detail:text(e.payload,500)}))};

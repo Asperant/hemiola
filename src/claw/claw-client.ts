@@ -3,7 +3,7 @@ import {fileURLToPath} from 'node:url';
 import {subscriptionEnv,redact} from '../security.js';
 import type {Provider} from '../quota/cclimits-adapter.js';
 export type Invocation={id:string;provider:Provider;cwd:string;prompt:string;model?:string;effort?:string;sessionId?:string;timeout?:number};
-export type Reply={text:string;sessionId?:string;usage?:any;model?:string};
+export type Reply={text:string;sessionId?:string;usage?:any;model?:string;/** Set by the coordinator: what the routing layer actually sent. */routed?:{provider:string;model?:string;effort?:string}};
 export type Executor=(input:Invocation)=>Promise<Reply>;
 export const execute:Executor=(input)=>new Promise((resolve,reject)=>{
  const worker=fork(fileURLToPath(new URL('./provider-worker.js',import.meta.url)),[],{cwd:input.cwd,env:subscriptionEnv(),stdio:['ignore','ignore','ignore','ipc'],detached:true});
