@@ -3,7 +3,7 @@ import type {Capability} from './claw/capability-check.js';
 export type Tier='economy'|'standard'|'strong';
 export type Effort='low'|'medium'|'high';
 export type TaskKind='mechanical'|'summarize'|'classify'|'code'|'debug'|'architecture'|'verify'|'research'|'plan';
-export type TaskProfile={kind:TaskKind;complexity:number;reasons:string[];source:'planner'|'heuristic'|'planner+heuristic';/** escalation after a classified failure: extra effort / tier levels on top of the base requirement */boost?:{effort:number;tier:number}};
+export type TaskProfile={kind:TaskKind;complexity:number;reasons:string[];source:'planner'|'heuristic'|'planner+heuristic';/** adaptive mode: a planner effort hint above 'low' was ignored for light work */effortHintCapped?:boolean;/** escalation after a classified failure: extra effort / tier levels on top of the base requirement */boost?:{effort:number;tier:number}};
 export type Hints={kind?:string;complexity?:number;effort?:string;scopeCount?:number;readOnly?:boolean;/** adaptive mode: the planner's complexity is checked against task-type/scope signals instead of being taken at face value */crossCheck?:boolean;wholeProject?:boolean;boost?:{effort:number;tier:number}};
 export type History=(provider:string,model:string,kind:string)=>{n:number;ok:number}|undefined;
 
@@ -61,8 +61,10 @@ export function classifyTask(goal:string,hints:Hints={}):TaskProfile{
   }else{c=hints.complexity!;source=source==='planner'?'planner':'planner+heuristic';}
  }
  const floor=FLOOR[kind];if(floor&&c<floor){c=floor;reasons.push(`${kind} floor ${floor}`);}
+ // adaptive mode: for light work (complexity <= 2) a planner effort hint above 'low' is not applied; a failure still escalates effort via boost
+ let effortHintCapped=false;if(hints.crossCheck&&c<=2&&hints.effort&&hints.effort in EFFORT_RANK&&EFFORT_RANK[hints.effort as Effort]>EFFORT_RANK.low){effortHintCapped=true;reasons.push(`planner effort hint ${hints.effort} not applied to complexity ${c} work (effort stays low; failures escalate it)`);}
  const boost=hints.boost&&(hints.boost.effort>0||hints.boost.tier>0)?hints.boost:undefined;if(boost)reasons.push(`escalated after a failure: effort +${boost.effort}, tier +${boost.tier}`);
- return {kind,complexity:Math.max(1,Math.min(5,c)),reasons,source,...(boost?{boost}:{})};
+ return {kind,complexity:Math.max(1,Math.min(5,c)),reasons,source,...(effortHintCapped?{effortHintCapped}:{}),...(boost?{boost}:{})};
 }
 
 export function requirements(profile:TaskProfile,plannerEffort?:string):{tier:Tier;effort:Effort}{
@@ -70,7 +72,7 @@ export function requirements(profile:TaskProfile,plannerEffort?:string):{tier:Ti
  let effort:Effort=c>=4?'high':c===3?'medium':'low';
  const hint=plannerEffort&&plannerEffort in EFFORT_RANK?plannerEffort as Effort:undefined;
  // The planner saw the real project: it may raise effort, and may lower it only for light work.
- if(hint&&(EFFORT_RANK[hint]>EFFORT_RANK[effort]||c<=2))effort=hint;
+ if(hint&&(EFFORT_RANK[hint]>EFFORT_RANK[effort]||c<=2)&&!(profile.effortHintCapped&&EFFORT_RANK[hint]>EFFORT_RANK[effort]))effort=hint;
  if(profile.boost){const T:Tier[]=['economy','standard','strong'],E:Effort[]=['low','medium','high'];return {tier:T[Math.min(2,T.indexOf(tier)+profile.boost.tier)]!,effort:E[Math.min(2,E.indexOf(effort)+profile.boost.effort)]!};}
  return {tier,effort};
 }

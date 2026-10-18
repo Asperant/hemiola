@@ -34,6 +34,15 @@ export class Deferred extends Error{}
 export class ControlStop extends Deferred{}
 function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());}catch{return realpathSync(cwd);}}
 function projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd));}
+const ADAPTIVE_NODE_HEAD=`You are one of several parallel agents; the orchestrator assigned you ONE subtask. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. Do not delegate additional agents. Inspect current files and diff before continuing.
+Efficiency rules (soft guidance; they never justify skipping a test, a check or an analysis your subtask truly needs): stay inside your own scope; do not read other agents' unfinished files or list directories repeatedly; decide from the subtask and acceptance criterion instead of running one-off exploratory scripts (for example python -c / node -e experiments) — use real tests for verification; keep command output short (tail or grep it); do not repeat a successful check.
+Other agents may be working in the same directory at the same time on OTHER files: touch nothing outside your scopes, and do not create or delete files outside them (including caches, logs and temp files). If you discover that ADDITIONAL work is required beyond this subtask (a new analysis, a fix, an extra test), do NOT do it: finish your own subtask and append at the very end of your answer a block \`ORCHESTRATOR_EXPANSION\` followed by JSON {"reason":"why","nodes":[{"key":"short-key","goal":"concrete goal","dependsOn":[],"scopes":["relative/path"],"readOnly":false,"acceptance":"..."}]}; the orchestrator validates it and may schedule it. Omit the block when nothing extra is needed.
+Return a factual result and the tests you actually ran; final formatting is handled later.`;
+/** Final-prompt view of the verification results (adaptive mode): a passing check keeps only its tail (the summary line), a failing one keeps enough output to explain the failure. Stored results are untouched. */
+export function compactChecks(results:any):any{
+ if(!Array.isArray(results))return results;
+ return results.map((r:any)=>typeof r?.output==='string'?{...r,output:r.ok?r.output.slice(-400):r.output.slice(-4000),...(r.output.length>(r.ok?400:4000)?{outputTruncated:true}:{})}:r);
+}
 export class Coordinator {
  private locks:FileLocks;private pcap:ProviderCapacity;private snap:{r:Resources;at:number}|null=null;private memory:Memory;private quota:Snapshot[]=[];private providerActive=new Map<Provider,number>();private guard:QuotaGuard;readonly instance=randomUUID();private quotaErrors=new Map<Provider,string>();private readState=new Map<Provider,{lastRead:number;blockedUntil:number;errorStreak:number;quotaAt:number;inflight:Promise<'ok'|'error'>|null}>();private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolInflight=new Map<string,Promise<ToolOutcome>>();private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
  constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader:(providers:Provider[])=>Promise<Snapshot[]>=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.pcap=new ProviderCapacity({now:()=>Date.now(),defaultCeiling:config.providerConcurrency,policy:p=>config.providerPolicy[p as Provider],userDisabled:p=>!!store.provider(p as Provider).disabledByUser,load:p=>store.provider(p as Provider).capacity,save:(p,st)=>{const cur=store.provider(p as Provider);if(JSON.stringify(cur.capacity)!==JSON.stringify(st))store.setProvider(p as Provider,{...cur,capacity:st});},tuning:{cooldownMs:config.adaptiveProviderCooldownMs,recoverAfterMs:config.adaptiveProviderRecoveryMs}});this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent},{open:r=>this.store.reservationOpen({instance:this.instance,...r}),close:(id,status)=>this.store.reservationClose(id,status)});}
@@ -175,9 +184,31 @@ export class Coordinator {
  /** The instructions an agent receives. The adaptive scheduler adds the acceptance criterion, tells the agent other agents work next to it, and describes the ORCHESTRATOR_EXPANSION proposal block; batch mode output is unchanged. */
  nodePrompt(task:Task,node:any,nodes:any[],toolNotes:string,adaptive=false):string{
   const lastHandoff=this.store.db.prepare('SELECT payload FROM handoffs WHERE task_id=? ORDER BY id DESC LIMIT 1').get(task.id) as any;const history=lastHandoff?JSON.parse(lastHandoff.payload):null;
+  if(adaptive)return this.adaptiveNodePrompt(task,node,nodes,toolNotes,history);
   const base=`Work in the actual cwd ${task.cwd}. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. ${node.readOnly?'Read-only task; do not modify files.':'Write only inside scopes: '+JSON.stringify(node.scopes)}. Do not delegate additional agents. Inspect current files and diff before continuing. Original user request:\n${task.prompt}\nSubtask:\n${node.goal}\nCompleted prerequisite results:\n${JSON.stringify(nodes.filter(n=>node.dependsOn.includes(n.key)).map(n=>({key:n.key,result:n.result})))}\nProject memory:\n${this.memory.retrieve(task.cwd,task.prompt+' '+node.goal)}\nHandoff context:\n${JSON.stringify(history||null)}\nReturn a factual result and actual tests; final formatting is handled later.${toolNotes}`;
-  if(!adaptive)return base;
-  return base+`\nAcceptance criterion for this subtask: ${node.acceptance||'not stated: deliver exactly what the subtask goal names and report what you verified'}.\nOther agents may be working in the same directory at the same time on OTHER files: touch nothing outside your scopes, and do not create or delete files outside them (including caches, logs and temp files). If you discover that ADDITIONAL work is required beyond this subtask (a new analysis, a fix, an extra test), do NOT do it: finish your own subtask and append at the very end of your answer a block \`ORCHESTRATOR_EXPANSION\` followed by JSON {"reason":"why","nodes":[{"key":"short-key","goal":"concrete goal","dependsOn":[],"scopes":["relative/path"],"readOnly":false,"acceptance":"..."}]}; the orchestrator validates it and may schedule it. Omit the block when nothing extra is needed.`;
+  return base;
+ }
+
+ /**
+  * Adaptive-mode node prompt. Order is chosen for provider prompt caching: a STATIC head identical for every node, then task-constant text
+  * (cwd, original request), then node-specific text. Efficiency guidance is SOFT (no hard step or output limit): it must never keep an agent from
+  * running a test or analysis its subtask needs. Wording only; every rule of the batch prompt (scopes, no commit, expansion protocol) is kept.
+  */
+ private adaptiveNodePrompt(task:Task,node:any,nodes:any[],toolNotes:string,history:any):string{
+  const others=nodes.filter(n=>n.key!==node.key&&!node.dependsOn.includes(n.key)&&!n.readOnly).flatMap(n=>(n.scopes||[]) as string[]).filter(sc=>typeof sc==='string'&&sc!=='*');
+  const owned=[...new Set(others)].slice(0,30).map(sc=>sc.slice(0,200));
+  const steps=(node.complexity??3)<=2?'about 8':(node.complexity??3)===3?'about 15':'about 25';
+  const prereq=JSON.stringify(nodes.filter(n=>node.dependsOn.includes(n.key)).map(n=>({key:n.key,result:n.result})));
+  return ADAPTIVE_NODE_HEAD
+   +`\nWorking directory (cwd): ${task.cwd}\nOriginal user request:\n${task.prompt}`
+   +`\n${node.readOnly?'Read-only task; do not modify files.':'Write only inside scopes: '+JSON.stringify(node.scopes)}.`
+   +`\nSubtask:\n${node.goal}`
+   +`\nAcceptance criterion for this subtask: ${node.acceptance||'not stated: deliver exactly what the subtask goal names and report what you verified'}.`
+   +(owned.length?`\nFiles owned by OTHER agents running now or later (do not read, edit or copy their style from them): ${JSON.stringify(owned)}.`:'')
+   +`\nCompleted prerequisite results (what you may build on):\n${prereq}`
+   +`\nProject memory:\n${this.memory.retrieve(task.cwd,task.prompt+' '+node.goal)}`
+   +`\nHandoff context:\n${JSON.stringify(history||null)}`
+   +`\nWork-size guidance (soft, not a limit): this subtask should take ${steps} tool steps. Write each file once in full, run the project's tests once, then fix only what fails.${toolNotes}`;
  }
  /** Adaptive mode: deterministic plan quality control (no model call). Safe repairs are applied and recorded; hazards that cannot be repaired block the plan. */
  private reviewPlan(task:Task,plan:ReturnType<typeof parsePlan>):ReturnType<typeof parsePlan>{
@@ -388,7 +419,7 @@ export class Coordinator {
     const before=projectFingerprint(task.cwd);const lead=payload.leader?.provider as Provider|undefined;
     const incomplete=this.store.nodes(task.id).filter(n=>n.status!=='COMPLETED');
     if(incomplete.length)throw new Error('Final output requested while sub-tasks are incomplete: '+incomplete.map(n=>n.key).join(', '));
-    const result=await this.invoke(task,`Read-only final response. Do not call modifying tools. You are the lead agent: return ONLY the user's requested final output in exactly the format and language the user asked for, no process logs. Base it on the sub-task results and the independent verification below; never claim unverified tests pass and state plainly if a check failed or none existed. User request:\n${task.prompt}\nSub-agent results:\n${JSON.stringify(this.store.nodes(task.id).map(n=>({task:n.key,goal:n.goal,by:n.provider?`${n.provider}/${n.model||'default'}`:undefined,result:n.result})))}\nIndependent verification (run by the orchestrator, not by a model):\n${JSON.stringify(payload.checksResult)}\nValidation available: ${payload.validated}; local commit: ${payload.commit||'none'}`,undefined,'final',lead);
+    const result=await this.invoke(task,`Read-only final response. Do not call modifying tools. You are the lead agent: return ONLY the user's requested final output in exactly the format and language the user asked for, no process logs. Base it on the sub-task results and the independent verification below; never claim unverified tests pass and state plainly if a check failed or none existed. User request:\n${task.prompt}\nSub-agent results:\n${JSON.stringify(this.store.nodes(task.id).map(n=>({task:n.key,goal:n.goal,by:n.provider?`${n.provider}/${n.model||'default'}`:undefined,result:n.result})))}\nIndependent verification (run by the orchestrator, not by a model):\n${JSON.stringify(this.adaptive?compactChecks(payload.checksResult):payload.checksResult)}\nValidation available: ${payload.validated}; local commit: ${payload.commit||'none'}`,undefined,'final',lead);
     if(projectFingerprint(task.cwd)!==before)throw new Error('Final reporter modified project');
     // A task is complete only when the leader itself delivered a non-empty final output after the independent checks (never because sub-agents merely succeeded).
     if(!result.text||!result.text.trim())throw new Error('Leader returned an empty final output; task not completed');

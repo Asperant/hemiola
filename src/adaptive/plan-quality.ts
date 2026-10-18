@@ -2,7 +2,7 @@ import {hasCycle,redundantEdges} from './graph.js';
 import {overlapsPath} from './scopes.js';
 /** Deterministic plan quality control (no model call): finds waste and hazards in a plan and, optionally, repairs the safe ones. */
 export type PNode={key:string;goal:string;dependsOn:string[];scopes:string[];priority?:number;effort?:string;kind?:string;complexity?:number;tools?:string[];readOnly:boolean;acceptance?:string;/** keys merged into this node by the optimizer */mergedFrom?:string[]};
-export type Finding={code:'duplicate'|'redundant_dependency'|'tiny_node'|'broad_scope'|'vague_output'|'missing_acceptance'|'overlapping_unordered'|'cycle'|'over_split'|'chain_merged'|'too_many_nodes';severity:'info'|'warning'|'error';nodes:string[];message:string;fixed?:boolean};
+export type Finding={code:'duplicate'|'redundant_dependency'|'tiny_node'|'broad_scope'|'vague_output'|'missing_acceptance'|'overlapping_unordered'|'cycle'|'over_split'|'chain_merged'|'too_many_nodes'|'doc_before_code'|'context_cost';severity:'info'|'warning'|'error';nodes:string[];message:string;fixed?:boolean};
 export type QualityOptions={maxNodes:number;optimize:boolean;strict:boolean};
 export type QualityReport={nodes:PNode[];findings:Finding[];valid:boolean;merged:{into:string;from:string}[];removedEdges:{from:string;to:string}[];dropped:{key:string;duplicateOf:string}[]};
 
@@ -12,6 +12,8 @@ export function similarity(a:string,b:string):number{const x=tokens(a),y=tokens(
 const scopesOverlap=(a:string[],b:string[])=>a.some(x=>b.some(y=>overlapsPath(x,y)));
 const reachable=(nodes:PNode[],from:string,to:string)=>{const by=new Map(nodes.map(n=>[n.key,n]));const seen=new Set<string>();const st=[from];while(st.length){const k=st.pop()!;if(seen.has(k))continue;seen.add(k);if(k===to)return true;for(const d of by.get(k)?.dependsOn??[])st.push(d);}return false;};
 const ordered=(nodes:PNode[],a:string,b:string)=>reachable(nodes,a,b)||reachable(nodes,b,a);
+const DOC_SCOPE=/(^|\/)(readme[^/]*|docs?(\/.*)?|[^/]*\.(md|rst|adoc|txt))$/i;
+const mentions=(goal:string,c:PNode)=>{const keys=[c.key,...c.scopes.map(sc=>sc.replace(/^.*\//,'').replace(/\.[^.]*$/,''))].map(k=>k.toLowerCase()).filter(k=>k.length>=3&&k!=='*');return keys.some(k=>goal.includes(k)||goal.includes(k.replace(/[-_]/g,' ')));};
 const MERGEABLE=new Set(['code','mechanical','summarize',undefined]);
 
 export function analyzePlan(input:PNode[],opts:QualityOptions):QualityReport{
@@ -45,6 +47,17 @@ export function analyzePlan(input:PNode[],opts:QualityOptions):QualityReport{
     nodes=nodes.filter(n=>n.key!==b.key).map(n=>n.key===a.key?into:{...n,dependsOn:[...new Set(n.dependsOn.map(d=>d===b.key?a.key:d))]});
     merged.push({into:a.key,from:b.key});findings.push({code:'chain_merged',severity:'info',nodes:[a.key,b.key],message:`"${b.key}" only follows "${a.key}" and both are small: one agent does both (no parallel gain, one model call fewer)`,fixed:true});again=true;break;}
   }}
+ // 3b. documentation that describes code produced by another node must run AFTER it, or it documents code that does not exist yet
+ {const docish=(n:PNode)=>!n.readOnly&&n.scopes.length>0&&n.scopes.every(sc=>DOC_SCOPE.test(sc));
+  const generic=/\b(all|every|each)\s+(module|component|part|package|file|function)s?\b|\bthe (whole |entire )?(project|library|package|tool|cli|api)\b/i;
+  for(const doc of nodes.filter(docish)){const g=doc.goal.toLowerCase();
+   const unordered=nodes.filter(c=>c.key!==doc.key&&!c.readOnly&&!docish(c)&&!ordered(nodes,doc.key,c.key)&&(mentions(g,c)||generic.test(doc.goal)));
+   for(const code of unordered){
+    findings.push({code:'doc_before_code',severity:'warning',nodes:[doc.key,code.key],message:`"${doc.key}" documents "${code.key}" but is not ordered after it: it would describe code that does not exist yet`,fixed:opts.optimize});
+    if(opts.optimize)nodes=nodes.map(n=>n.key===doc.key?{...n,dependsOn:[...new Set([...n.dependsOn,code.key])]}:n);}}}
+ // 3c. fixed per-agent context cost (informational): many small independent writers each pay the provider's fixed context cost
+ {const small=nodes.filter(n=>!n.readOnly&&(n.complexity??3)<=2);
+  if(small.length>=3)findings.push({code:'context_cost',severity:'info',nodes:small.map(n=>n.key),message:`${small.length} small writer nodes: each agent pays a fixed provider context cost (first step ≈11–17k input tokens measured in E2E #01) on top of its own work; fewer, larger nodes cost fewer tokens but finish later`});}
  // 4. reports that need a human-readable decision but are not auto-fixed
  const writers=nodes.filter(n=>!n.readOnly);
  for(const n of writers)if(n.scopes.includes('*')&&nodes.length>1)findings.push({code:'broad_scope',severity:'warning',nodes:[n.key],message:`"${n.key}" claims the whole project ('*'): it cannot run in parallel with anything`});

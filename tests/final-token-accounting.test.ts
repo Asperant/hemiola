@@ -28,10 +28,10 @@ test('C1 codex: girdi önbelleği İÇERİR; cached_input ayrı; yazma bilgisi y
  const u=normalizeUsage('codex',{tokensIn:19699,tokensOut:210,cachedTokens:18000,turns:1});
  assert.deepEqual([u.input,u.output,u.cacheRead,u.cacheWrite,u.reasoning],[19699,210,18000,null,null]);assert.equal(u.inputIncludesCache,true);assert.equal(u.outputIncludesReasoning,true);
 });
-test('C1 antigravity: SDK önbellek desteği beyan etmiyor → önbellek bilinmiyor (SDK 0 dese de), anlam null',()=>{
- const u=normalizeUsage('antigravity',{tokensIn:900,tokensOut:80,cachedTokens:0,turns:2},{cacheCreationTokens:55});
- assert.deepEqual([u.input,u.output,u.cacheRead,u.cacheWrite],[900,80,null,null]);assert.equal(u.inputIncludesCache,null);assert.equal(u.outputIncludesReasoning,null);
- assert.equal(normalizeUsage('antigravity',{tokensIn:9,tokensOut:1,cachedTokens:700}).cacheRead,null);
+test('C1 antigravity: pozitif cache_read_tokens sağlayıcı raporudur (girdiden AYRI); 0 belirsizdir → bilinmiyor; yazma bilgisi yok',()=>{
+ const none=normalizeUsage('antigravity',{tokensIn:900,tokensOut:80,cachedTokens:0,turns:2},{cacheCreationTokens:55});
+ assert.deepEqual([none.input,none.output,none.cacheRead,none.cacheWrite,none.inputIncludesCache,none.outputIncludesReasoning],[900,80,null,null,null,null],'SDK 0 = absent or real zero: unknown, never shown as 0');
+ const some=normalizeUsage('antigravity',{tokensIn:9,tokensOut:1,cachedTokens:700});assert.deepEqual([some.cacheRead,some.cacheWrite,some.inputIncludesCache],[700,null,false]);
 });
 test('C1 SDK tahmini (tokensEstimated) → source=estimated ve hiçbir önbellek verisi taşınmaz',()=>{
  const u=normalizeUsage('claude',{tokensIn:100,tokensOut:20,cachedTokens:50,tokensEstimated:true},{cacheCreationTokens:9});
@@ -44,7 +44,7 @@ test('C2 ledger: cache/turn alanları ayrı saklanır; ham sağlayıcı sayılar
  const {store}=fresh(t);
  recordUsage(store.db,'t1',usageRecords('c-claude','claude',4000,400,normalizeUsage('claude',{tokensIn:10,tokensOut:100,cachedTokens:5000,turns:2},{cacheCreationTokens:300})));
  recordUsage(store.db,'t1',usageRecords('c-codex','codex',4000,400,normalizeUsage('codex',{tokensIn:6000,tokensOut:80,cachedTokens:5500,turns:1})));
- recordUsage(store.db,'t1',usageRecords('c-agy','antigravity',4000,400,normalizeUsage('antigravity',{tokensIn:700,tokensOut:60,turns:1})));
+ recordUsage(store.db,'t1',usageRecords('c-agy','antigravity',4000,400,normalizeUsage('antigravity',{tokensIn:700,tokensOut:60,turns:1})));// cache unknown
  const claude=usageTotals(store.db,{taskId:'t1',provider:'claude'}),codex=usageTotals(store.db,{taskId:'t1',provider:'codex'}),agy=usageTotals(store.db,{taskId:'t1',provider:'antigravity'});
  assert.deepEqual([claude.reported.input,claude.reported.cacheRead,claude.reported.cacheWrite,claude.reported.turns,claude.reported.inputSemantics],[10,5000,300,2,'excludes_cache']);
  assert.deepEqual([codex.reported.input,codex.reported.cacheRead,codex.reported.cacheWrite,codex.reported.inputSemantics],[6000,5500,null,'includes_cache']);
@@ -135,7 +135,7 @@ test('C5 adaptif telemetri: model_call olayı cache/tur alanlarını ayrı taş�
  assert.equal(tk.reported.cacheRead,rep.cacheRead);assert.equal(tk.reported.input,usageTotals(r.store.db,{taskId:id,provider:prov}).reported.input);
  assert.ok(['includes_cache','excludes_cache','mixed','unknown'].includes(tk.reported.inputSemantics));
  assert.equal(typeof tk.localRequests,'number');
- if(prov==='antigravity')assert.equal(rep.cacheRead,null);
+ if(prov==='antigravity')assert.deepEqual([rep.cacheRead,rep.semantics.inputIncludesCache],[700,false]);
 });
 test('C5 batch ve adaptif aynı ledger yolunu kullanır: aynı kullanım nesnesi aynı kayıtları üretir',async t=>{
  const u=normalizeUsage('codex',{tokensIn:2500,tokensOut:70,cachedTokens:2000,turns:1});
