@@ -2,6 +2,7 @@
 import {PersistentClaudeSession,PersistentCodexSession,PersistentAgySession,type SessionConfig,type ISession} from '@enderfga/claw-orchestrator';
 import {providerCommand} from '../providers/provider-command.js';
 import {redact} from '../security.js';
+import {normalizeUsage} from './usage-normalizer.js';
 process.once('message',async (input:any)=>{
  let session:ISession|undefined;
  const finish=(value:any)=>{process.send?.(value,undefined,undefined,()=>{process.exit(0);});};
@@ -18,7 +19,7 @@ process.once('message',async (input:any)=>{
   const stats:any=session.getStats();
   const denials=event.permission_denials||[];
   if(event.is_error||event.subtype?.startsWith('error')||denials.length)throw new Error(redact(event.result||result.text||'Provider error / permission denied'));
-  finish({ok:true,text:redact(result.text||''),sessionId:stats.codexThreadId||stats.agyConversationId||stats.sessionId||session.sessionId,usage:{input:stats.tokensIn??null,output:stats.tokensOut??null,requests:stats.turns??1,source:stats.tokensEstimated?'estimated':'reported'},model:stats.model||input.model||null});
+  finish({ok:true,text:redact(result.text||''),sessionId:stats.codexThreadId||stats.agyConversationId||stats.sessionId||session.sessionId,usage:normalizeUsage(input.provider,stats,(session as any).stats),model:stats.model||input.model||null});
  }catch(e:any){finish({ok:false,error:redact(e.message||String(e)),sessionId:(session?.getStats() as any)?.codexThreadId||(session?.getStats() as any)?.agyConversationId||session?.sessionId||null});}
  finally{session?.stop();}
 });

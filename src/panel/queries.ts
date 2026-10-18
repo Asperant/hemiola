@@ -106,7 +106,7 @@ export function agents(store:Store,now=Date.now()){
 export function tokens(store:Store,taskId:string,provider?:string|null){
  if(!provider)return null;
  const t=usageTotals(store.db,{taskId,provider});
- return {reported:{input:t.reported.input,output:t.reported.output,calls:t.reported.calls,available:t.reported.input!==null||t.reported.output!==null,costUsd:t.reported.costUsd},estimated:{input:t.estimated.input,output:t.estimated.output,calls:t.estimated.calls,label:'tahmini'},localRequests:t.localRequests,supersededEstimates:t.supersededEstimates,legacyRowsIgnored:t.legacyRowsIgnored,requests:t.localRequests,costNote:t.costNote};
+ return {reported:{input:t.reported.input,output:t.reported.output,cacheRead:t.reported.cacheRead,cacheWrite:t.reported.cacheWrite,engineTurns:t.reported.turns,coverage:t.reported.coverage,inputSemantics:t.reported.inputSemantics,calls:t.reported.calls,available:t.reported.input!==null||t.reported.output!==null,costUsd:t.reported.costUsd},estimated:{input:t.estimated.input,output:t.estimated.output,calls:t.estimated.calls,label:'tahmini'},localRequests:t.localRequests,supersededEstimates:t.supersededEstimates,legacyRowsIgnored:t.legacyRowsIgnored,requests:t.localRequests,costNote:t.costNote};
 }
 
 export function taskDetail(store:Store,id:string,now=Date.now()){
@@ -171,7 +171,7 @@ export function schedulerView(payload:any,events:{type:string;payload:string;cre
  const pool=payload.pool&&typeof payload.pool==='object'?payload.pool:null;
  const ofType=(t:string)=>events.filter(e=>e.type===t).map(e=>({at:e.created_at,p:parse(e.payload)}));
  const str=(v:unknown,n=200)=>typeof v==='string'?text(v,n):null;
- const calls=ofType('model_call').slice(-100).map(({at,p})=>({at,node:str(p.node,80),nodeId:str(p.nodeId,160),role:str(p.role,20),provider:str(p.provider,30),model:str(p.model,80),effort:str(p.effort,20),startedAt:p.startedAt??null,endedAt:p.endedAt??null,durationMs:p.durationMs??null,outcome:str(p.outcome,20),errorClass:str(p.errorClass,30),usage:{reported:p.usage?.reported??null,estimated:p.usage?.estimated??null}}));
+ const calls=ofType('model_call').slice(-100).map(({at,p})=>({at,node:str(p.node,80),nodeId:str(p.nodeId,160),role:str(p.role,20),provider:str(p.provider,30),model:str(p.model,80),effort:str(p.effort,20),startedAt:p.startedAt??null,endedAt:p.endedAt??null,durationMs:p.durationMs??null,outcome:str(p.outcome,20),errorClass:str(p.errorClass,30),usage:{reported:p.usage?.reported??null,estimated:p.usage?.estimated??null,localInvocations:p.usage?.localInvocations??null}}));
  const dynamic=ofType('plan_expanded').map(({at,p})=>({at,parent:str(p.parent,80),depth:p.depth??null,reason:str(p.reason,300),nodes:Array.isArray(p.nodes)?p.nodes.slice(0,20).map((n:any)=>({key:str(n.key,80),scopes:Array.isArray(n.scopes)?n.scopes.slice(0,10).map((x:any)=>str(String(x),120)):[],readOnly:!!n.readOnly})):[],budget:p.budget??null}));
  const rejected=ofType('plan_expansion_rejected').slice(-10).map(({at,p})=>({at,parent:str(p.parent,80),reasons:Array.isArray(p.reasons)?p.reasons.slice(0,6).map((x:any)=>str(String(x),300)):[]}));
  const pq=ofType('plan_quality').slice(-1)[0]?.p;

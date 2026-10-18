@@ -4,6 +4,7 @@ import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {redact} from '../security.js';
 export type Task={id:string;prompt:string;cwd:string;status:string;priority:number;payload:string;next_at:number;created_at:number;updated_at:number};
+export const SCHEMA_VERSION=2;
 export class Store {
  db:Database.Database;
  constructor(file:string){mkdirSync(dirname(file),{recursive:true,mode:0o700});this.db=new Database(file);chmodSync(file,0o600);this.db.pragma('journal_mode = WAL');this.db.pragma('busy_timeout = 5000');this.db.pragma('foreign_keys = ON');
@@ -24,7 +25,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS tool_installs(id INTEGER PRIMARY KEY,name TEXT,method TEXT,pkg TEXT,version TEXT,license TEXT,source TEXT,status TEXT,smoke_exit INTEGER,detail TEXT,created_at INTEGER);
  CREATE TABLE IF NOT EXISTS task_controls(task_id TEXT PRIMARY KEY,action TEXT NOT NULL,requested_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS quota_reservations(id INTEGER PRIMARY KEY,instance TEXT,task_id TEXT,provider TEXT,scope TEXT,five REAL,weekly REAL,status TEXT,created_at INTEGER,closed_at INTEGER);
- PRAGMA user_version = 1;`);
+ CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);`);
   this.migrate();
  }
  /** Additive, idempotent migrations (older databases keep working). */
@@ -35,6 +36,21 @@ export class Store {
   for(const [c,d] of [['source','TEXT'],['context','TEXT'],['status',"TEXT DEFAULT 'current'"],['confidence','TEXT'],['origin_project','TEXT'],['evidence','TEXT'],['verified_at','INTEGER'],['superseded_by','INTEGER']] as const)this.addColumn('global_memory',c,d);
   this.addColumn('quota_reservations','ended_at','INTEGER');
   this.db.exec('CREATE INDEX IF NOT EXISTS project_memory_project ON project_memory(project,status)');
+  this.versioned();
+ }
+ /**
+  * Versioned schema log. Every step is idempotent and keyed on the REAL schema state, not on user_version alone, so an older build that
+  * resets user_version (or a database restored from a backup) re-converges safely. user_version is only ever raised, never lowered.
+  *  1 baseline          : the pre-versioning schema (all tables above)
+  *  2 usage_schema      : usage_events.usage_schema (NULL = legacy schema-1 row: cache/reasoning/turn figures UNKNOWN; 2 = provider-reported record with explicit cache semantics). Existing rows are left untouched.
+  */
+ private versioned(){
+  const record=this.db.prepare('INSERT OR IGNORE INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)');
+  this.db.transaction(()=>{
+   record.run(1,'baseline',Date.now());
+   this.addColumn('usage_events','usage_schema','INTEGER');record.run(2,'usage_events.usage_schema',Date.now());
+   const cur=Number(this.db.pragma('user_version',{simple:true}));if(cur<SCHEMA_VERSION)this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
+  })();
  }
  reservationOpen(r:{instance:string;taskId?:string;provider:string;scope:string;five:number;weekly:number}){return Number(this.db.prepare("INSERT INTO quota_reservations(instance,task_id,provider,scope,five,weekly,status,created_at) VALUES(?,?,?,?,?,?,'active',?)").run(r.instance,r.taskId??null,r.provider,r.scope,r.five,r.weekly,Date.now()).lastInsertRowid);}
  /** States: active (call running) -> completed|failed (call ended, estimate still unsettled) -> settled (a later observation of the same provider covers it) | expired; cancelled (never ran); orphaned (owner process died while active). */

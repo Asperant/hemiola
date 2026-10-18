@@ -47,7 +47,12 @@ function usageBar(label,ratio,detail){const pct=Math.round(Math.max(0,Math.min(1
 function table(cols,rows,onclick){return h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},cols.map(c=>h('th',{},c)))),h('tbody',{},rows.length?rows.map(r=>h('tr',{class:onclick?'click':null,onclick:onclick?()=>onclick(r):null},r.cells.map(c=>h('td',{},c)))):h('tr',{},h('td',{colspan:cols.length,class:'muted'},'Kayıt yok')))));}
 function progressBar(p){return h('div',{class:'row',style:null},h('div',{class:'bar',style:null},h('i',{'data-w':p})),h('small',{},'%'+p));}
 function kv(pairs){return h('dl',{class:'kv'},pairs.filter(Boolean).flatMap(([k,v])=>[h('dt',{},k),h('dd',{},v??'—')]));}
-const tokenText=t=>{if(!t)return '—';const parts=[];parts.push(t.reported?.available?`sağlayıcı raporu: ${t.reported.input??'?'} giriş / ${t.reported.output??'?'} çıkış (${t.reported.calls} çağrı)`:'sağlayıcı token raporu yok');if(t.estimated?.calls)parts.push(`yerel tahmin (gerçek değil; raporlu çağrılar hariç): ~${t.estimated.input??'?'} / ${t.estimated.output??'?'} (${t.estimated.calls} çağrı)`);parts.push(`yerel istek sayısı: ${t.localRequests??0}`);parts.push(`parasal maliyet: ${t.reported?.costUsd!=null?'$'+t.reported.costUsd:'raporlanmadı (abonelik)'}`);return parts.join(' · ');};
+const tokenText=t=>{if(!t)return '—';const r=t.reported,parts=[];const semText={includes_cache:'girdi önbellek okumasını İÇERİR',excludes_cache:'girdi önbellekten AYRI',mixed:'girdi anlamı sağlayıcıya göre değişir',unknown:'girdi/önbellek ilişkisi bilinmiyor'}[r?.inputSemantics]||'';
+ parts.push(r?.available?`sağlayıcı raporu: girdi ${r.input??'?'} / çıktı ${r.output??'?'} (${r.calls} çağrı; ${semText})`:'sağlayıcı token raporu yok');
+ if(r?.available)parts.push(`önbellek okuma: ${r.cacheRead==null?'bilinmiyor':r.cacheRead+(r.coverage.cacheRead<r.calls?` (yalnızca ${r.coverage.cacheRead}/${r.calls} çağrıda raporlandı)`:'')} · önbellek yazma: ${r.cacheWrite==null?'bilinmiyor':r.cacheWrite+(r.coverage.cacheWrite<r.calls?` (${r.coverage.cacheWrite}/${r.calls} çağrı)`:'')}`);
+ if(t.estimated?.calls)parts.push(`yerel tahmin (gerçek değil; raporlu çağrılar hariç): ~${t.estimated.input??'?'} / ${t.estimated.output??'?'} (${t.estimated.calls} çağrı)`);
+ parts.push(`gerçek sağlayıcı çağrısı: ${t.localRequests??0}`);if(r?.engineTurns!=null)parts.push(`motor tur sayacı: ${r.engineTurns} (motora özgü, istek sayısı değildir)`);
+ parts.push(`parasal maliyet: ${r?.costUsd!=null?'$'+r.costUsd:'raporlanmadı (abonelik)'}`);return parts.join(' · ');};
 
 // ---- ekranlar ----
 const views={};
@@ -94,7 +99,7 @@ function actions(t){
 }
 function schedulerCards(sc){
   if(!sc)return null;const secs=ms=>ms==null?'—':(ms<1000?ms+' ms':(ms/1000).toFixed(1)+' sn');
-  const tokenCell=u=>u?`girdi ${u.input??'—'} / çıktı ${u.output??'—'}`:'—';
+  const tokenCell=u=>{if(!u)return '—';const sem=u.semantics?.inputIncludesCache;const c=[`girdi ${u.input??'—'}${sem===true?' (önbellek dahil)':sem===false?' (önbellek hariç)':''} / çıktı ${u.output??'—'}`];if(u.cacheRead!==undefined)c.push(`önbellek okuma ${u.cacheRead??'bilinmiyor'}`);if(u.cacheWrite!==undefined)c.push(`önbellek yazma ${u.cacheWrite??'bilinmiyor'}`);return c.join(' · ');};
   const out=[];
   if(sc.pool){const p=sc.pool,w=p.waiting||{};
     const bars=(p.history||[]).map(x=>x[1]);const max=Math.max(1,...bars);
@@ -135,7 +140,7 @@ views.task=async id=>{
         h('p',{},'İzin verilen kapsamlar: '+(t.files.scopeViolation.allowedScopes.join(', ')||'-')+' | Batch alt görevleri: '+(t.files.scopeViolation.nodes.join(', ')||'-')),
         h('ul',{},t.files.scopeViolation.files.map(f=>h('li',{class:'mono'},`${f.change}  ${f.path}`))),
         t.files.scopeViolation.truncated?h('p',{class:'muted'},`İlk ${t.files.scopeViolation.files.length} yol gösteriliyor (toplam ${t.files.scopeViolation.total}).`):null):null,
-      h('div',{class:'card'},h('h2',{},'Token kullanımı'),t.usage.length?t.usage.map(u=>h('div',{},h('b',{},pname(u.provider)+': '),tokenText(u))):h('p',{class:'muted'},'Yok.'),h('small',{class:'muted'},'Sağlayıcı sayı raporlamadıysa tahmini değer gerçek tüketim değildir.'))),
+      h('div',{class:'card'},h('h2',{},'Token kullanımı'),t.usage.length?t.usage.map(u=>h('div',{},h('b',{},pname(u.provider)+': '),tokenText(u))):h('p',{class:'muted'},'Yok.'),h('small',{class:'muted'},'Raporlanan değerler sağlayıcının bildirdiği sayılardır; tahmini değerler yerel hesaptır ve ikisi asla toplanmaz. "bilinmiyor" sıfır demek değildir.'))),
     h('div',{class:'card'},h('h2',{},'Nihai çıktı'),t.result?h('pre',{},t.result):h('p',{class:'muted'},t.status==='COMPLETED'?'Çıktı boş.':'Görev henüz tamamlanmadı.')),
     h('div',{class:'card'},h('details',{},h('summary',{},'Olay zaman çizelgesi ('+t.timeline.length+')'),h('div',{class:'tl'},t.timeline.map(e=>h('div',{},h('b',{},e.type),' ',h('span',{class:'muted'},fmtTime(e.at)),' ',h('span',{class:'mono muted'},short(e.detail,140))))))));
   render(root);

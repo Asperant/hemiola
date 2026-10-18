@@ -24,7 +24,7 @@ export const node=(key:string,o:Record<string,unknown>={})=>({key,goal:`do ${key
 export function arig(t:any,o:{
  nodes?:any[];plan?:Record<string,unknown>;checks?:any[];config?:Record<string,unknown>;res?:Partial<Resources>;caps?:Capability[];quota?:()=>Snapshot[];
  git?:boolean;setup?:(cwd:string)=>void;manual?:boolean;delay?:number;results?:Record<string,string>;
- continuation?:(prompt:string)=>string;afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number)=>Error|null;
+ continuation?:(prompt:string)=>string;afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number)=>Error|null;usage?:(provider:string,goal:string)=>any;
 }={}){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-adaptive-'));const cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'input.txt'),'data\n');
  if(o.git){for(const a of [['init','-q'],['config','user.name','Adaptive Test'],['config','user.email','adaptive-test@example.invalid']])execFileSync('git',a,{cwd});execFileSync('git',['add','-A'],{cwd});execFileSync('git',['commit','-q','-m','init'],{cwd});}
@@ -49,7 +49,7 @@ export function arig(t:any,o:{
    let text=o.results?.[goal]??'ok';
    if(o.manual)text=await new Promise<string>((resolve,reject)=>gates.set(goal,{resolve:(x)=>resolve(x??text),reject}));
    else await sleep(o.delay??5);
-   finished.push(goal);return {text,sessionId:'s',usage:{input:1000,output:100,requests:1,source:'reported'}};
+   finished.push(goal);return {text,sessionId:'s',usage:o.usage?o.usage(input.provider,goal):{input:1000,output:100,requests:1,source:'reported'}};
   }finally{active--;activeBy[input.provider]!--;gates.delete(goal);}
  };
  const config=schema.parse({schedulerMode:'adaptive',maxAgents:5,providerConcurrency:2,minFreeMemoryMb:512,agentMemoryMb:256,maxCpuRatio:.85,quotaTtlMs:1000,maxRetries:1,quotaRetries:1,quotaPostCallMinMs:0,quotaMinReadMs:0,modelCapabilities:DECLARED,adaptiveStarvationMs:60000,...o.config});

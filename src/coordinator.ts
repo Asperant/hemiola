@@ -215,10 +215,10 @@ export class Coordinator {
   this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:res.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,res.uncertain,this.config.quotaWeeklyStopPercent));
   return true;
  }
- /** One record per provider call linking task, node, provider, model, effort, timing and token usage. Provider-reported and locally estimated tokens stay separate; nothing is invented (no cache data exists, so none is shown). */
+ /** One record per provider call linking task, node, provider, model, effort, timing and token usage. Provider-reported and locally estimated tokens stay separate; cache/reasoning/turn figures are exact when the engine reports them and null when unknown (never 0). localInvocations is our own count of provider calls. */
  private modelCallEvent(task:Task,node:any|undefined,role:string,callId:string,call:{provider:string;model?:string;effort?:string},startedAt:number,outcome:'completed'|'failed',recs:ReturnType<typeof usageRecords>,errorClass?:string){
   const reported=recs.find(r=>r.source==='reported'),est=recs.find(r=>r.source==='estimated');const endedAt=Date.now();
-  this.store.event(task.id,'model_call',{taskId:task.id,node:node?.key||role,nodeId:node?.id||null,role,callId,provider:call.provider,model:call.model||null,effort:call.effort||null,startedAt,endedAt,durationMs:endedAt-startedAt,outcome,...(errorClass?{errorClass}:{}),usage:{reported:reported?{input:reported.input,output:reported.output,requests:reported.requests}:null,estimated:est?{input:est.input,output:est.output,method:est.method}:null}});
+  this.store.event(task.id,'model_call',{taskId:task.id,node:node?.key||role,nodeId:node?.id||null,role,callId,provider:call.provider,model:call.model||null,effort:call.effort||null,startedAt,endedAt,durationMs:endedAt-startedAt,outcome,...(errorClass?{errorClass}:{}),usage:{reported:reported?{input:reported.input,output:reported.output,cacheRead:reported.cacheRead??null,cacheWrite:reported.cacheWrite??null,reasoning:reported.reasoning??null,engineTurns:reported.turns??null,requests:reported.requests,semantics:reported.semantics??null}:null,estimated:est?{input:est.input,output:est.output,method:est.method}:null,localInvocations:1}});
  }
  private async prepareTools(task:Task,node:any):Promise<string>{
   let notes='';
