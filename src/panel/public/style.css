@@ -42,3 +42,5 @@ dialog{border:1px solid var(--line);border-radius:14px;background:var(--panel);c
 @media (max-width:900px){body{flex-direction:column}#nav{width:auto;height:auto;position:static;flex-direction:column}nav{flex-direction:row;flex-wrap:wrap}main{padding:16px}.kv{grid-template-columns:1fr}}
 a{color:var(--accent)}nav a{color:var(--text)}nav a.active{color:var(--accent-ink)}
 .row .bar{flex:1;min-width:140px}
+
+.chk{display:flex;gap:8px;align-items:flex-start;font-weight:normal;margin:10px 0}.chk input{width:auto;margin-top:3px}.fld{display:block;margin:10px 0}.sm{font-size:12px;margin:8px 0}.actions{margin-top:12px}

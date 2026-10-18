@@ -213,15 +213,17 @@ function schedFactors(c){
     ['Aktif / başlatılıyor / hazır',`${f.counters.active} / ${f.counters.young} / ${f.counters.ready}`],
   ]);
 }
+const PST_TR={ready:'hazır',degraded:'kısıtlı',rate_limited:'oran sınırı',quota_exhausted:'kota tükendi',auth_error:'kimlik doğrulama hatası',no_subscription:'abonelik yok',disabled_by_user:'kullanıcı kapattı',unavailable:'kullanılamıyor'};
+const QST_TR={unknown:'bilinmiyor',ok:'yeterli',stale:'eski veri',blocked:'sınırda/tükendi',would_cross:'sınır aşılabilir',error:'okuma hatası'};
 function schedProviders(list){
   return table(['Sağlayıcı','Bağlantı','Kullanıcı durumu','Otomatik durum','Eşzamanlı çağrı (aktif / sınır / tavan)','Kota (5 sa / haftalık)'],(list||[]).map(p=>{
     const q=p.quota||{};const fmt=v=>v==null?'BİLİNMİYOR':'%'+Math.round(v);
     const conn=p.available?(p.health==='unavailable'?['Sağlıksız','bad']:['Bağlı','ok']):['Yok','bad'];
     return {cells:[pname(p.provider),h('span',{class:'pill '+conn[1]},conn[0]),
       p.userDisabled?h('span',{class:'pill bad',title:'Kullanıcı kapattı; otomatik olarak yeniden açılmaz'},'kullanıcı tarafından KAPATILDI'):h('span',{class:'pill ok'},'açık'),
-      p.temporarilyExhausted?h('span',{class:'pill warn',title:p.statusReason||''},(p.status==='rate_limited'?'oran sınırı':'kota tükendi')+' (geçici'+(p.until?', '+until(p.until)+' sonra yeniden denenir':'')+')'):h('span',{class:'pill '+(p.status&&!['ready','degraded'].includes(p.status)&&!p.userDisabled?'warn':'ok'),title:p.statusReason||''},p.status||'—'),
+      p.temporarilyExhausted?h('span',{class:'pill warn',title:p.statusReason||''},(p.status==='rate_limited'?'oran sınırı':'kota tükendi')+' (geçici'+(p.until?', '+until(p.until)+' sonra yeniden denenir':'')+')'):h('span',{class:'pill '+(p.userDisabled?'unk':p.status&&!['ready','degraded'].includes(p.status)?'warn':'ok'),title:p.statusReason||''},PST_TR[p.status]||p.status||'—'),
       `${p.active} / ${p.limit??'—'} / ${p.ceiling??'—'}`,
-      h('span',{title:q.reason||''},`${fmt(q.fiveHourRemaining)} / ${fmt(q.weeklyRemaining)}${q.state&&q.state!=='ok'?' · '+q.state:''}${q.reservedPercent?` · rezerve %${Math.round(q.reservedPercent*10)/10}`:''}`)]};
+      h('span',{title:q.reason||''},`${fmt(q.fiveHourRemaining)} / ${fmt(q.weeklyRemaining)}${q.state&&q.state!=='ok'?' · '+(QST_TR[q.state]||q.state):''}${q.reservedPercent?` · rezerve %${Math.round(q.reservedPercent*10)/10}`:''}`)]};
   }));
 }
 views.scheduler=async()=>{
@@ -257,11 +259,11 @@ views.scheduler=async()=>{
       ]):h('p',{class:'error'},'Servis yanıt vermiyor (nabız yok). Gösterilecek canlı değer yok; ayar uygulanamaz.')),
       h('div',{class:'card'},h('h2',{},'Ayarla'),
         h('div',{class:'tabs'},modeBtn('batch'),modeBtn('adaptive')),
-        h('label',{class:'row'},h('input',{type:'checkbox',style:'width:auto',checked:schedDraft.auto,onchange:e=>{schedDraft.auto=e.target.checked;redraw();}}),' Otomatik kapasite (üst sınır yok; CPU, RAM, kota ve sağlayıcı sınırlarına göre)'),
-        schedDraft.auto?null:h('label',{},'Eşzamanlı ajan üst sınırı (1–256)',h('input',{type:'number',min:1,max:256,step:1,value:schedDraft.cap,oninput:e=>{schedDraft.cap=e.target.value;}})),
-        h('small',{class:'muted'},'Üst sınır yalnızca bir tavandır; gerçek kapasite her zaman kaynak ve kota sınırlarının altında kalır. Sağlayıcı teknik sınırları bu ekrandan değiştirilmez.'),
-        d.safety.blocked?h('div',{class:'error'},d.safety.reasons.map(r=>h('p',{},r))):h('small',{class:'muted'},`Uygulama güvenli: çalışan görev yok. Bekleyen (yeni) görev: ${d.safety.pending.length}; önceki modda plan taşıyan: ${d.safety.partial.length}.`),
-        err,apply)),
+        h('label',{class:'chk'},h('input',{type:'checkbox',checked:schedDraft.auto,onchange:e=>{schedDraft.auto=e.target.checked;redraw();}}),h('span',{},'Otomatik kapasite (üst sınır yok; CPU, RAM, kota ve sağlayıcı sınırlarına göre)')),
+        schedDraft.auto?null:h('label',{class:'fld'},'Eşzamanlı ajan üst sınırı (1–256)',h('input',{type:'number',min:1,max:256,step:1,value:schedDraft.cap,oninput:e=>{schedDraft.cap=e.target.value;}})),
+        h('p',{class:'muted sm'},'Üst sınır yalnızca bir tavandır; gerçek kapasite her zaman kaynak ve kota sınırlarının altında kalır. Sağlayıcı teknik sınırları bu ekrandan değiştirilmez.'),
+        d.safety.blocked?h('div',{class:'error'},d.safety.reasons.map(r=>h('p',{},r))):h('p',{class:'muted sm'},`Uygulama güvenli: çalışan görev yok. Bekleyen (yeni) görev: ${d.safety.pending.length}; önceki modda plan taşıyan: ${d.safety.partial.length}.`),
+        err,h('div',{class:'actions'},apply))),
     h('div',{class:'card'},h('h2',{},'Etkin kapasite ve sınırlayıcılar'),w?schedFactors(w.capacity):h('p',{class:'muted'},'—')),
     h('div',{class:'card'},h('h2',{},'Sağlayıcılar'),schedProviders(d.providers),h('small',{class:'muted'},'"Kullanıcı tarafından kapatıldı" yalnızca kullanıcı değiştirince açılır. "Geçici" durumlar (kota/oran sınırı) otomatik yenilenir. Kota okunamıyorsa BİLİNMİYOR yazılır ve sağlayıcı kullanılmaz.'))));
 };

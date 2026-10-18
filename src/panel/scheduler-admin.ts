@@ -93,7 +93,9 @@ export function createSchedulerAdmin(deps:AdminDeps){
     temporarilyExhausted:status==='quota_exhausted'||status==='rate_limited',   // automatic, expected to recover
     status,statusReason:cap?.reason??null,until:cap?.until??null,
     ceiling:cap?.ceiling??null,limit:cap?.limit??null,active:cap?.active??0,
-    quota:qr?{state:qr.state,usable:qr.usable,reason:qr.reason,fiveHourRemaining:f?.quota?.remaining5hPercent??null,weeklyRemaining:f?.quota?.remainingWeeklyPercent??null,reservedPercent:f?.quota?.reservedPercent??null}:{state:'unknown',usable:false,reason:'UNKNOWN: quota not observed',fiveHourRemaining:null,weeklyRemaining:null,reservedPercent:null}};
+    // the worker's own decision input is authoritative (state, eligibility and figures come from ONE source); the panel's read of the DB only fills in when the worker reports none
+    quota:f?.quota?{state:f.quota.state,usable:!!f.quota.eligible,reason:qr?.reason??'worker decision',fiveHourRemaining:f.quota.remaining5hPercent??null,weeklyRemaining:f.quota.remainingWeeklyPercent??null,reservedPercent:f.quota.reservedPercent??null}
+     :qr?{state:qr.state,usable:qr.usable,reason:qr.reason,fiveHourRemaining:null,weeklyRemaining:null,reservedPercent:null}:{state:'unknown',usable:false,reason:'UNKNOWN: quota not observed',fiveHourRemaining:null,weeklyRemaining:null,reservedPercent:null}};
   });
   return {
    configured:file,configError:fileError,
