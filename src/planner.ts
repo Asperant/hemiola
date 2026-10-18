@@ -7,6 +7,9 @@ export const LEGACY_MAX_NODES=24;
 export function parsePlan(text:string,opts:{maxNodes?:number}={}):Plan {
  const cleaned=text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');const start=cleaned.indexOf('{'),end=cleaned.lastIndexOf('}');
  const plan=planSchema.parse(JSON.parse(cleaned.slice(start,end+1)));if(plan.nodes.length>(opts.maxNodes??LEGACY_MAX_NODES))throw new Error(`Plan has ${plan.nodes.length} nodes; the limit is ${opts.maxNodes??LEGACY_MAX_NODES}`);const keys=new Set(plan.nodes.map(n=>n.key));if(keys.size!==plan.nodes.length)throw new Error('Duplicate node key');
+ // A directory scope written with a trailing slash ("slugify/") is the same directory as "slugify"; leading slashes, '..', '.', empty and doubled segments stay rejected.
+ const dir=(s:string)=>s==='*'||s.startsWith('/')?s:s.replace(/\/+$/,'');
+ for(const n of plan.nodes)n.scopes=n.scopes.map(dir);if(plan.continuationScopes)plan.continuationScopes=plan.continuationScopes.map(dir);
  for(const n of plan.nodes){if(n.dependsOn.some(k=>!keys.has(k)))throw new Error('Missing dependency');if(n.scopes.some(s=>s!=='*'&&(s.startsWith('/')||s.split('/').some(part=>['..','.',''].includes(part)))))throw new Error('Unsafe scope');}
  if(plan.continuationScopes?.some(s=>s==='*'||s.startsWith('/')||s.split('/').some(part=>['..','.',''].includes(part))))throw new Error('Unsafe continuation scope: explicit relative paths required');
  const done=new Set<string>();for(let i=0;i<plan.nodes.length;i++)for(const n of plan.nodes)if(n.dependsOn.every(d=>done.has(d)))done.add(n.key);if(done.size!==keys.size)throw new Error('Cyclic dependency');return plan;
