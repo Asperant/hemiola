@@ -7,9 +7,11 @@ import type {Config} from '../../config/schema.js';
 import type {Capability} from '../claw/capability-check.js';
 import {redact} from '../security.js';
 import * as q from './queries.js';
+import {configPath} from '../config.js';
 import {ControlError,controlTask,createTask} from './control.js';
+import {createSchedulerAdmin,type AdminDeps} from './scheduler-admin.js';
 
-export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:number;token:string;config:Config;resources:()=>unknown;sessionFile?:string;capabilities:()=>Promise<Capability[]>;now?:()=>number};
+export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:number;token:string;config:Config;resources:()=>unknown;sessionFile?:string;capabilities:()=>Promise<Capability[]>;now?:()=>number;/** scheduler management; production uses systemctl --user + the maintenance lock, tests inject fakes */scheduler?:Partial<Pick<AdminDeps,'configPath'|'restartWorker'|'lock'|'sleep'|'verifyTimeoutMs'>>};
 const TYPES:Record<string,string>={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'};
 const SESSION_MS=12*3600*1000;
 
@@ -32,6 +34,7 @@ export function createPanel(opts:PanelOptions){
  const caps=async()=>{if(!capsCache||now()-capsCache.at>120000)capsCache={at:now(),value:await opts.capabilities()};return capsCache.value;};
  const policy=():import('../quota/quota-guard.js').QuotaPolicy=>({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent});
  const heartbeat=()=>{try{return JSON.parse(readFileSync(join(opts.dataDir,'heartbeat.json'),'utf8'));}catch{return null;}};
+ const admin=createSchedulerAdmin({configPath:opts.scheduler?.configPath??configPath,dataDir:opts.dataDir,store,quotaRows:()=>q.quotaStatus(store,policy(),now()) as any,now,...opts.scheduler});
 
  const headers={'Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'};
  const send=(res:ServerResponse,status:number,body:unknown,type='application/json; charset=utf-8',extra:Record<string,string>={})=>{res.writeHead(status,{...headers,'Content-Type':type,...extra});res.end(typeof body==='string'||Buffer.isBuffer(body)?body:redact(JSON.stringify(body)));};
@@ -57,11 +60,13 @@ export function createPanel(opts:PanelOptions){
    if(path==='/api/updates')return send(res,200,q.updatesHistory(store));
    if(path==='/api/tests')return send(res,200,{automated:q.testEvidence(opts.sourceDir),verification:q.verificationHistory(store)});
    if(path==='/api/memory')return send(res,200,q.memoryOverview(store));
-   if(path==='/api/config')return send(res,200,{config:{...config,models:config.models},panel:{host:'127.0.0.1',port},dataDir:opts.dataDir,note:'Parolalar, OAuth tokenları ve sağlayıcı kimlik bilgileri bu panelde hiçbir zaman gösterilmez.'});
+   if(path==='/api/config')return send(res,200,{config:{...config,...admin.fileConfig(),models:config.models},panel:{host:'127.0.0.1',port},dataDir:opts.dataDir,note:'Parolalar, OAuth tokenları ve sağlayıcı kimlik bilgileri bu panelde hiçbir zaman gösterilmez.'});
+   if(path==='/api/scheduler')return send(res,200,admin.state());
    if(path==='/api/stream')return stream(req,res);
   }
   if(method==='POST'){
    if(path==='/api/tasks'){const b=await body(req);return send(res,201,createTask(store,b));}
+   if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
    const m=/^\/api\/tasks\/([0-9a-f-]{36})\/(pause|resume|cancel|retry)$/.exec(path);
    if(m){await body(req);return send(res,200,controlTask(store,m[1]!,m[2]!));}
   }

@@ -15,7 +15,7 @@ import {readyNodes} from './scheduler.js';
 import {rankProviders,classifyError,nextQuotaCheck} from './router.js';
 import {QuotaGuard,ALL_SCOPE,type QuotaScope} from './quota/quota-guard.js';
 import {classifyTask,requirements as requirementsOf,type TaskProfile,type ModelOverride} from './selection.js';
-import {planParallelism,type ProviderLoad} from './parallelism.js';
+import {planParallelism,adaptiveCapacity,type ProviderLoad} from './parallelism.js';
 import {ensureTool,type ToolOutcome} from './tools/tool-installer.js';
 import {usageRecords,recordUsage,taskTokenUsage} from './quota/usage-ledger.js';
 import {readQuota,type Snapshot,type Provider} from './quota/cclimits-adapter.js';
@@ -25,6 +25,7 @@ import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
 import {redact} from './security.js';
 import {AdaptiveRunner,NoCapacity,IncompleteWork,type RNode} from './adaptive/runner.js';
+import {buildCapacityFactors,type ProviderCapacityRow} from './adaptive/capacity-report.js';
 import {analyzePlan,type PNode} from './adaptive/plan-quality.js';
 import {classifyFailure,nextBoost,NO_BOOST} from './adaptive/escalation.js';
 import {ProviderCapacity,classifyProviderFailure,explainPressure} from './adaptive/provider-capacity.js';
@@ -44,7 +45,7 @@ export function compactChecks(results:any):any{
  return results.map((r:any)=>typeof r?.output==='string'?{...r,output:r.ok?r.output.slice(-400):r.output.slice(-4000),...(r.output.length>(r.ok?400:4000)?{outputTruncated:true}:{})}:r);
 }
 export class Coordinator {
- private locks:FileLocks;private pcap:ProviderCapacity;private snap:{r:Resources;at:number}|null=null;private memory:Memory;private quota:Snapshot[]=[];private providerActive=new Map<Provider,number>();private guard:QuotaGuard;readonly instance=randomUUID();private quotaErrors=new Map<Provider,string>();private readState=new Map<Provider,{lastRead:number;blockedUntil:number;errorStreak:number;quotaAt:number;inflight:Promise<'ok'|'error'>|null}>();private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolInflight=new Map<string,Promise<ToolOutcome>>();private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
+ private locks:FileLocks;private pcap:ProviderCapacity;private snap:{r:Resources;at:number}|null=null;readonly startedAt=Date.now();private memory:Memory;private quota:Snapshot[]=[];private providerActive=new Map<Provider,number>();private guard:QuotaGuard;readonly instance=randomUUID();private quotaErrors=new Map<Provider,string>();private readState=new Map<Provider,{lastRead:number;blockedUntil:number;errorStreak:number;quotaAt:number;inflight:Promise<'ok'|'error'>|null}>();private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolInflight=new Map<string,Promise<ToolOutcome>>();private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
  constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader:(providers:Provider[])=>Promise<Snapshot[]>=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.pcap=new ProviderCapacity({now:()=>Date.now(),defaultCeiling:config.providerConcurrency,policy:p=>config.providerPolicy[p as Provider],userDisabled:p=>!!store.provider(p as Provider).disabledByUser,load:p=>store.provider(p as Provider).capacity,save:(p,st)=>{const cur=store.provider(p as Provider);if(JSON.stringify(cur.capacity)!==JSON.stringify(st))store.setProvider(p as Provider,{...cur,capacity:st});},tuning:{cooldownMs:config.adaptiveProviderCooldownMs,recoverAfterMs:config.adaptiveProviderRecoveryMs}});this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent},{open:r=>this.store.reservationOpen({instance:this.instance,...r}),close:(id,status)=>this.store.reservationClose(id,status)});}
  private overrides():Record<string,ModelOverride>{return {...Object.fromEntries(Object.entries(this.config.modelTiers).map(([m,tier])=>[m,{tier}])),...this.config.modelCapabilities};}
  private get quotaError(){return this.quotaErrors.size?[...this.quotaErrors.values()].join('; '):null;}
@@ -226,6 +227,21 @@ export class Coordinator {
  private pressure():number{return this.pressureInfo().factor;}
  /** Concurrent calls a provider may have now. Batch mode: the global providerConcurrency, exactly as before. Adaptive mode: the provider's own dynamic limit. */
  providerLimit(p:Provider):number{return this.adaptive?this.pcap.limit(p,this.pressure()):this.config.providerConcurrency;}
+ /**
+  * What this worker is ACTUALLY running with, for the heartbeat/panel: mode and operator cap loaded at start, and (adaptive) the capacity the scheduler
+  * would grant a task with plenty of ready work right now, with every factor behind it. Read-only; one timestamped resource snapshot.
+  */
+ schedulerStatus(){
+  const c=this.config;const activeCalls=[...this.providerActive.values()].reduce((a,b)=>a+b,0);
+  const providers=this.caps.map(cap=>({provider:cap.provider,available:cap.available,health:cap.health,fullAccess:cap.fullAccess,userDisabled:!!this.store.provider(cap.provider).disabledByUser}));
+  const base={mode:c.schedulerMode,operatorCap:c.adaptiveMaxAgents??null,maxAgents:c.maxAgents,providerConcurrency:c.providerConcurrency,startedAt:this.startedAt,activeCalls,providers};
+  if(!this.adaptive)return {...base,capacity:null,providerCapacity:this.caps.map(cap=>({provider:cap.provider,ceiling:c.providerConcurrency,limit:c.providerConcurrency,active:this.providerActive.get(cap.provider)||0,status:null,reason:'batch mode: global providerConcurrency'}))};
+  const resources=this.takeSnapshot();
+  const plan=adaptiveCapacity({resources,active:activeCalls,young:0,unrouted:0,ready:64,providers:this.providerLoads(),stopPercent:c.quotaStopPercent,limits:{minFreeMemoryMb:c.minFreeMemoryMb,maxCpuRatio:c.maxCpuRatio,agentMemoryMb:c.agentMemoryMb,agentCpuCores:c.adaptiveAgentCpuCores,hardCap:c.adaptiveMaxAgents}});
+  const providerCapacity=this.providerCapacityReport();
+  const factors=buildCapacityFactors({plan,resources,config:c,pressure:this.pressureInfo(),providerCapacity:providerCapacity as ProviderCapacityRow[]});
+  return {...base,providerCapacity,capacity:{newSlots:plan.newSlots,totalAgents:plan.total,limiting:plan.limiting,reason:plan.reason,factors}};
+ }
  providerCapacityReport(){return this.caps.map(c=>this.pcap.describe(c.provider,this.providerActive.get(c.provider)||0,this.pressure()));}
   /** Adaptive execution phase: runs the event-driven agent pool. Returns true when the task must stop here (waiting / paused / cancelled). */
  private async runAdaptive(task:Task):Promise<boolean>{

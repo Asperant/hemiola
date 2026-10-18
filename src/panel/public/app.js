@@ -195,9 +195,81 @@ views.memory=async()=>{const d=await api('/api/memory');render(h('div',{},h('h1'
   h('div',{class:'card'},h('h2',{},'Son proje kayıtları'),table(['Zaman','Proje','Konu','İçerik'],d.recent.map(m=>({cells:[ago(m.at),h('span',{class:'mono'},m.project),m.topic,short(m.content,160)]}))))));};
 views.config=async()=>{const d=await api('/api/config');render(h('div',{},h('h1',{},'Sistem yapılandırması'),h('p',{class:'sub'},d.note),h('div',{class:'card'},kv([...Object.entries(d.config).map(([k,v])=>[k,typeof v==='object'?JSON.stringify(v):String(v)]),['panel',`${d.panel.host}:${d.panel.port} (yalnızca yerel)`],['veri dizini',d.dataDir]]))));};
 
+// ---- zamanlayıcı yönetimi ----
+let schedDraft=null,schedBusy=false;
+const MODE_TR={batch:'Batch (klasik)',adaptive:'Adaptive (olay güdümlü)'};
+const LIMIT_TR={memory:'RAM',cpu:'CPU',quota:'sağlayıcı kotası / sağlayıcı sınırı',ready:'hazır iş sayısı',cap:'operatör üst sınırı',budget:'görev bütçesi','unknown-resources':'ölçüm yapılamadı (CPU/RAM bilinmiyor)'};
+function schedFactors(c){
+  if(!c||!c.factors)return h('p',{class:'muted'},'Batch modunda kaynak tabanlı kapasite hesabı yapılmaz; üst sınır "maxAgents" ve sağlayıcı başına "providerConcurrency" değeridir.');
+  const f=c.factors;const cpu=f.cpu,ram=f.ram;
+  return kv([
+    ['Etkin kapasite',`${c.totalAgents} ajan toplam (${c.newSlots} yeni başlatılabilir)`],
+    ['Sınırlayan faktör',LIMIT_TR[c.limiting]||c.limiting],
+    ['Gerekçe',c.reason],
+    ['CPU',cpu.state==='unavailable'?'ölçülemedi (BİLİNMİYOR — yüksek yük gibi değerlendirilmez, yeni ajan başlatılmaz)':`%${Math.round(cpu.ratio*100)} (tavan %${Math.round(cpu.ceilingRatio*100)}; ölçüm penceresi ${cpu.windowMs??'?'} ms; durum: ${cpu.state}) → ${cpu.slots} ajan`],
+    ['RAM',`${ram.freeMb} / ${ram.totalMb} MB boş (yedek ${ram.reserveMb} MB, ajan başına ${ram.perAgentMb} MB) → ${ram.slots} ajan`],
+    ['Operatör üst sınırı',f.operatorCap.configured==null?'yok — otomatik (kaynaklara göre)':`${f.operatorCap.configured} ajan (kalan: ${f.operatorCap.slots})`],
+    ['Kaynak baskısı',f.pressure?`çarpan ×${f.pressure.factor} — ${f.pressure.reason}`:'—'],
+    ['Aktif / başlatılıyor / hazır',`${f.counters.active} / ${f.counters.young} / ${f.counters.ready}`],
+  ]);
+}
+function schedProviders(list){
+  return table(['Sağlayıcı','Bağlantı','Kullanıcı durumu','Otomatik durum','Eşzamanlı çağrı (aktif / sınır / tavan)','Kota (5 sa / haftalık)'],(list||[]).map(p=>{
+    const q=p.quota||{};const fmt=v=>v==null?'BİLİNMİYOR':'%'+Math.round(v);
+    const conn=p.available?(p.health==='unavailable'?['Sağlıksız','bad']:['Bağlı','ok']):['Yok','bad'];
+    return {cells:[pname(p.provider),h('span',{class:'pill '+conn[1]},conn[0]),
+      p.userDisabled?h('span',{class:'pill bad',title:'Kullanıcı kapattı; otomatik olarak yeniden açılmaz'},'kullanıcı tarafından KAPATILDI'):h('span',{class:'pill ok'},'açık'),
+      p.temporarilyExhausted?h('span',{class:'pill warn',title:p.statusReason||''},(p.status==='rate_limited'?'oran sınırı':'kota tükendi')+' (geçici'+(p.until?', '+until(p.until)+' sonra yeniden denenir':'')+')'):h('span',{class:'pill '+(p.status&&!['ready','degraded'].includes(p.status)&&!p.userDisabled?'warn':'ok'),title:p.statusReason||''},p.status||'—'),
+      `${p.active} / ${p.limit??'—'} / ${p.ceiling??'—'}`,
+      h('span',{title:q.reason||''},`${fmt(q.fiveHourRemaining)} / ${fmt(q.weeklyRemaining)}${q.state&&q.state!=='ok'?' · '+q.state:''}${q.reservedPercent?` · rezerve %${Math.round(q.reservedPercent*10)/10}`:''}`)]};
+  }));
+}
+views.scheduler=async()=>{
+  if(schedBusy)return;
+  const d=await api('/api/scheduler');
+  if(!schedDraft)schedDraft={mode:d.configured?.mode??'batch',auto:d.configured?.adaptiveMaxAgents==null,cap:d.configured?.adaptiveMaxAgents??2};
+  const w=d.worker,fileCap=d.configured?.adaptiveMaxAgents??null;
+  const capText=v=>v==null?'otomatik':String(v);
+  const redraw=()=>views.scheduler();
+  const modeBtn=m=>h('button',{type:'button',class:schedDraft.mode===m?'on primary':'',onclick:()=>{schedDraft.mode=m;redraw();}},MODE_TR[m]);
+  const dirty=d.configured&&(schedDraft.mode!==d.configured.mode||(schedDraft.auto?null:Number(schedDraft.cap))!==fileCap);
+  const err=h('p',{class:'error',hidden:true});
+  const apply=h('button',{type:'button',class:'primary',disabled:schedBusy||!dirty||d.safety.blocked||!d.workerAlive,onclick:async()=>{
+    const cap=schedDraft.auto?null:Number(schedDraft.cap);
+    if(!schedDraft.auto&&(!Number.isInteger(cap)||cap<1||cap>256)){err.textContent='Üst sınır 1–256 arası tam sayı olmalıdır.';err.hidden=false;return;}
+    if(!confirm(`Servis yeniden başlatılarak uygulanacak:\n\nMod: ${MODE_TR[schedDraft.mode]}\nÜst sınır: ${capText(cap)}\n\nÇalışan görev yok; eski yapılandırma yedeklenir, doğrulama başarısız olursa otomatik geri alınır. Devam edilsin mi?`))return;
+    schedBusy=true;apply.disabled=true;apply.textContent='Uygulanıyor… (servis yeniden başlatılıyor)';err.hidden=true;
+    try{const r=await post('/api/scheduler',{mode:schedDraft.mode,adaptiveMaxAgents:cap});toast(r.message);schedDraft=null;}
+    catch(ex){err.textContent=ex.message;err.hidden=false;}
+    finally{schedBusy=false;await views.scheduler();}
+  }},'Uygula ve servisi yeniden başlat');
+  render(h('div',{},h('h1',{},'Zamanlayıcı'),h('p',{class:'sub'},d.note),
+    d.configError?h('div',{class:'card'},h('p',{class:'error'},'Yapılandırma dosyası okunamadı: '+d.configError)):null,
+    h('div',{class:'grid g2'},
+      h('div',{class:'card'},h('h2',{},'Çalışan servis'),w?kv([
+        ['Aktif mod',h('b',{},MODE_TR[w.mode]||w.mode||'bilinmiyor')],
+        ['Operatör üst sınırı',capText(w.operatorCap)],
+        ['Batch ajan sınırı / sağlayıcı başına eşzamanlılık',`${w.maxAgents??'—'} / ${w.providerConcurrency??'—'}`],
+        ['Servis',`PID ${w.pid} · nabız ${Math.round((w.heartbeatAgeMs||0)/1000)} sn önce · başlangıç ${fmtTime(w.startedAt)}`],
+        ['Şu an çalışan model çağrısı',String(w.activeCalls??0)],
+        ['Yapılandırma dosyası',`${MODE_TR[d.configured?.mode]||'—'} · üst sınır: ${capText(fileCap)}`],
+        d.pendingRestart?['Durum',h('span',{class:'pill warn'},'dosyadaki ayar henüz uygulanmadı — servisin yeniden başlaması bekleniyor')]:['Durum',h('span',{class:'pill ok'},'dosya ve çalışan servis aynı')],
+      ]):h('p',{class:'error'},'Servis yanıt vermiyor (nabız yok). Gösterilecek canlı değer yok; ayar uygulanamaz.')),
+      h('div',{class:'card'},h('h2',{},'Ayarla'),
+        h('div',{class:'tabs'},modeBtn('batch'),modeBtn('adaptive')),
+        h('label',{class:'row'},h('input',{type:'checkbox',style:'width:auto',checked:schedDraft.auto,onchange:e=>{schedDraft.auto=e.target.checked;redraw();}}),' Otomatik kapasite (üst sınır yok; CPU, RAM, kota ve sağlayıcı sınırlarına göre)'),
+        schedDraft.auto?null:h('label',{},'Eşzamanlı ajan üst sınırı (1–256)',h('input',{type:'number',min:1,max:256,step:1,value:schedDraft.cap,oninput:e=>{schedDraft.cap=e.target.value;}})),
+        h('small',{class:'muted'},'Üst sınır yalnızca bir tavandır; gerçek kapasite her zaman kaynak ve kota sınırlarının altında kalır. Sağlayıcı teknik sınırları bu ekrandan değiştirilmez.'),
+        d.safety.blocked?h('div',{class:'error'},d.safety.reasons.map(r=>h('p',{},r))):h('small',{class:'muted'},`Uygulama güvenli: çalışan görev yok. Bekleyen (yeni) görev: ${d.safety.pending.length}; önceki modda plan taşıyan: ${d.safety.partial.length}.`),
+        err,apply)),
+    h('div',{class:'card'},h('h2',{},'Etkin kapasite ve sınırlayıcılar'),w?schedFactors(w.capacity):h('p',{class:'muted'},'—')),
+    h('div',{class:'card'},h('h2',{},'Sağlayıcılar'),schedProviders(d.providers),h('small',{class:'muted'},'"Kullanıcı tarafından kapatıldı" yalnızca kullanıcı değiştirince açılır. "Geçici" durumlar (kota/oran sınırı) otomatik yenilenir. Kota okunamıyorsa BİLİNMİYOR yazılır ve sağlayıcı kullanılmaz.'))));
+};
+
 // ---- yönlendirme / canlı güncelleme ----
 function render(node){const y=scrollY;content.replaceChildren(node);fillBars(content);scrollTo(0,y);}
 async function reload(){
+  if(current.route==='scheduler'&&document.activeElement&&document.activeElement.tagName==='INPUT')return;// do not re-render under the user's cursor
   try{
     if(current.route==='task')await views.task(current.id);else await views[current.route]();
     $('#live').textContent=$('#live').dataset.ok==='1'?'canlı bağlantı':$('#live').textContent;

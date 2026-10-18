@@ -1,0 +1,162 @@
+import {readFileSync,writeFileSync,renameSync,openSync,fsyncSync,closeSync,existsSync,mkdirSync,readdirSync,unlinkSync,appendFileSync,chmodSync} from 'node:fs';
+import {dirname,join} from 'node:path';
+import {execFile} from 'node:child_process';
+import {schema} from '../../config/schema.js';
+import type {Store} from '../queue/task-store.js';
+import {withMaintenance} from '../updates/maintenance.js';
+import {ControlError} from './control.js';
+
+/**
+ * Scheduler management for the web panel. It can change exactly TWO configuration keys (schedulerMode, adaptiveMaxAgents), never anything else, and
+ * never runs a caller-supplied path or command: the only process it starts is `systemctl --user restart <fixed unit>`.
+ * Safety rules (all enforced here, not in the UI):
+ *  - no change while any task is RUNNING/RECOVERING; a MODE change is also refused while a non-finished task already holds a plan/node state from the other mode
+ *  - the whole change runs under the maintenance lock (the worker loop pauses its ticks while it is held)
+ *  - the previous config is backed up, the new one is schema-validated and written atomically (tmp + fsync + rename, 0600)
+ *  - after the restart the worker's own heartbeat must report the new values; otherwise the previous config is restored and the worker restarted again
+ */
+export type SchedulerSettings={mode:'batch'|'adaptive';adaptiveMaxAgents:number|null};
+export type AdminDeps={
+ configPath:string;dataDir:string;store:Store;
+ /** quota policy for the provider table (same one the rest of the panel uses) */
+ quotaRows?:()=>{provider:string;state:string;reason:string;windows?:any;usable:boolean}[];
+ restartWorker?:()=>Promise<void>;
+ lock?:<T>(fn:()=>Promise<T>)=>Promise<T>;
+ now?:()=>number;sleep?:(ms:number)=>Promise<void>;verifyTimeoutMs?:number;
+};
+const UNIT='ai-orchestrator.service';
+export const defaultRestart=()=>new Promise<void>((resolve,reject)=>{execFile('systemctl',['--user','restart',UNIT],{timeout:30000},err=>err?reject(new Error('systemctl restart başarısız: '+String(err.message).slice(0,200))):resolve());});
+const ACTIVE=['RUNNING','RECOVERING'];
+const FINISHED=['COMPLETED','FAILED','CANCELLED'];
+
+function readRaw(path:string):Record<string,unknown>{if(!existsSync(path))return {};const v=JSON.parse(readFileSync(path,'utf8'));if(!v||typeof v!=='object'||Array.isArray(v))throw new Error('config.json bir nesne değil');return v as Record<string,unknown>;}
+const settingsOf=(raw:Record<string,unknown>):SchedulerSettings=>{const c=schema.parse(raw);return {mode:c.schedulerMode,adaptiveMaxAgents:c.adaptiveMaxAgents??null};};
+
+/** Validates the request body: only these two keys, nothing else. */
+export function parseChange(body:unknown,current:SchedulerSettings):SchedulerSettings{
+ if(!body||typeof body!=='object'||Array.isArray(body))throw new ControlError('Geçersiz istek.',400);
+ const b=body as Record<string,unknown>;const extra=Object.keys(b).filter(k=>k!=='mode'&&k!=='adaptiveMaxAgents');
+ if(extra.length)throw new ControlError('Bilinmeyen alan(lar): '+extra.slice(0,5).join(', ')+'. Yalnızca mode ve adaptiveMaxAgents değiştirilebilir.',400);
+ let mode=current.mode;if('mode' in b){if(b.mode!=='batch'&&b.mode!=='adaptive')throw new ControlError('mode "batch" veya "adaptive" olmalıdır.',400);mode=b.mode;}
+ let cap=current.adaptiveMaxAgents;
+ if('adaptiveMaxAgents' in b){const v=b.adaptiveMaxAgents;if(v===null)cap=null;else if(typeof v==='number'&&Number.isInteger(v)&&v>=1&&v<=256)cap=v;else throw new ControlError('adaptiveMaxAgents null (otomatik) veya 1–256 arası tam sayı olmalıdır.',400);}
+ return {mode,adaptiveMaxAgents:cap};
+}
+
+/** Tasks that make a change unsafe. Reads the queue only. */
+export function blockers(store:Store,modeChange:boolean){
+ const tasks=store.tasks();const open=tasks.filter(t=>!FINISHED.includes(t.status));
+ const running=open.filter(t=>ACTIVE.includes(t.status)).map(t=>({id:t.id,status:t.status}));
+ const withState=(id:string)=>{const n=(store.db.prepare('SELECT COUNT(*) n FROM task_nodes WHERE task_id=?').get(id) as {n:number}).n;return n>0;};
+ const partial=open.filter(t=>!ACTIVE.includes(t.status)&&withState(t.id)).map(t=>({id:t.id,status:t.status}));
+ const pending=open.filter(t=>!ACTIVE.includes(t.status)&&!withState(t.id)).map(t=>({id:t.id,status:t.status}));
+ const reasons:string[]=[];
+ if(running.length)reasons.push(`${running.length} görev çalışıyor (${running.map(r=>r.id.slice(0,8)).join(', ')}): çalışan görevler varken ayar değiştirilemez`);
+ if(modeChange&&partial.length)reasons.push(`${partial.length} bekleyen/duraklatılmış görev önceki modda üretilmiş plan/düğüm durumu taşıyor (${partial.map(r=>r.id.slice(0,8)).join(', ')}): mod değişikliği için önce tamamlanmalı, iptal edilmeli veya sonlandırılmalı`);
+ return {blocked:reasons.length>0,reasons,running,partial,pending};
+}
+
+export function createSchedulerAdmin(deps:AdminDeps){
+ const now=deps.now??Date.now;const sleep=deps.sleep??((ms:number)=>new Promise<void>(r=>setTimeout(r,ms)));
+ const restart=deps.restartWorker??defaultRestart;const lock=deps.lock??(<T>(fn:()=>Promise<T>)=>withMaintenance(deps.dataDir,fn));
+ const timeout=deps.verifyTimeoutMs??45000;
+ const heartbeat=()=>{try{return JSON.parse(readFileSync(join(deps.dataDir,'heartbeat.json'),'utf8'));}catch{return null;}};
+ const auditFile=join(deps.dataDir,'logs','scheduler-changes.jsonl');
+ const audit=(entry:Record<string,unknown>)=>{try{mkdirSync(dirname(auditFile),{recursive:true,mode:0o700});appendFileSync(auditFile,JSON.stringify({at:now(),...entry})+'\n',{mode:0o600});}catch{/* audit is best effort */}};
+ const backupDir=join(dirname(deps.configPath),'backups');
+
+ function writeAtomic(path:string,content:string){
+  mkdirSync(dirname(path),{recursive:true,mode:0o700});const tmp=`${path}.tmp-${process.pid}-${now()}`;
+  writeFileSync(tmp,content,{mode:0o600});const fd=openSync(tmp,'r');try{fsyncSync(fd);}finally{closeSync(fd);}renameSync(tmp,path);try{chmodSync(path,0o600);}catch{/* ok */}
+ }
+ function backup():string|null{
+  if(!existsSync(deps.configPath))return null;mkdirSync(backupDir,{recursive:true,mode:0o700});
+  const file=join(backupDir,`config.${new Date(now()).toISOString().replace(/[:.]/g,'-')}.json`);writeFileSync(file,readFileSync(deps.configPath),{mode:0o600});
+  try{const old=readdirSync(backupDir).filter(f=>/^config\.[0-9T-]+Z\.json$/.test(f)).sort();for(const f of old.slice(0,Math.max(0,old.length-20)))unlinkSync(join(backupDir,f));}catch{/* pruning is best effort */}
+  return file;
+ }
+
+ /** Live, verified view: configured (file) vs what the running worker reports. */
+ function state(){
+  let file:SchedulerSettings|null=null,fileError:string|null=null;try{file=settingsOf(readRaw(deps.configPath));}catch(e:any){fileError=String(e?.message||e).slice(0,300);}
+  const hb=heartbeat();const age=hb?.at?now()-hb.at:null;const alive=age!==null&&age<10000;
+  const sch=alive?hb.scheduler:null;
+  const workerSettings=sch&&!sch.error?{mode:sch.mode as 'batch'|'adaptive',adaptiveMaxAgents:(sch.operatorCap??null) as number|null}:null;
+  const pendingRestart=!!(file&&workerSettings&&(file.mode!==workerSettings.mode||file.adaptiveMaxAgents!==workerSettings.adaptiveMaxAgents));
+  const modeChange=!!(file&&workerSettings&&file.mode!==workerSettings.mode);
+  const q=new Map((deps.quotaRows?.()??[]).map(r=>[r.provider,r]));
+  const providers=(sch?.providers??[]).map((p:any)=>{
+   const cap=(sch.providerCapacity??[]).find((c:any)=>c.provider===p.provider);const f=sch.capacity?.factors?.providers?.find((c:any)=>c.provider===p.provider);const qr=q.get(p.provider);
+   const status:string|null=cap?.status??null;
+   return {provider:p.provider,available:!!p.available,health:p.health??null,
+    userDisabled:!!p.userDisabled,                                  // the user switched it off: never re-enabled automatically
+    temporarilyExhausted:status==='quota_exhausted'||status==='rate_limited',   // automatic, expected to recover
+    status,statusReason:cap?.reason??null,until:cap?.until??null,
+    ceiling:cap?.ceiling??null,limit:cap?.limit??null,active:cap?.active??0,
+    quota:qr?{state:qr.state,usable:qr.usable,reason:qr.reason,fiveHourRemaining:f?.quota?.remaining5hPercent??null,weeklyRemaining:f?.quota?.remainingWeeklyPercent??null,reservedPercent:f?.quota?.reservedPercent??null}:{state:'unknown',usable:false,reason:'UNKNOWN: quota not observed',fiveHourRemaining:null,weeklyRemaining:null,reservedPercent:null}};
+  });
+  return {
+   configured:file,configError:fileError,
+   worker:alive?{pid:hb.pid,heartbeatAgeMs:age,startedAt:sch?.startedAt??null,mode:sch?.mode??null,operatorCap:sch?.operatorCap??null,maxAgents:sch?.maxAgents??null,providerConcurrency:sch?.providerConcurrency??null,activeCalls:sch?.activeCalls??null,error:sch?.error??null,
+    capacity:sch?.capacity?{newSlots:sch.capacity.newSlots,totalAgents:sch.capacity.totalAgents,limiting:sch.capacity.limiting,reason:sch.capacity.reason,factors:sch.capacity.factors}:null}:null,
+   workerAlive:alive,pendingRestart,providers,
+   safety:blockers(deps.store,modeChange),
+   note:'Değerler çalışan servisin nabzından (heartbeat) okunur; dosyadaki ayar ile servisin yüklediği ayar farklıysa "yeniden başlatma bekliyor" gösterilir.',
+  };
+ }
+
+ async function waitForWorker(oldPid:number|null,want:SchedulerSettings){
+  const end=now()+timeout;let last='nabız yok';
+  while(now()<end){
+   const hb=heartbeat();const s=hb?.scheduler;
+   if(hb&&now()-hb.at<10000&&(oldPid===null||hb.pid!==oldPid)){
+    if(s&&!s.error&&s.mode===want.mode&&(s.operatorCap??null)===want.adaptiveMaxAgents)return;
+    last=s?.error?'servis durum hatası: '+s.error:`servis ${s?.mode}/${s?.operatorCap??'otomatik'} bildiriyor`;
+   }else last=hb?(hb.pid===oldPid?'eski süreç hâlâ çalışıyor':'nabız eski'):'nabız yok';
+   await sleep(500);
+  }
+  throw new Error('Servis yeni ayarla doğrulanamadı: '+last);
+ }
+
+ async function apply(body:unknown){
+  let current:SchedulerSettings;try{current=settingsOf(readRaw(deps.configPath));}catch(e:any){throw new ControlError('Mevcut yapılandırma okunamadı/geçersiz; değişiklik yapılmadı: '+String(e?.message||e).slice(0,200),409);}
+  const want=parseChange(body,current);
+  const hb0=heartbeat();const alive=!!(hb0?.at&&now()-hb0.at<10000);
+  if(!alive)throw new ControlError('Servis yanıt vermiyor (nabız yok); ayar uygulanamaz.',409);
+  const running=hb0.scheduler&&!hb0.scheduler.error?{mode:hb0.scheduler.mode as 'batch'|'adaptive',adaptiveMaxAgents:(hb0.scheduler.operatorCap??null) as number|null}:null;
+  const sameAsFile=want.mode===current.mode&&want.adaptiveMaxAgents===current.adaptiveMaxAgents;
+  const sameAsWorker=!!running&&want.mode===running.mode&&want.adaptiveMaxAgents===running.adaptiveMaxAgents;
+  if(sameAsFile&&sameAsWorker)return {applied:false,message:'Değişiklik yok: ayarlar zaten uygulanıyor.',settings:want};
+  const modeChange=want.mode!==(running?.mode??current.mode);
+  return await lock(async()=>{
+   const check=()=>blockers(deps.store,modeChange);
+   let b=check();if(b.blocked)throw new ControlError(b.reasons.join(' | '),409);
+   const oldPid=Number.isInteger(hb0.pid)?hb0.pid as number:null;
+   const previousRaw=existsSync(deps.configPath)?readFileSync(deps.configPath,'utf8'):null;
+   const bak=backup();
+   const raw=readRaw(deps.configPath);const next={...raw,schedulerMode:want.mode};if(want.adaptiveMaxAgents===null)delete (next as any).adaptiveMaxAgents;else (next as any).adaptiveMaxAgents=want.adaptiveMaxAgents;
+   try{schema.parse(next);}catch(e:any){throw new ControlError('Yeni yapılandırma şemayı geçmedi; yazılmadı: '+String(e?.message||e).slice(0,200),400);}
+   const rollback=async(why:string)=>{
+    try{if(previousRaw===null){try{unlinkSync(deps.configPath);}catch{/* absent */}}else writeAtomic(deps.configPath,previousRaw);}catch(e:any){audit({event:'rollback_failed',why,error:String(e?.message||e)});return false;}
+    return true;
+   };
+   try{
+    if(!sameAsFile)writeAtomic(deps.configPath,JSON.stringify(next,null,2)+'\n');
+    b=check();if(b.blocked)throw new Error('Yeniden başlatmadan hemen önce durum değişti: '+b.reasons.join(' | '));
+    await restart();
+    await waitForWorker(oldPid,want);
+   }catch(e:any){
+    const message=String(e?.message||e).slice(0,300);const restored=await rollback(message);let reverified=false;
+    if(restored&&!sameAsFile){try{const before=heartbeat()?.pid??null;await restart();await waitForWorker(before,running??current);reverified=true;}catch(err:any){audit({event:'rollback_verify_failed',error:String(err?.message||err)});}}
+    else if(restored)reverified=true;
+    audit({event:'apply_failed',from:current,to:want,error:message,restored,reverified,backup:bak});
+    throw new ControlError(`Ayar uygulanamadı: ${message}. Önceki yapılandırma ${restored?'geri yüklendi':'GERİ YÜKLENEMEDİ — config.json elle kontrol edilmeli'}${restored?(reverified?' ve servis doğrulandı.':' ancak servis yeniden doğrulanamadı — durumu kontrol edin.'):'.'}`,500);
+   }
+   audit({event:'applied',from:running??current,to:want,backup:bak});
+   return {applied:true,message:'Ayar uygulandı ve çalışan servis tarafından doğrulandı.',settings:want,backedUp:bak!==null};
+  });
+ }
+ /** Current values of the keys this module manages, read from the file (the panel process itself keeps its startup copy for everything else). */
+ const fileConfig=()=>{try{const c=settingsOf(readRaw(deps.configPath));return {schedulerMode:c.mode,adaptiveMaxAgents:c.adaptiveMaxAgents??undefined};}catch{return {};}};
+ return {state,apply,fileConfig};
+}
