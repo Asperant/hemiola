@@ -58,7 +58,7 @@ test('L3/L9 büyük ikili dosya: akışla özetlenir, özet tam-dosya özetiyle 
  assert.equal(out.h,ref.digest('hex'),'streamed digest equals the whole-file digest');
  assert.ok(out.rss<160,`peak RSS ${out.rss.toFixed(0)} MiB must not grow with the 400 MiB file (whole-file reads would exceed 400 MiB)`);
 });
-test('L3 bayt sınırı: tek dosya bile sınırı aşıyorsa dosya OKUNMADAN BLOCKED; sınırın altı kabul',t=>{
+test('L3 bayt sınırı: tek dosya bile sınırı aşıyorsa BLOCKED (ön denetim + akış sırasında ikinci koruma); sınırın altı kabul',t=>{
  const d=tmp(t);put(d,'a.bin',Buffer.alloc(3*1024*1024));
  assert.throws(()=>manifest(d,{maxBytes:2*1024*1024,maxFiles:100}),(e:any)=>e.code==='limit'&&/MiB/.test(e.message));
  assert.ok('a.bin' in manifest(d,{maxBytes:4*1024*1024,maxFiles:100}));
