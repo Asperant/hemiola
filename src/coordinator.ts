@@ -190,7 +190,7 @@ export class Coordinator {
  private async runAdaptive(task:Task):Promise<boolean>{
   const root=projectRoot(task.cwd);
   const runner=new AdaptiveRunner({store:this.store,config:this.config,task,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:this.sampler,providerLoads:()=>this.providerLoads(),manifest:()=>manifest(root),
-   buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted,onReleased,checkEffects)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted,onReleased,checkEffects}),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
+   buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted,onReleased,checkEffects,beforeCall)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted,onReleased,checkEffects,beforeCall}),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
    checkpoint:(extra,m)=>this.store.checkpoint(task.id,{fingerprint:m?fingerprintOf(m):projectFingerprint(task.cwd),phase:'execution',...extra}),
    avgLatencyMs:()=>{const v=this.caps.map(c=>this.state(c.provider).avgLatencyMs).filter((x):x is number=>typeof x==='number'&&x>0);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;},
    tokensUsed:()=>taskTokenUsage(this.store.db,task.id).total,providerCapacity:()=>this.providerCapacityReport()});
@@ -222,7 +222,7 @@ export class Coordinator {
   return notes;
  }
  /** `pool` = called by the adaptive agent pool: control requests are handled by the pool, and when nothing can take the call NOW a NoCapacity error is thrown (before any provider call, no task-level state change). */
- private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;checkEffects?:()=>void}={}):Promise<Reply>{
+ private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;checkEffects?:()=>void;beforeCall?:()=>void}={}):Promise<Reply>{
   if(!opts.pool)this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];let transientError:string|undefined;
   const profile=this.profileFor(task,node,role);const weight=1+(profile.complexity-1)*.25;const busySince=Date.now();
   for(let i=0;i<this.caps.length;i++){
@@ -259,6 +259,7 @@ export class Coordinator {
      quota:{provider:call.provider,scope:{key:chosen.scope.key,group:chosen.scope.group,verified:chosen.scope.verified,reason:chosen.scope.reason},source:chosen.verdict.source,observedRemainingPercent:chosen.verdict.remaining,fetchedAt:chosen.verdict.fetchedAt,ageMs:chosen.verdict.ageMs,localEstimatePercent:chosen.verdict.estimate,localReservedPercent:chosen.verdict.reserved,projectedPercent:chosen.verdict.projected,stopPercent:this.config.quotaStopPercent,weeklyStopPercent:this.config.quotaWeeklyStopPercent,windows:{five_hour:win(before.five_hour),seven_day:win(before.seven_day)}}});
    const invocationStarted=Date.now();const callId=`${task.id}:${node?.key||'leader'}:${randomUUID()}`;let finished=false;const finishCall=(status:'completed'|'failed')=>{if(finished)return;finished=true;this.guard.finish(reservation!.id,Date.now(),status);};
    try {
+    opts.beforeCall?.();
     const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt,model:call.model,effort:call.effort,timeout:this.config.providerTimeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined});
     if(this.adaptive)this.pcap.onSuccess(chosen.provider);finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
@@ -266,6 +267,7 @@ export class Coordinator {
     await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
     result.routed={provider:call.provider,model:call.model,effort:call.effort};if(node)node.sessionId=result.sessionId;return result;
    }catch(e:any){
+    if(e instanceof IncompleteWork)throw e;
     if(node&&e.sessionId){node.sessionId=e.sessionId;this.store.saveNode(task.id,node);}
     finishCall('failed');const error=redact(e.message);let kind=classifyError(error);const pfail=classifyProviderFailure(error);if(this.adaptive){this.pcap.onFailure(chosen.provider,pfail);/* a missing subscription is a property of THIS provider: fail over instead of aborting the node */if(pfail==='no_subscription')kind='auth';}const payload=JSON.parse(this.store.get(task.id)!.payload);
     this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error});this.modelCallEvent(task,node,role,callId,call,invocationStarted,'failed',usageRecords(callId,chosen.provider,prompt.length,0,undefined),kind);

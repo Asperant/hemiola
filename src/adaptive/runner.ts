@@ -30,7 +30,7 @@ export interface RunnerEnv{
  buildPrompt(node:RNode,nodes:RNode[],toolNotes:string):string;
  prepareTools(node:RNode):Promise<string>;
  /** pool-mode provider call (no task-level waiting, no pause handling) */
- invoke(prompt:string,node:RNode,onRouted?:()=>void,onReleased?:()=>void,checkEffects?:()=>void):Promise<Reply>;
+ invoke(prompt:string,node:RNode,onRouted?:()=>void,onReleased?:()=>void,checkEffects?:()=>void,beforeCall?:()=>void):Promise<Reply>;
  /** leader call outside the pool (plan continuation) */
  leaderInvoke(prompt:string):Promise<Reply>;
  /** `manifest` = an already computed project manifest to fingerprint (avoids a second full scan) */
@@ -53,6 +53,11 @@ export class AdaptiveRunner{
  private payload(){return JSON.parse(this.env.store.get(this.env.task.id)!.payload);}
  private projectScope(s:string){return s==='*'?(this.env.scopePrefix||'*'):(this.env.scopePrefix?this.env.scopePrefix+'/'+s:s);}
  private claimsOf=(n:RNode):Claim[]=>n.scopes.map(s=>{const p=this.projectScope(s);return canonicalClaim(this.env.root,p);});
+ private assertSafeScopes(n:Pick<RNode,'key'|'scopes'>){
+  for(const scope of n.scopes){const claim=canonicalClaim(this.env.root,this.projectScope(scope));
+   if(claim.unsafe)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${scope}: ${claim.note??'scope cannot be resolved safely'}; automatic execution and commit blocked; reconciliation required`);
+  }
+ }
  private budget():string|null{
   const e=this.env,c=e.config;const st=this.payload().adaptive?.startedAt??e.now();
   if(e.now()-st>=c.adaptiveTaskBudgetMs)return `time budget ${Math.round(c.adaptiveTaskBudgetMs/60000)} min used up`;
@@ -65,6 +70,8 @@ export class AdaptiveRunner{
   if(!p0.adaptive?.startedAt)e.store.mergePayload(e.task.id,{adaptive:{...(p0.adaptive||{}),startedAt:e.now(),expansions:p0.adaptive?.expansions??0}});
   const initial=e.manifest();this.ledger=new Ledger(initial,captureProvenance(e.root,initial));
   for(;;){
+   // Validate the whole unfinished phase before admitting even an independent safe sibling.
+   for(const node of e.store.nodes(e.task.id) as RNode[])if(node.status!=='COMPLETED')this.assertSafeScopes(node);
    const pool=new AgentPool<RNode>(this.host(),{starvationMs:e.config.adaptiveStarvationMs});
    const end=await pool.run();this.peak=Math.max(this.peak,end.peakActive);
    this.persistSummary(end.peakActive);
@@ -113,13 +120,15 @@ export class AdaptiveRunner{
  // ---------------------------------------------------------------- one agent
  private async runNode(n:RNode):Promise<Reply>{
   const e=this.env;
+  this.assertSafeScopes(n);
   e.store.event(e.task.id,'node_started',{node:n.key,attempt:n.attempts,scopes:n.scopes,readOnly:!!n.readOnly,dynamic:!!n.dynamic});
   e.checkpoint({node:n.key,activeStart:n.key},this.ledger.snapshot);
   this.unrouted.add(n.key);
   try{
   const toolNotes=await e.prepareTools(n);
   const prompt=e.buildPrompt(n,e.store.nodes(e.task.id) as RNode[],toolNotes);
-  return await e.invoke(prompt,n,()=>{this.unrouted.delete(n.key);this.republish();},()=>this.unrouted.add(n.key),()=>this.checkFailedEffects(n));
+  this.assertSafeScopes(n);
+  return await e.invoke(prompt,n,()=>{this.unrouted.delete(n.key);this.republish();},()=>this.unrouted.add(n.key),()=>this.checkFailedEffects(n),()=>this.assertSafeScopes(n));
   }finally{this.unrouted.add(n.key);}// reserve until pool settlement releases the node
  }
 
@@ -193,6 +202,10 @@ export class AdaptiveRunner{
   const nodes=e.store.nodes(e.task.id) as RNode[];const used=this.payload().adaptive?.expansions??0;
   const v=validateExpansion(x.expansion,{parent:{key:parent.key,depth:parent.origin?.depth??0},existing:nodes.map(n=>({key:n.key,goal:n.goal,dependsOn:n.dependsOn,scopes:n.scopes,readOnly:n.readOnly,status:n.status,priority:n.priority,origin:n.origin} as ExistingNode)),budgets:{maxNodes:e.config.adaptiveMaxNodes,maxExpansionNodes:e.config.adaptiveMaxExpansionNodes,maxExpansions:e.config.adaptiveMaxExpansions,expansionsUsed:used},envelope,prompt:e.task.prompt,parentPriority:parent.priority});
   if(!v.ok)return reject(v.reasons);
+  try{for(const node of v.nodes)this.assertSafeScopes(node);}catch(err){
+   if(!(err instanceof IncompleteWork))throw err;
+   reject([err.message]);throw err;
+  }
   const r=e.store.expandGraph(e.task.id,v.nodes,v.edges,(current,proposed,edges)=>{
    const keys=new Set(current.map(n=>n.key));if(proposed.some(p=>keys.has(p.key)))return 'a node key was taken meanwhile';
    const all=new Set([...keys,...proposed.map(p=>p.key)]);if(proposed.some(p=>p.dependsOn.some((d:string)=>!all.has(d))))return 'a dependency does not exist';

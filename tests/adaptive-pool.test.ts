@@ -120,3 +120,11 @@ test('tutulan düğüm (sağlayıcı yok) başka bir ajan bitene kadar yeniden d
  allow=true;r.finish('plain');await flush();assert.equal(pickyTries,1);assert.ok(r.started.includes('picky'),'after another agent finished the held node was retried and started');r.finish('picky');assert.equal((await done).reason,'done');
  const held=rig([node('only')]);(held.host as any).run=()=>Promise.reject(new Error('NOCAP'));(held.host as any).settle=(n:N)=>{n.status='READY';return {hold:'nothing available'};};const end=await held.pool.run();assert.equal(end.reason,'waiting');assert.deepEqual(end.held,[{key:'only',reason:'nothing available'}]);
 });
+
+
+test('fatal scope validation at settlement cannot be hidden by completed graph status',async()=>{
+ const r=rig([node('a')]);const failure=new Error('unsafe expansion scope');
+ r.host.settle=n=>{n.status='COMPLETED';return {fatal:failure};};
+ const done=r.pool.run();await flush();r.finish('a');const end=await done;
+ assert.equal(end.reason,'fatal');assert.equal(end.fatal,failure);
+});

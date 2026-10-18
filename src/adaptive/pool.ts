@@ -51,8 +51,8 @@ export class AgentPool<N extends PoolNode>{
    if(!this.fatal&&!control)this.pump();else this.publish(this.host.nodes(),[],null);
    if(this.active.size===0){
     const nodes=this.host.nodes();
-    if(nodes.every(n=>n.status==='COMPLETED'))return this.end('done');
     if(this.fatal)return {...this.end('fatal'),fatal:this.fatal};
+    if(nodes.every(n=>n.status==='COMPLETED'))return this.end('done');
     if(control)return {...this.end('control'),control};
     const ready=readyNodes(nodes);
     if(ready.length&&(this.lastCapacity||this.held.size))return {...this.end('waiting'),waitingOn:this.lastCapacity??{newSlots:0,limiting:'held',reason:'nodes could not be started'}};

@@ -3,27 +3,32 @@ import {createHash} from 'node:crypto';
 import {isAbsolute,join,relative,sep,posix} from 'node:path';
 
 /** A write/read claim of a node on part of the project tree. `path` is project-root-relative (posix), '*' = the whole project. */
-export type Claim={path:string;/** the scope could not be resolved safely (e.g. a symlink leaving the project): it conflicts with everything */exclusive:boolean;note?:string};
+export type Claim={path:string;/** Scheduling lock only: conflicts with every other write/read claim, never grants file access. */exclusive:boolean;/** The scope cannot safely authorize any file access. */unsafe?:boolean;note?:string};
 export const overlapsPath=(a:string,b:string)=>a==='*'||b==='*'||a===b||a.startsWith(b+'/')||b.startsWith(a+'/');
 
 /**
  * Canonical form of a scope. Symlinked path components are resolved (so two scopes that reach the same file through a link
- * conflict); a link that leaves the project makes the claim exclusive.
+ * conflict); unsafe resolution fails closed and retains an exclusive scheduling lock.
  */
 export function canonicalClaim(root:string,scope:string):Claim{
+ const unsafe=(note:string):Claim=>({path:scope,exclusive:true,unsafe:true,note});
+ let realRoot:string;try{realRoot=realpathSync(root);}catch{return unsafe('project root cannot be resolved safely');}
  if(scope==='*')return {path:'*',exclusive:false};
- const realRoot=realpathSync(root);const parts=scope.split('/').filter(Boolean);
+ const outside=(path:string)=>{const rel=relative(realRoot,path);return rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel);};
+ const parts=scope.split('/').filter(Boolean);
  let current=realRoot;let i=0;
  for(;i<parts.length;i++){
-  const next=join(current,parts[i]!);let st;try{st=lstatSync(next);}catch{break;}// first missing component: the rest cannot be a link
-  if(st.isSymbolicLink()){let target:string;try{target=realpathSync(next);}catch{return {path:scope,exclusive:true,note:`dangling symlink at ${parts.slice(0,i+1).join('/')}`};}
-   const rel=relative(realRoot,target);if(rel.startsWith('..')||isAbsolute(rel))return {path:scope,exclusive:true,note:`symlink ${parts.slice(0,i+1).join('/')} leaves the project`};
+  const next=join(current,parts[i]!);if(outside(next))return unsafe('scope leaves the project');
+  let st;try{st=lstatSync(next);}catch(err){if((err as NodeJS.ErrnoException).code==='ENOENT')break;return unsafe(`scope component ${parts.slice(0,i+1).join('/')} cannot be resolved safely`);}// a genuinely missing component may be a new file/directory
+  if(st.isSymbolicLink()){let target:string;try{target=realpathSync(next);}catch{return unsafe(`symlink ${parts.slice(0,i+1).join('/')} is dangling or cannot be resolved safely`);}
+   if(outside(target))return unsafe(`symlink ${parts.slice(0,i+1).join('/')} leaves the project`);
    current=target;continue;}
   current=next;
  }
  const base=relative(realRoot,current).split(sep).join('/');
  const rest=parts.slice(i).join('/');
  const path=posix.normalize([base,rest].filter(Boolean).join('/')||'.');
+ if(path==='..'||path.startsWith('../'))return unsafe('scope leaves the project');
  return {path:path==='.'?'*':path,exclusive:false};
 }
 export const claimsOverlap=(a:Claim,b:Claim)=>a.exclusive||b.exclusive||overlapsPath(a.path,b.path);
@@ -58,7 +63,7 @@ export type Violation=Change&{/** nodes that could have produced the change; emp
 export type SettleReport={accepted:Change[];deferred:Change[];violations:Violation[];ambiguous:boolean};
 
 export const diffManifests=(a:Manifest,b:Manifest):Change[]=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]!==b[p]).sort().map(p=>({path:p,change:a[p]===undefined?'added' as const:b[p]===undefined?'deleted' as const:'modified' as const}));
-const covers=(c:Claim,path:string)=>c.exclusive||c.path==='*'||path===c.path||path.startsWith(c.path+'/');
+const covers=(c:Claim,path:string)=>!c.unsafe&&(c.path==='*'||path===c.path||path.startsWith(c.path+'/'));
 
 /**
  * Accepted project state shared by concurrently running nodes. A global before/after comparison cannot tell WHICH node (or which
