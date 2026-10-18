@@ -17,6 +17,9 @@ import type {Provider,Snapshot} from '../src/quota/cclimits-adapter.js';
 const source=resolve(fileURLToPath(new URL('../..',import.meta.url)));
 const TOKEN='a'.repeat(64);
 const caps:Capability[]=(['claude','codex','antigravity'] as Provider[]).map(provider=>({provider,available:true,version:'test',efforts:['low','high'],models:['supported'],fullAccess:true,health:'healthy'}));
+// Deterministic host resources: the Coordinator would otherwise sample the REAL /proc CPU/RAM, and a busy host (cpuRatio>=maxCpuRatio) legitimately yields WAITING_FOR_RESOURCES instead of running the task under test.
+// Resource back-pressure itself is tested with explicit samplers in routing-quota.test.ts and quota-resource.test.ts.
+const idleResources=()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000});
 const config=()=>schema.parse({maxAgents:2,maxCpuRatio:1,minFreeMemoryMb:128,agentMemoryMb:64,quotaTtlMs:1000,maxRetries:1,requireKnownQuota:false,modelCapabilities:{supported:{tier:'strong'}}});
 const resources=()=>({cpuRatio:.25,freeMemoryMb:4000,totalMemoryMb:8000});
 
@@ -129,7 +132,7 @@ test('coordinator applies pause and cancel requests at atomic boundaries without
  const plan=JSON.stringify({nodes:[{key:'inspect',goal:'Inspect',dependsOn:[],scopes:['inspect'],priority:1,effort:'high',readOnly:true}],checks:[{cmd:process.execPath,args:['-e','process.exit(0)']}]});
  let calls=0;let hook:(()=>void)|null=null;
  const executor=async(input:any)=>{calls++;hook?.();return {text:input.prompt.startsWith('You are the planner.')?plan:input.prompt.startsWith('Read-only final response.')?'DONE':'ok',sessionId:'s-'+input.provider};};
- const coordinator=new Coordinator(store,config(),caps,join(dir,'state'),executor as any,async()=>[]);
+ const coordinator=new Coordinator(store,config(),caps,join(dir,'state'),executor as any,async()=>[],idleResources);
  // pause requested while the planner call is in flight: the call finishes, the plan is saved, then the task pauses.
  const id=store.submit('Read input',cwd);hook=()=>{if(calls===1)controlTask(store,id,'pause');};
  await coordinator.tick();assert.equal(store.get(id)!.status,'PAUSED');assert.equal(calls,1);assert.equal(store.nodes(id).length,1);assert.equal(store.pendingControl(id),null);

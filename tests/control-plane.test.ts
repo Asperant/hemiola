@@ -21,6 +21,9 @@ const OV={supported:{tier:'strong' as const}};// fixtures use a model name whose
 const caps:Capability[]=(['claude','codex','antigravity'] as Provider[]).map(provider=>({provider,available:true,version:'test-fault-injection',efforts:['low','high'],models:['supported'],fullAccess:true,health:'healthy'}));
 const node=(key:string,dependsOn:string[]=[],priority=10,scopes=[key])=>({key,goal:`Inspect ${key}`,dependsOn,priority,scopes,effort:'high',readOnly:true});
 const plan=JSON.stringify({nodes:[node('inspect')],checks:[{cmd:process.execPath,args:['-e','process.exit(0)']}]});
+// Deterministic host resources: the Coordinator would otherwise sample the REAL /proc CPU/RAM, and a busy host (cpuRatio>=maxCpuRatio) legitimately yields WAITING_FOR_RESOURCES instead of running the task under test.
+// Resource back-pressure itself is tested with explicit samplers in routing-quota.test.ts and quota-resource.test.ts.
+const idleResources=()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000});
 const config=()=>schema.parse({maxAgents:2,maxCpuRatio:1,minFreeMemoryMb:128,agentMemoryMb:64,quotaTtlMs:1000,maxRetries:1,requireKnownQuota:false,modelCapabilities:{supported:{tier:'strong'}}});// legacy queue tests exercise state machines, not the strict quota policy (see tests/routing-quota.test.ts)
 
 function fixture(t:any){
@@ -87,14 +90,14 @@ test('project memory isolation; general memory is unverified by default, becomes
 
 test('fault injection: coordinator executes planner, nodes, real verification and final response',async t=>{
  const f=fixture(t);const calls:Invocation[]=[];const fake:Executor=async input=>{calls.push(input);return reply(input);};
- const id=f.store.submit('Inspect the document. Return DONE.',f.cwd);const coordinator=new Coordinator(f.store,config(),caps,f.data,fake,async()=>[]);
+ const id=f.store.submit('Inspect the document. Return DONE.',f.cwd);const coordinator=new Coordinator(f.store,config(),caps,f.data,fake,async()=>[],idleResources);
  await coordinator.tick();assert.equal(f.store.get(id)?.status,'COMPLETED');assert.equal(JSON.parse(f.store.get(id)!.payload).result,'DONE');assert.equal(f.store.nodes(id)[0]?.status,'COMPLETED');assert.equal(calls.length,3);assert.ok(calls.every(call=>call.cwd===f.cwd));
  const rows=f.store.db.prepare('SELECT source FROM usage_events WHERE task_id=?').all(id) as {source:string}[];assert.ok(rows.some(row=>row.source==='estimated'));assert.ok(rows.some(row=>row.source==='local_requests'));assert.ok(!rows.some(row=>row.source==='reported'),'the provider reported no tokens, so nothing may be recorded as reported');assert.equal(rows.filter(row=>row.source==='estimated').length,3);// exactly one estimate per call
 });
 
 test('fault injection: rate limit creates durable handoff and alternative provider completes',async t=>{
  const f=fixture(t);const calls:Invocation[]=[];let injected=false;const fake:Executor=async input=>{calls.push(input);if(!injected){injected=true;throw new Error('HTTP 429 rate limit exceeded');}return reply(input);};
- const id=f.store.submit('Read this project',f.cwd);await new Coordinator(f.store,config(),caps,f.data,fake,async()=>[]).tick();
+ const id=f.store.submit('Read this project',f.cwd);await new Coordinator(f.store,config(),caps,f.data,fake,async()=>[],idleResources).tick();
  assert.equal(f.store.get(id)?.status,'COMPLETED');assert.notEqual(calls[1]?.provider,calls[0]?.provider);assert.match(calls[1]?.prompt||'',/Handoff \(text\/artifacts only\)/);
  const rows=f.store.db.prepare('SELECT payload FROM handoffs WHERE task_id=?').all(id);assert.equal(rows.length,1);assert.ok(f.store.provider(calls[0]!.provider as any).blockedUntil>Date.now());
 });
@@ -103,14 +106,14 @@ test('fault injection: provider handoff never sends the source provider session 
  const f=fixture(t);const calls:Invocation[]=[];const fake:Executor=async input=>{calls.push(input);if(input.provider==='claude')throw new Error('HTTP 429 rate limit exceeded');return reply(input);};
  const id=f.store.submit('Resume existing node safely',f.cwd);const parsed=parsePlan(plan);f.store.patch(id,'READY',{phase:'execution',plan:parsed});f.store.checkpoint(id,{phase:'execution',fingerprint:fingerprint(f.cwd)});
  f.store.saveNode(id,{...parsed.nodes[0],id:id+':inspect',status:'READY',attempts:1,provider:'claude',sessionId:'claude-source-session'});
- await new Coordinator(f.store,config(),[caps[0]!,caps[1]!],f.data,fake,async()=>[]).tick();// claude and codex only: deterministic first provider
+ await new Coordinator(f.store,config(),[caps[0]!,caps[1]!],f.data,fake,async()=>[],idleResources).tick();// claude and codex only: deterministic first provider
  assert.equal(f.store.get(id)?.status,'COMPLETED');assert.equal(calls[0]?.provider,'claude');assert.equal(calls[0]?.sessionId,'claude-source-session');assert.equal(calls[1]?.provider,'codex');assert.equal(calls[1]?.sessionId,undefined);
 });
 
 test('fault injection: provider write outside assigned scope blocks task and automatic commit',async t=>{
  const f=fixture(t);const scopedPlan=JSON.stringify({nodes:[{...node('write',[],10,['allowed.txt']),readOnly:false}],checks:[{cmd:process.execPath,args:['-e','process.exit(0)']}]});
  const fake:Executor=async input=>{if(input.prompt.startsWith('You are the planner.'))return {text:scopedPlan};if(!input.prompt.startsWith('Read-only final response.'))writeFileSync(join(input.cwd,'outside.txt'),'Unexpected side effect\n');return reply(input);};
- const id=f.store.submit('Write only allowed.txt',f.cwd);await new Coordinator(f.store,config(),caps,f.data,fake,async()=>[]).tick();
+ const id=f.store.submit('Write only allowed.txt',f.cwd);await new Coordinator(f.store,config(),caps,f.data,fake,async()=>[],idleResources).tick();
  assert.equal(f.store.get(id)?.status,'BLOCKED');assert.match(JSON.parse(f.store.get(id)!.payload).error,/outside assigned.*scopes/);assert.equal(JSON.parse(f.store.get(id)!.payload).commit,undefined);
 });
 
@@ -118,20 +121,20 @@ test('fault injection: nested cwd write scopes map to repository paths and allow
  const f=fixture(t);execFileSync('git',['init','-q'],{cwd:f.cwd});execFileSync('git',['config','user.name','Orchestrator Test'],{cwd:f.cwd});execFileSync('git',['config','user.email','orchestrator-test@example.invalid'],{cwd:f.cwd});const nested=join(f.cwd,'nested');mkdirSync(nested);
  const scopedPlan=JSON.stringify({nodes:[{...node('write',[],10,['allowed.txt']),readOnly:false}],checks:[{cmd:process.execPath,args:['-e','process.exit(0)']}]});
  const fake:Executor=async input=>{if(input.prompt.startsWith('You are the planner.'))return {text:scopedPlan};if(!input.prompt.startsWith('Read-only final response.'))writeFileSync(join(input.cwd,'allowed.txt'),'Scoped task output\n');return reply(input);};
- const id=f.store.submit('Write nested output',nested);await new Coordinator(f.store,config(),caps,f.data,fake,async()=>[]).tick();
+ const id=f.store.submit('Write nested output',nested);await new Coordinator(f.store,config(),caps,f.data,fake,async()=>[],idleResources).tick();
  assert.equal(f.store.get(id)?.status,'COMPLETED');assert.match(JSON.parse(f.store.get(id)!.payload).commit,/^[a-f0-9]{40}$/);assert.equal(execFileSync('git',['show','HEAD:nested/allowed.txt'],{cwd:f.cwd,encoding:'utf8'}),'Scoped task output\n');
  assert.equal(execFileSync('git',['ls-tree','--name-only','HEAD'],{cwd:f.cwd,encoding:'utf8'}).includes('input.txt'),false);
 });
 
 test('fault injection: all unavailable persist WAITING_FOR_QUOTA and resume once healthy',async t=>{
  const f=fixture(t);let count=0;const fake:Executor=async input=>{count++;return reply(input);};for(const cap of caps)f.store.setProvider(cap.provider,{blockedUntil:Date.now()+100000,healthy:false});
- const id=f.store.submit('Read input',f.cwd);const coordinator=new Coordinator(f.store,config(),caps,f.data,fake,async()=>[]);await coordinator.tick();assert.equal(f.store.get(id)?.status,'WAITING_FOR_QUOTA');assert.equal(count,0);
+ const id=f.store.submit('Read input',f.cwd);const coordinator=new Coordinator(f.store,config(),caps,f.data,fake,async()=>[],idleResources);await coordinator.tick();assert.equal(f.store.get(id)?.status,'WAITING_FOR_QUOTA');assert.equal(count,0);
  for(const cap of caps)f.store.setProvider(cap.provider,{blockedUntil:0,healthy:true});f.store.db.prepare('UPDATE tasks SET next_at=0 WHERE id=?').run(id);
  await coordinator.tick();assert.equal(f.store.get(id)?.status,'COMPLETED');assert.equal(count,3);
 });
 
 test('fault injection: transient failures stop after bounded retry budget',async t=>{
- const f=fixture(t);let calls=0;const fake:Executor=async()=>{calls++;throw new Error('Network timeout');};const id=f.store.submit('Inspect',f.cwd);const coordinator=new Coordinator(f.store,config(),[caps[0]!],f.data,fake,async()=>[]);
+ const f=fixture(t);let calls=0;const fake:Executor=async()=>{calls++;throw new Error('Network timeout');};const id=f.store.submit('Inspect',f.cwd);const coordinator=new Coordinator(f.store,config(),[caps[0]!],f.data,fake,async()=>[],idleResources);
  for(let attempt=0;attempt<4;attempt++){await coordinator.tick();const task=f.store.get(id)!;if(['BLOCKED','FAILED'].includes(task.status))break;f.store.db.prepare('UPDATE tasks SET next_at=0 WHERE id=?').run(id);f.store.setProvider('claude',{blockedUntil:0,healthy:true});}
  assert.ok(['BLOCKED','FAILED'].includes(f.store.get(id)!.status),`Expected terminal failure, got ${f.store.get(id)!.status}`);assert.ok(calls<=2,`Expected at most two invocations, got ${calls}`);
 });
@@ -139,7 +142,7 @@ test('fault injection: transient failures stop after bounded retry budget',async
 test('resume after quota wait blocks external edits and preserves append-only events',async t=>{
  const f=fixture(t);let calls=0;const fake:Executor=async input=>{calls++;return reply(input);};
  for(const cap of caps)f.store.setProvider(cap.provider,{blockedUntil:Date.now()+100000,healthy:false});
- const id=f.store.submit('Continue safely after quota',f.cwd);const coordinator=new Coordinator(f.store,config(),caps,f.data,fake,async()=>[]);
+ const id=f.store.submit('Continue safely after quota',f.cwd);const coordinator=new Coordinator(f.store,config(),caps,f.data,fake,async()=>[],idleResources);
  await coordinator.tick();assert.equal(f.store.get(id)?.status,'WAITING_FOR_QUOTA');const eventCount=f.store.events(id).length;
  writeFileSync(join(f.cwd,'input.txt'),'External user edit during wait\n');for(const cap of caps)f.store.setProvider(cap.provider,{blockedUntil:0,healthy:true});f.store.db.prepare('UPDATE tasks SET next_at=0 WHERE id=?').run(id);
  await coordinator.tick();assert.equal(f.store.get(id)?.status,'BLOCKED');assert.equal(calls,0);assert.ok(f.store.events(id).length>eventCount);
@@ -148,12 +151,12 @@ test('resume after quota wait blocks external edits and preserves append-only ev
 
 test('recovery readies unchanged checkpoint but blocks ambiguous changed files',t=>{
  const f=fixture(t);const unchanged=f.store.submit('Continue safe step',f.cwd);f.store.patch(unchanged,'RUNNING',{phase:'execution'});f.store.checkpoint(unchanged,{fingerprint:fingerprint(f.cwd),phase:'execution'});f.store.saveNode(unchanged,{...node('active'),id:unchanged+':active',status:'RUNNING',attempts:1});
- const coordinator=new Coordinator(f.store,config(),caps,f.data,async input=>reply(input),async()=>[]);coordinator.recover();assert.equal(f.store.get(unchanged)?.status,'READY');assert.equal(f.store.nodes(unchanged)[0]?.status,'READY');
+ const coordinator=new Coordinator(f.store,config(),caps,f.data,async input=>reply(input),async()=>[],idleResources);coordinator.recover();assert.equal(f.store.get(unchanged)?.status,'READY');assert.equal(f.store.nodes(unchanged)[0]?.status,'READY');
  f.store.patch(unchanged,'RUNNING',{phase:'execution'});writeFileSync(join(f.cwd,'input.txt'),'Partial side effect\n');coordinator.recover();assert.equal(f.store.get(unchanged)?.status,'BLOCKED');assert.match(JSON.parse(f.store.get(unchanged)!.payload).error,/ambiguous|differs/);
 });
 
 test('recovery treats permission changes and symlink replacement as ambiguous effects',t=>{
- const f=fixture(t);const coordinator=new Coordinator(f.store,config(),caps,f.data,async input=>reply(input),async()=>[]);
+ const f=fixture(t);const coordinator=new Coordinator(f.store,config(),caps,f.data,async input=>reply(input),async()=>[],idleResources);
  for(const change of ['permissions','symlink']){
   const link=join(f.cwd,'current');if(change==='symlink')symlinkSync('input.txt',link);
   const id=f.store.submit('Recover '+change,f.cwd);f.store.patch(id,'RUNNING',{phase:'execution'});f.store.checkpoint(id,{phase:'execution',fingerprint:fingerprint(f.cwd)});
@@ -166,7 +169,7 @@ test('concurrent repository alias and subdirectory tasks share the canonical roo
  const f=fixture(t);execFileSync('git',['init','-q'],{cwd:f.cwd});const nested=join(f.cwd,'nested');mkdirSync(nested);const alias=join(f.dir,'alias');symlinkSync(f.cwd,alias);
  let announce:()=>void=()=>{};const started=new Promise<void>(resolve=>{announce=resolve;});let unblock:()=>void=()=>{};const blocked=new Promise<void>(resolve=>{unblock=resolve;});let calls=0;
  const fake:Executor=async input=>{calls++;if(calls===1){announce();await blocked;}return reply(input);};
- const first=f.store.submit('Inspect root',alias);const second=f.store.submit('Inspect nested',nested);const coordinator=new Coordinator(f.store,config(),caps,f.data,fake,async()=>[]);
+ const first=f.store.submit('Inspect root',alias);const second=f.store.submit('Inspect nested',nested);const coordinator=new Coordinator(f.store,config(),caps,f.data,fake,async()=>[],idleResources);
  const running=coordinator.run(f.store.get(first)!);await started;
  try{await coordinator.run(f.store.get(second)!);assert.equal(calls,1);assert.equal(f.store.get(second)?.status,'READY');}finally{unblock();await running;}
  assert.equal(f.store.get(first)?.status,'COMPLETED');
