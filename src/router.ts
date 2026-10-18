@@ -4,7 +4,7 @@ import {evaluateQuota,type QuotaGuard,type QuotaPolicy,type QuotaVerdict,type Qu
 import {resolveQuotaScope} from './quota/quota-groups.js';
 import {selectOptions,type TaskProfile,type History,type Selection,type ModelOverride} from './selection.js';
 export const DEFAULT_STOP_PERCENT=5;
-export type RouteOptions={effort?:string;model?:string;pinned?:Record<string,string>;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number;requireKnownQuota?:boolean;quotaGuard?:QuotaGuard;staleMs?:number;profile?:TaskProfile;history?:History;overrides?:Record<string,ModelOverride>;weight?:number;noEffort?:(provider:string,model:string)=>boolean;trustEstimated?:boolean;/** adaptive mode: an option stronger than the task needs is penalised so simple work is not given an over-strong model */penalizeOverQualified?:boolean};
+export type RouteOptions={effort?:string;model?:string;pinned?:Record<string,string>;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number;requireKnownQuota?:boolean;quotaGuard?:QuotaGuard;staleMs?:number;profile?:TaskProfile;history?:History;overrides?:Record<string,ModelOverride>;weight?:number;noEffort?:(provider:string,model:string)=>boolean;incompatible?:(provider:string,model:string)=>string|null;effortRequired?:(provider:string,model:string)=>boolean;trustEstimated?:boolean;/** adaptive mode: an option stronger than the task needs is penalised so simple work is not given an over-strong model */penalizeOverQualified?:boolean};
 export type Choice={provider:Provider;score:number;model:string|undefined;effort:string|undefined;quotaKnown:boolean;selection:Selection;verdict:QuotaVerdict;scope:QuotaScope};
 export type Rejection={provider:Provider;state:string;reason:string};
 const DEFAULT_PROFILE:TaskProfile={kind:'code',complexity:3,reasons:['no task profile supplied'],source:'heuristic'};
@@ -18,7 +18,7 @@ export function rankProviders(caps:Capability[],quota:Snapshot[],state:(p:Provid
  for(const c of caps){
   if(!c.available||!c.fullAccess||c.health==='unavailable'||options.exclude?.includes(c.provider)){rejected.push({provider:c.provider,state:'unavailable',reason:!c.available?'CLI unavailable':!c.fullAccess?'no full-access mode':c.health==='unavailable'?'not authenticated':'excluded for this call'});continue;}
   if(state(c.provider).blockedUntil>now){rejected.push({provider:c.provider,state:'blocked',reason:'temporarily blocked after errors'});continue;}
-  const {selections,unmet}=selectOptions(c,profile,{requestedModel:options.pinned?.[c.provider]??options.model,plannerEffort:options.effort,history:options.history,overrides:options.overrides,noEffort:options.noEffort,trustEstimated:options.trustEstimated});
+  const {selections,unmet}=selectOptions(c,profile,{requestedModel:options.pinned?.[c.provider]??options.model,plannerEffort:options.effort,history:options.history,overrides:options.overrides,noEffort:options.noEffort,incompatible:options.incompatible,effortRequired:options.effortRequired,trustEstimated:options.trustEstimated});
   if(!selections.length){rejected.push({provider:c.provider,state:'no_capable_model',reason:unmet});continue;}
   let chosen:{selection:Selection;verdict:QuotaVerdict;scope:QuotaScope}|null=null;let firstFail:{verdict:QuotaVerdict;model:string}|null=null;
   for(const selection of selections){

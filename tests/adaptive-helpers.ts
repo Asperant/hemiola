@@ -24,7 +24,7 @@ export const node=(key:string,o:Record<string,unknown>={})=>({key,goal:`do ${key
 export function arig(t:any,o:{
  nodes?:any[];plan?:Record<string,unknown>;checks?:any[];config?:Record<string,unknown>;res?:Partial<Resources>;caps?:Capability[];quota?:()=>Snapshot[];
  git?:boolean;setup?:(cwd:string)=>void;manual?:boolean;delay?:number;results?:Record<string,string>;
- continuation?:(prompt:string)=>string;afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number)=>Error|null;usage?:(provider:string,goal:string)=>any;
+ continuation?:(prompt:string)=>string;afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number,model?:string,effort?:string)=>Error|null;usage?:(provider:string,goal:string)=>any;
 }={}){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-adaptive-'));const cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'input.txt'),'data\n');
  if(o.git){for(const a of [['init','-q'],['config','user.name','Adaptive Test'],['config','user.email','adaptive-test@example.invalid']])execFileSync('git',a,{cwd});execFileSync('git',['add','-A'],{cwd});execFileSync('git',['commit','-q','-m','init'],{cwd});}
@@ -44,7 +44,7 @@ export function arig(t:any,o:{
   started.push({goal,provider:input.provider,model:input.model,effort:input.effort,at:Date.now(),seq:seq++});
   active++;peak=Math.max(peak,active);activeBy[input.provider]=(activeBy[input.provider]??0)+1;maxBy[input.provider]=Math.max(maxBy[input.provider]??0,activeBy[input.provider]!);
   try{
-   const failure=o.fail?.(goal,input.provider,attempt);if(failure)throw failure;
+   const failure=o.fail?.(goal,input.provider,attempt,input.model,input.effort);if(failure)throw failure;
    await o.onNode?.(goal,input.cwd,input.provider);
    let text=o.results?.[goal]??'ok';
    if(o.manual)text=await new Promise<string>((resolve,reject)=>gates.set(goal,{resolve:(x)=>resolve(x??text),reject}));

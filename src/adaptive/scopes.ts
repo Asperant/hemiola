@@ -1,5 +1,6 @@
-import {lstatSync,realpathSync,readdirSync,readFileSync,readlinkSync} from 'node:fs';
+import {lstatSync,realpathSync,readdirSync,readlinkSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {hashFileStreaming} from '../execution/checkpoints.js';
 import {isAbsolute,join,relative,sep,posix} from 'node:path';
 
 /** A write/read claim of a node on part of the project tree. `path` is project-root-relative (posix), '*' = the whole project. */
@@ -45,16 +46,17 @@ export type Manifest=Record<string,string>;
 /** Stable file identities are separate from content fingerprints; missing entries mean unknown provenance. */
 export type Provenance=Record<string,string>;
 export function captureProvenance(root:string,manifest:Manifest):Provenance{
- const identities:Provenance={};
+ const identities:Provenance={};const buf=Buffer.allocUnsafe(1024*1024);
  for(const path of Object.keys(manifest))try{
   const file=join(root,path),st=lstatSync(file,{bigint:true});
   // Bind identity to the content manifest; a replacement/change during either scan leaves provenance unknown.
-  const h=createHash('sha256').update(String(Number(st.mode)&0o777));
-  if(st.isSymbolicLink())h.update(readlinkSync(file));else if(st.isFile())h.update(readFileSync(file));else continue;
+  let digest:string;// streamed through one shared buffer: the largest file never has to fit in memory
+  if(st.isSymbolicLink())digest=createHash('sha256').update(String(Number(st.mode)&0o777)).update(readlinkSync(file)).digest('hex');
+  else if(st.isFile())digest=hashFileStreaming(file,Number(st.mode),buf).hash;else continue;
   const after=lstatSync(file,{bigint:true});
   const stable=st.dev===after.dev&&st.ino===after.ino&&st.birthtimeNs===after.birthtimeNs&&st.mtimeNs===after.mtimeNs&&st.ctimeNs===after.ctimeNs&&st.size===after.size&&st.mode===after.mode;
   // A positive birthtime also prevents recycled inodes from masquerading as the original file.
-  if(stable&&st.ino>0n&&st.birthtimeNs>0n&&h.digest('hex')===manifest[path])identities[path]=`${st.dev}:${st.ino}:${st.birthtimeNs}`;
+  if(stable&&st.ino>0n&&st.birthtimeNs>0n&&digest===manifest[path])identities[path]=`${st.dev}:${st.ino}:${st.birthtimeNs}`;
  }catch{/* A concurrently removed/unreadable file has no reliable identity. */}
  return identities;
 }

@@ -7,7 +7,7 @@ import {Store,type Task} from './queue/task-store.js';
 import {FileLocks} from './execution/file-locks.js';
 import {GitManager,type Baseline} from './execution/git-manager.js';
 import {FileSnapshotManager,saveManifest,loadManifest,type RollbackResult} from './execution/file-snapshot.js';
-import {fingerprint,fingerprintOf,manifest} from './execution/checkpoints.js';
+import {fingerprint,fingerprintOf,manifest,lastManifestReport,type FingerprintLimits} from './execution/checkpoints.js';
 import {verify,projectChecks} from './execution/verifier.js';
 import {Memory} from './memory/memory.js';
 import {parsePlan,planningPrompt} from './planner.js';
@@ -21,6 +21,7 @@ import {usageRecords,recordUsage,taskTokenUsage} from './quota/usage-ledger.js';
 import {readQuota,type Snapshot,type Provider} from './quota/cclimits-adapter.js';
 import {sampleResources,type Resources} from './resources/resource-monitor.js';
 import {execute,type Executor,type Reply} from './claw/claw-client.js';
+import {parseIncompatibility,activeCompat,type CompatRecord} from './claw/model-compat.js';
 import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
 import {redact} from './security.js';
@@ -34,7 +35,6 @@ export {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeVi
 export class Deferred extends Error{}
 export class ControlStop extends Deferred{}
 function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());}catch{return realpathSync(cwd);}}
-function projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd));}
 const ADAPTIVE_NODE_HEAD=`You are one of several parallel agents; the orchestrator assigned you ONE subtask. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. Do not delegate additional agents. Inspect current files and diff before continuing.
 Efficiency rules (soft guidance; they never justify skipping a test, a check or an analysis your subtask truly needs): stay inside your own scope; do not read other agents' unfinished files or list directories repeatedly; decide from the subtask and acceptance criterion instead of running one-off exploratory scripts (for example python -c / node -e experiments) — use real tests for verification; keep command output short (tail or grep it); do not repeat a successful check.
 Other agents may be working in the same directory at the same time on OTHER files: touch nothing outside your scopes, and do not create or delete files outside them (including caches, logs and temp files). If you discover that ADDITIONAL work is required beyond this subtask (a new analysis, a fix, an extra test), do NOT do it: finish your own subtask and append at the very end of your answer a block \`ORCHESTRATOR_EXPANSION\` followed by JSON {"reason":"why","nodes":[{"key":"short-key","goal":"concrete goal","dependsOn":[],"scopes":["relative/path"],"readOnly":false,"acceptance":"..."}]}; the orchestrator validates it and may schedule it. Omit the block when nothing extra is needed.
@@ -136,7 +136,7 @@ export class Coordinator {
   }catch(e:any){const msg=redact(String(e?.message||e)).slice(0,300);this.store.event(task.id,'memory_update_failed',{error:msg});try{this.store.mergePayload(task.id,{memory:{status:'failed',error:msg}});}catch{}}
  }
  /** Applies a pending pause/cancel request at an atomic boundary (never between a model call and its result). */
- private checkControl(task:Task){const action=this.store.pendingControl(task.id);if(!action)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase,control:action});this.store.patch(task.id,action==='pause'?'PAUSED':'CANCELLED',{...payload,controlledAt:Date.now()});throw new ControlStop('Task '+action+' applied');}
+ private checkControl(task:Task){const action=this.store.pendingControl(task.id);if(!action)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase,control:action});this.store.patch(task.id,action==='pause'?'PAUSED':'CANCELLED',{...payload,controlledAt:Date.now()});throw new ControlStop('Task '+action+' applied');}
  /** Verified outcomes feed back into routing: per provider/model/task-kind pass counts (validated runs only). */
  private recordRoutingHistory(taskId:string,ok:boolean){for(const n of this.store.nodes(taskId)){if(!n.provider||!n.routing)continue;const st=this.store.provider(n.provider);const key=(n.model||'')+'|'+n.routing.kind;const h=st.routing?.[key]||{n:0,ok:0};this.store.setProvider(n.provider,{...st,routing:{...(st.routing||{}),[key]:{n:h.n+1,ok:h.ok+(ok?1:0)}}});}}
  private state(p:Provider){return this.store.provider(p);}
@@ -219,6 +219,18 @@ export class Coordinator {
   return {...plan,nodes:report.nodes as typeof plan.nodes};
  }
  get adaptive(){return this.config.schedulerMode==='adaptive';}
+ /** Work bounds of one project scan (see execution/checkpoints.ts); breaching them blocks the task instead of producing a partial fingerprint. */
+ private get fpLimits():FingerprintLimits{return {maxBytes:this.config.fingerprintMaxBytes,maxFiles:this.config.fingerprintMaxFiles};}
+ /** Learned CLI-argument compatibility of a provider model (expires after 24 h or when the CLI version changes). */
+ private compat(provider:Provider,model:string):CompatRecord|null{return activeCompat(this.state(provider).compat,model,this.caps.find(c=>c.provider===provider)?.version??'');}
+ /** Reason a model must not be used at all (the CLI rejects it), or null. 'effort-unsupported' is NOT a block: such a model stays usable without the flag whenever its capability still meets the task. */
+ private compatBlock(provider:Provider,model:string):string|null{const r=this.compat(provider,model);return r&&r.kind==='model-invalid'?r.reason:null;}
+ private projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd),this.fpLimits);}
+ /** Records once per task which parts of the project the integrity fingerprint covers and which directories it excludes (and why), so a protection gap is never silent. */
+ private noteFingerprintScope(task:Task){
+  const rep=lastManifestReport(projectRoot(task.cwd));if(!rep||this.store.events(task.id).some((e:any)=>e.type==='project_fingerprint_scope'))return;
+  this.store.event(task.id,'project_fingerprint_scope',{files:rep.files,mib:Math.round(rep.bytes/104857.6)/10,excludedTotal:rep.excluded.length,excluded:rep.excluded.slice(0,200),limits:{maxFiles:this.config.fingerprintMaxFiles,maxMib:Math.round(this.config.fingerprintMaxBytes/104857.6)/10}});
+ }
  /** Resource pressure factor (cached ~1s so capacity questions do not re-read /proc every time). */
  /** One timestamped resource snapshot per scheduler decision: the capacity calculation, the provider limits and the pressure factor of that decision all read THIS reading, never separate samples. */
  takeSnapshot():Resources{const r=this.sampler();this.snap={r,at:Date.now()};return r;}
@@ -246,9 +258,9 @@ export class Coordinator {
   /** Adaptive execution phase: runs the event-driven agent pool. Returns true when the task must stop here (waiting / paused / cancelled). */
  private async runAdaptive(task:Task):Promise<boolean>{
   const root=projectRoot(task.cwd);
-  const runner=new AdaptiveRunner({store:this.store,config:this.config,task,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:()=>this.takeSnapshot(),pressureInfo:()=>this.pressureInfo(),providerLoads:()=>this.providerLoads(),manifest:()=>manifest(root),
+  const runner=new AdaptiveRunner({store:this.store,config:this.config,task,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:()=>this.takeSnapshot(),pressureInfo:()=>this.pressureInfo(),providerLoads:()=>this.providerLoads(),manifest:()=>manifest(root,this.fpLimits),
    buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted,onReleased,checkEffects,beforeCall)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted,onReleased,checkEffects,beforeCall}),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
-   checkpoint:(extra,m)=>this.store.checkpoint(task.id,{fingerprint:m?fingerprintOf(m):projectFingerprint(task.cwd),phase:'execution',...extra}),
+   checkpoint:(extra,m)=>this.store.checkpoint(task.id,{fingerprint:m?fingerprintOf(m):this.projectFingerprint(task.cwd),phase:'execution',...extra}),
    avgLatencyMs:()=>{const v=this.caps.map(c=>this.state(c.provider).avgLatencyMs).filter((x):x is number=>typeof x==='number'&&x>0);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;},
    tokensUsed:()=>taskTokenUsage(this.store.db,task.id).total,providerCapacity:()=>this.providerCapacityReport()});
   await this.ensureQuota();
@@ -280,11 +292,11 @@ export class Coordinator {
  }
  /** `pool` = called by the adaptive agent pool: control requests are handled by the pool, and when nothing can take the call NOW a NoCapacity error is thrown (before any provider call, no task-level state change). */
  private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;checkEffects?:()=>void;beforeCall?:()=>void}={}):Promise<Reply>{
-  if(!opts.pool)this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];let transientError:string|undefined;
+  if(!opts.pool)this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];let transientError:string|undefined;let incompatRetries=0;
   const profile=this.profileFor(task,node,role);const weight=1+(profile.complexity-1)*.25;const busySince=Date.now();
   for(let i=0;i<this.caps.length;i++){
    const pool=this.caps.filter(c=>(this.providerActive.get(c.provider)||0)<this.providerLimit(c.provider));
-   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),{effort:node?.effort,exclude,quotaGuard:this.guard,profile,weight,pinned:this.config.models,overrides:this.overrides(),trustEstimated:this.config.trustEstimatedCapabilities,penalizeOverQualified:this.adaptive,history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
+   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),{effort:node?.effort,exclude,quotaGuard:this.guard,profile,weight,pinned:this.config.models,overrides:this.overrides(),trustEstimated:this.config.trustEstimatedCapabilities,penalizeOverQualified:this.adaptive,history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],incompatible:(p,m)=>this.compatBlock(p as Provider,m),effortRequired:(p,m)=>this.compat(p as Provider,m)?.kind==='effort-required',active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
    // Final output belongs to the leader: the leader's provider is honoured when it can run; any switch is recorded.
    let chosen=ranked[0];let leaderNote:{preferred:string;honored:boolean;reason:string|null}|undefined;
    if(prefer){const lead=ranked.find(r=>r.provider===prefer);if(lead){chosen=lead;leaderNote={preferred:prefer,honored:true,reason:null};}else if(ranked.length){const why=rejected.find(r=>r.provider===prefer)?.reason||(exclude.includes(prefer)?'leader provider already failed for this call':'leader provider not selectable');leaderNote={preferred:prefer,honored:false,reason:why};}}
@@ -328,17 +340,28 @@ export class Coordinator {
    }catch(e:any){
     if(e instanceof IncompleteWork)throw e;
     if(node&&e.sessionId){node.sessionId=e.sessionId;this.store.saveNode(task.id,node);}
-    finishCall('failed');const error=redact(e.message);let kind=classifyError(error);const pfail=classifyProviderFailure(error);if(this.adaptive){this.pcap.onFailure(chosen.provider,pfail);/* a missing subscription is a property of THIS provider: fail over instead of aborting the node */if(pfail==='no_subscription')kind='auth';}const payload=JSON.parse(this.store.get(task.id)!.payload);
+    finishCall('failed');const error=redact(e.message);let kind=classifyError(error);const pfail=classifyProviderFailure(error);const compatErr=parseIncompatibility(error,call);if(this.adaptive){if(!compatErr)this.pcap.onFailure(chosen.provider,pfail);/* a missing subscription is a property of THIS provider: fail over instead of aborting the node */if(pfail==='no_subscription')kind='auth';}const payload=JSON.parse(this.store.get(task.id)!.payload);
     this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error});this.modelCallEvent(task,node,role,callId,call,invocationStarted,'failed',usageRecords(callId,chosen.provider,prompt.length,0,undefined),kind);
     opts.checkEffects?.();
     // The CLI told us this model takes no --effort: remember it and retry the same provider once without the flag.
-    if(call.effort&&/--effort.{0,40}not supported/i.test(error)){const cur=this.state(chosen.provider);this.store.setProvider(chosen.provider,{...cur,noEffort:{...(cur.noEffort||{}),[call.model||'']:true}});exclude.splice(exclude.indexOf(chosen.provider),1);i--;continue;}
+    // The CLI rejected the model/argument pair. That is an argument-compatibility fact, not a provider-health problem and not a capability statement:
+    // remember it (per model, expiring), never repeat the same invocation, and re-select — a model that cannot take the flag stays eligible only if it still meets the task's
+    // required effort, otherwise another model/provider is chosen (selection.ts). At most 3 such corrections per call.
+    if(compatErr&&incompatRetries<3){
+     incompatRetries++;const cur=this.state(chosen.provider);const version=this.caps.find(c=>c.provider===chosen.provider)?.version??'';let kind=compatErr.kind;let reason=compatErr.reason;const model=compatErr.model;
+     const sent=!!call.effort;let noEffort=cur.noEffort||{};
+     if(kind==='effort-unsupported'){if(sent)noEffort={...noEffort,[model]:true};else{kind='model-invalid';reason+=' (the orchestrator sent no effort argument; the CLI/adapter added it, so this model cannot be used through it)';}}
+     else if(kind==='effort-required'&&sent){kind='model-invalid';reason+=' (an effort argument was already sent)';}
+     this.store.setProvider(chosen.provider,{...cur,noEffort,compat:{...(cur.compat||{}),[model]:{kind,reason,at:Date.now(),version}}});
+     this.store.event(task.id,'model_incompatible',{provider:chosen.provider,model,effort:compatErr.effort,kind,reason,action:'reselect (the rejected combination is not repeated)'});
+     exclude.splice(exclude.indexOf(chosen.provider),1);i--;continue;
+    }
     const failures=(state.failures||0)+1;const blockedUntil=Date.now()+(kind==='quota'?60000:kind==='auth'?300000:15000);
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:false,blockedUntil,failures,total:(state.total||0)+1,lastError:kind});
     if(kind==='quota')await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
     let diff='';try{diff=execFileSync('git',['diff','--stat'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']});const changed=execFileSync('git',['diff','--name-only'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim().split('\n').filter(Boolean);diff+='\n'+changed.map(f=>'diff --git a/'+f+' b/'+f).join('\n');const untracked=execFileSync('git',['ls-files','--others','--exclude-standard'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();if(untracked)diff+='\nUntracked:\n'+untracked;}catch{}
     const handoff=handoffPackage({...task,payload:JSON.stringify(payload)},node,this.store.nodes(task.id),diff,error);
-    this.store.receipt('handoffs',{...handoff,from:chosen.provider,to:null},task.id);if(!opts.pool)this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase,sessionId:node?.sessionId||null,handoff});
+    this.store.receipt('handoffs',{...handoff,from:chosen.provider,to:null},task.id);if(!opts.pool)this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase,sessionId:node?.sessionId||null,handoff});
     prompt+='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
    }finally{if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));opts.onReleased?.();}
@@ -349,7 +372,7 @@ export class Coordinator {
   const release=this.locks.acquire(projectRoot(task.cwd),['*'],task.id);if(!release)return;
   let git:GitManager|undefined;let baseline:Baseline|undefined;
   try {
-   this.checkControl(task);let payload=JSON.parse(task.payload);let currentFingerprint=projectFingerprint(task.cwd);
+   this.checkControl(task);let payload=JSON.parse(task.payload);let currentFingerprint=this.projectFingerprint(task.cwd);this.noteFingerprintScope(task);
    if(payload.phase){const cp=this.store.latestCheckpoint(task.id);if(cp&&cp.fingerprint!==currentFingerprint)throw new Error('Project changed since checkpoint while suspended; reconciliation required');}
    if((this.adaptive||payload.adaptive)&&this.store.nodes(task.id).some(n=>n.status==='RUNNING'))throw new IncompleteWork('Interrupted adaptive agents require reconciliation; no automatic replay');
    if(payload.baseline)baseline=payload.baseline;
@@ -358,9 +381,9 @@ export class Coordinator {
    this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:currentFingerprint,phase:payload.phase,baseline});
    if(payload.phase==='planning'){
     const adaptiveMode=this.config.schedulerMode==='adaptive';const result=await this.invoke(task,planningPrompt(task.prompt,this.memory.retrieve(task.cwd,task.prompt),adaptiveMode),undefined,'plan');
-    if(projectFingerprint(task.cwd)!==currentFingerprint)throw new Error('Planner modified project; review required');
+    if(this.projectFingerprint(task.cwd)!==currentFingerprint)throw new Error('Planner modified project; review required');
     let plan=parsePlan(result.text,adaptiveMode?{maxNodes:this.config.adaptiveMaxNodes}:{});if(adaptiveMode)plan=this.reviewPlan(task,plan);payload={...payload,plan,leaderSessionId:result.sessionId,leader:{...(result.routed||{}),status:'planned',plannedAt:Date.now()},phase:'execution'};
-    this.store.db.transaction(()=>{for(const node of plan.nodes)this.store.saveNode(task.id,{...node,id:task.id+':'+node.key,status:'READY',attempts:0});this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});})();
+    this.store.db.transaction(()=>{for(const node of plan.nodes)this.store.saveNode(task.id,{...node,id:task.id+':'+node.key,status:'READY',attempts:0});this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});})();
    }
    if(payload.phase==='execution'){
     if(this.adaptive){const stop=await this.runAdaptive(task);if(stop)return;payload=JSON.parse(this.store.get(task.id)!.payload);}else{
@@ -370,21 +393,21 @@ export class Coordinator {
      const ready=readyNodes(nodes,this.config.maxAgents);
      const plan=planParallelism({resources:this.sampler(),limits:this.config,readyNodes:ready.length,providers:this.providerLoads(),stopPercent:this.config.quotaStopPercent});
      if(plan.slots===0){
-      this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});
+      this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});
       this.store.event(task.id,'parallelism_decision',{slots:0,limiting:plan.limiting,reason:plan.reason,resourceSlots:plan.resourceSlots,quotaSlots:plan.quotaSlots,measurements:plan.measurements});
       if(plan.resourceSlots===0){this.store.patch(task.id,'WAITING_FOR_RESOURCES',{...payload,waitReason:plan.reason},Date.now()+10000);return;}
       const uncertain=plan.measurements.providers.some(p=>['unknown','stale','error'].includes(p.state));
       this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:plan.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,uncertain,this.config.quotaWeeklyStopPercent));return;
      }
      const batch=readyNodes(nodes,plan.slots);
-     const beforeBatch=manifest(projectRoot(task.cwd));this.store.event(task.id,'batch_scheduled',{slots:plan.slots,nodes:batch.map(n=>n.key),parallelism:{limiting:plan.limiting,reason:plan.reason,resourceSlots:plan.resourceSlots,quotaSlots:plan.quotaSlots,providerSlots:plan.providerSlots,measurements:plan.measurements}});
+     const beforeBatch=manifest(projectRoot(task.cwd),this.fpLimits);this.store.event(task.id,'batch_scheduled',{slots:plan.slots,nodes:batch.map(n=>n.key),parallelism:{limiting:plan.limiting,reason:plan.reason,resourceSlots:plan.resourceSlots,quotaSlots:plan.quotaSlots,providerSlots:plan.providerSlots,measurements:plan.measurements}});
      const outcomes=await Promise.allSettled(batch.map(async node=>{
-      node.status='RUNNING';node.attempts++;this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution',node:node.key});
+      node.status='RUNNING';node.attempts++;this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution',node:node.key});
       const toolNotes=await this.prepareTools(task,node);
       const prompt=this.nodePrompt(task,node,nodes,toolNotes);
-      const before=projectFingerprint(task.cwd);try{const result=await this.invoke(task,prompt,node,'node');if(node.readOnly&&projectFingerprint(task.cwd)!==before)throw new Error('Read-only node modified files');/* The provider answered: the node stays RUNNING (result kept) until the whole batch passes the scope check below. */node.result=result.text;this.store.db.transaction(()=>{this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution',node:node.key,sessionId:result.sessionId});})();}catch(e){node.status='READY';this.store.saveNode(task.id,node);throw e;}
+      const before=this.projectFingerprint(task.cwd);try{const result=await this.invoke(task,prompt,node,'node');if(node.readOnly&&this.projectFingerprint(task.cwd)!==before)throw new Error('Read-only node modified files');/* The provider answered: the node stays RUNNING (result kept) until the whole batch passes the scope check below. */node.result=result.text;this.store.db.transaction(()=>{this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution',node:node.key,sessionId:result.sessionId});})();}catch(e){node.status='READY';this.store.saveNode(task.id,node);throw e;}
      }));
-     const afterBatch=manifest(projectRoot(task.cwd));const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const allowed=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>s==='*'?(scopePrefix||'*'):(scopePrefix?scopePrefix+'/'+s:s)));
+     const afterBatch=manifest(projectRoot(task.cwd),this.fpLimits);const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const allowed=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>s==='*'?(scopePrefix||'*'):(scopePrefix?scopePrefix+'/'+s:s)));
      const outside=changed.filter(p=>!allowed.some((s:string)=>s==='*'||p===s||p.startsWith(s+'/')));
      // Batch acceptance: only nodes whose provider call succeeded AND whose batch passed the scope check become COMPLETED (nodes of an earlier accepted batch are untouched).
      const answered=batch.filter((_,i)=>outcomes[i]?.status==='fulfilled');
@@ -425,18 +448,18 @@ export class Coordinator {
       const failed={...payload,error,rollback:{git:gitRoll?.status??'not a repository',files:fileRoll.status,guarantee:'guarantee' in fileRoll?fileRoll.guarantee:'unknown',outOfScopeCount:oos.length}};this.store.patch(task.id,refused||noGuarantee?'BLOCKED':'FAILED',failed);this.rememberOutcome(task,refused||noGuarantee?'BLOCKED':'FAILED',failed);return;}
      const repair:any={key:'repair-'+attempts,id:task.id+':repair-'+attempts,goal:'Fix failing verification. '+JSON.stringify(check.results),dependsOn:[],scopes:['*'],priority:100,kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0};
       if(this.adaptive){const cls=classifyFailure({checkOutput:check.results.filter((r:any)=>!r.ok).map((r:any)=>r.output).join('\n')});const nb=nextBoost(cls,attempts,payload.boost||NO_BOOST);repair.boost=nb.boost;payload={...payload,boost:nb.boost};this.store.event(task.id,'failure_classified',{phase:'verification',class:cls,attempt:attempts,boost:nb.boost,why:nb.why});}
-      this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});return;}
+      this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});return;}
     // Tests are a prerequisite for automatic commit, never accept a model's claim.
     let commit=null;if(git&&baseline&&check.validated)commit=git.commit(baseline,'orchestrator: '+task.id);
-    payload={...payload,commit,phase:'final'};this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'final'});
+    payload={...payload,commit,phase:'final'};this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'final'});
    }
    if(payload.phase==='final'){
     this.checkControl(task);
-    const before=projectFingerprint(task.cwd);const lead=payload.leader?.provider as Provider|undefined;
+    const before=this.projectFingerprint(task.cwd);const lead=payload.leader?.provider as Provider|undefined;
     const incomplete=this.store.nodes(task.id).filter(n=>n.status!=='COMPLETED');
     if(incomplete.length)throw new Error('Final output requested while sub-tasks are incomplete: '+incomplete.map(n=>n.key).join(', '));
     const result=await this.invoke(task,`Read-only final response. Do not call modifying tools. You are the lead agent: return ONLY the user's requested final output in exactly the format and language the user asked for, no process logs. Base it on the sub-task results and the independent verification below; never claim unverified tests pass and state plainly if a check failed or none existed. User request:\n${task.prompt}\nSub-agent results:\n${JSON.stringify(this.store.nodes(task.id).map(n=>({task:n.key,goal:n.goal,by:n.provider?`${n.provider}/${n.model||'default'}`:undefined,result:n.result})))}\nIndependent verification (run by the orchestrator, not by a model):\n${JSON.stringify(this.adaptive?compactChecks(payload.checksResult):payload.checksResult)}\nValidation available: ${payload.validated}; local commit: ${payload.commit||'none'}`,undefined,'final',lead);
-    if(projectFingerprint(task.cwd)!==before)throw new Error('Final reporter modified project');
+    if(this.projectFingerprint(task.cwd)!==before)throw new Error('Final reporter modified project');
     // A task is complete only when the leader itself delivered a non-empty final output after the independent checks (never because sub-agents merely succeeded).
     if(!result.text||!result.text.trim())throw new Error('Leader returned an empty final output; task not completed');
     const switched=!!lead&&result.routed?.provider!==lead;
@@ -444,9 +467,9 @@ export class Coordinator {
     payload={...payload,result:result.text,phase:'done',leader:{...(payload.leader||{}),status:'final_prepared',finalBy:result.routed,switched,finalAt:Date.now()}};this.store.patch(task.id,'COMPLETED',payload);
     this.rememberOutcome(task,'COMPLETED',payload);
    }
-  }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=e instanceof IncompleteWork?'permanent':classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);if(!(this.adaptive&&payload.phase==='execution'))this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase});}else{this.store.patch(task.id,'BLOCKED',{...payload,error:redact(e.message||String(e))});this.rememberOutcome(task,'BLOCKED',{...payload,error:redact(e.message||String(e))});}}
+  }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=e instanceof IncompleteWork?'permanent':classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);if(!(this.adaptive&&payload.phase==='execution'))this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase});}else{this.store.patch(task.id,'BLOCKED',{...payload,error:redact(e.message||String(e))});this.rememberOutcome(task,'BLOCKED',{...payload,error:redact(e.message||String(e))});}}
   finally{release();}
  }
- recover(){const orphans=this.store.reconcileReservations(this.instance);this.guard.restore(orphans.map(o=>({id:o.id,provider:o.provider as Provider,scope:o.scope,five:o.five,weekly:o.weekly,endedAt:o.endedAt})));for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==projectFingerprint(task.cwd)){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Crash checkpoint differs from current files; ambiguous effects require reconciliation. No automatic replay.'});continue;}const nodes=this.store.nodes(task.id);if((this.adaptive||JSON.parse(task.payload).adaptive)&&nodes.some(n=>n.status==='RUNNING')){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Interrupted adaptive agents have ambiguous effects; reconciliation required. No automatic replay, even when checkpoint files match.'});continue;}for(const node of nodes.filter(n=>n.status==='RUNNING')){node.status='READY';this.store.saveNode(task.id,node);}this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}
+ recover(){const orphans=this.store.reconcileReservations(this.instance);this.guard.restore(orphans.map(o=>({id:o.id,provider:o.provider as Provider,scope:o.scope,five:o.five,weekly:o.weekly,endedAt:o.endedAt})));for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==this.projectFingerprint(task.cwd)){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Crash checkpoint differs from current files; ambiguous effects require reconciliation. No automatic replay.'});continue;}const nodes=this.store.nodes(task.id);if((this.adaptive||JSON.parse(task.payload).adaptive)&&nodes.some(n=>n.status==='RUNNING')){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Interrupted adaptive agents have ambiguous effects; reconciliation required. No automatic replay, even when checkpoint files match.'});continue;}for(const node of nodes.filter(n=>n.status==='RUNNING')){node.status='READY';this.store.saveNode(task.id,node);}this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}
  async tick(){for(const listed of this.store.tasks().filter(t=>['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(t.status)&&t.next_at<=Date.now())){const task=this.store.get(listed.id);if(task&&['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(task.status))await this.run(task);}}
 }
