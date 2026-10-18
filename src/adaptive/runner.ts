@@ -1,0 +1,227 @@
+import type {Config} from '../../config/schema.js';
+import type {Store,Task} from '../queue/task-store.js';
+import type {Reply} from '../claw/claw-client.js';
+import {adaptiveCapacity,type ProviderLoad} from '../parallelism.js';
+import type {Resources} from '../resources/resource-monitor.js';
+import {redact} from '../security.js';
+import {hasCycle} from './graph.js';
+import {AgentPool,type PoolHost,type PoolNode,type PoolSnapshot,type RunOutcome,type SettleDecision,type Capacity} from './pool.js';
+import {canonicalClaim,diffManifests,Ledger,type Active,type Claim,type Manifest} from './scopes.js';
+import {classifyFailure,nextBoost,NO_BOOST,type Boost} from './escalation.js';
+import {extractExpansion,expansionSchema,validateExpansion,MAX_DEPTH,type ExistingNode} from './expansion.js';
+import {scopeViolationRecord} from './violations.js';
+
+/** Thrown (before any provider call) when no provider/model can take a node right now: the node stays READY and is not retried until another agent finishes. */
+export class NoCapacity extends Error{constructor(message:string,public rejected:{provider:string;state:string;reason:string}[]=[],public uncertain=false){super(message);}}
+
+/** The task's time/token/re-planning budget is used up: a permanent condition (never retried automatically). */
+export class BudgetExceeded extends Error{}
+
+export type RNode=PoolNode&{id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string};
+
+export interface RunnerEnv{
+ store:Store;config:Config;task:Task;
+ /** project root (Git top-level or cwd) and the cwd's position inside it, so node scopes (relative to cwd) map onto root-relative paths */
+ root:string;scopePrefix:string;
+ now():number;sampler():Resources;providerLoads():ProviderLoad[];
+ manifest():Manifest;
+ buildPrompt(node:RNode,nodes:RNode[],toolNotes:string):string;
+ prepareTools(node:RNode):Promise<string>;
+ /** pool-mode provider call (no task-level waiting, no pause handling) */
+ invoke(prompt:string,node:RNode,onRouted?:()=>void):Promise<Reply>;
+ /** leader call outside the pool (plan continuation) */
+ leaderInvoke(prompt:string):Promise<Reply>;
+ /** `manifest` = an already computed project manifest to fingerprint (avoids a second full scan) */
+ checkpoint(extra:Record<string,unknown>,manifest?:Manifest):void;
+ avgLatencyMs():number|null;
+ tokensUsed():number;
+ /** per-provider capacity report (ceiling, current limit, status) for the panel */
+ providerCapacity?():unknown[];
+}
+export type RunnerResult={kind:'done';peakActive:number}|{kind:'control';action:string}|{kind:'waiting';resource:boolean;uncertain:boolean;reason:string};
+
+const dedupe=(a:string[])=>[...new Set(a)];
+export class AdaptiveRunner{
+ private ledger!:Ledger;private reported=new Set<string>();private tainted=new Set<string>();
+ private lastPlan:ReturnType<typeof adaptiveCapacity>|null=null;private lastPublished='';private history:[number,number][]=[];private peak=0;private gate=new Map<string,string>();
+ private budgetStop:string|null=null;private lastDecision='';
+ constructor(private env:RunnerEnv){}
+
+ private payload(){return JSON.parse(this.env.store.get(this.env.task.id)!.payload);}
+ private projectScope(s:string){return s==='*'?(this.env.scopePrefix||'*'):(this.env.scopePrefix?this.env.scopePrefix+'/'+s:s);}
+ private claimsOf=(n:RNode):Claim[]=>n.scopes.map(s=>{const p=this.projectScope(s);return canonicalClaim(this.env.root,p);});
+ private budget():string|null{
+  const e=this.env,c=e.config;const st=this.payload().adaptive?.startedAt??e.now();
+  if(e.now()-st>c.adaptiveTaskBudgetMs)return `time budget ${Math.round(c.adaptiveTaskBudgetMs/60000)} min used up`;
+  const t=e.tokensUsed();if(t>c.adaptiveTaskTokenBudget)return `token budget ${c.adaptiveTaskTokenBudget} used up (${t} reported/estimated tokens)`;
+  return null;
+ }
+
+ async execute():Promise<RunnerResult>{
+  const e=this.env;const p0=this.payload();
+  if(!p0.adaptive?.startedAt)e.store.mergePayload(e.task.id,{adaptive:{...(p0.adaptive||{}),startedAt:e.now(),expansions:p0.adaptive?.expansions??0}});
+  this.ledger=new Ledger(e.manifest());
+  for(;;){
+   const pool=new AgentPool<RNode>(this.host(),{starvationMs:e.config.adaptiveStarvationMs});
+   const end=await pool.run();this.peak=Math.max(this.peak,end.peakActive);
+   this.persistSummary(end.peakActive);
+   switch(end.reason){
+    case 'done':{if(await this.continuePlan())continue;return {kind:'done',peakActive:this.peak};}
+    case 'control':return {kind:'control',action:end.control!};
+    case 'fatal':throw end.fatal!;
+    case 'stalled':throw new Error('Dependency graph cannot progress');
+    case 'waiting':{
+     if(this.budgetStop)throw new BudgetExceeded('Task budget exceeded: '+this.budgetStop+'; completed nodes are kept, remaining nodes were not started');
+     const plan=this.lastPlan;const resource=!end.held.length&&!!plan&&['memory','cpu','unknown-resources'].includes(plan.limiting)&&plan.newSlots===0;
+     const reasons=end.held.length?end.held.map(h=>`${h.key}: ${h.reason}`).join('; '):(plan?.reason??end.waitingOn?.reason??'waiting for capacity');
+     const uncertain=[...this.heldUncertain].length>0||!!plan?.measurements.providers.some(x=>['unknown','stale','error'].includes(x.state));
+     return {kind:'waiting',resource,uncertain,reason:reasons.slice(0,900)};
+    }
+   }
+  }
+ }
+ private heldUncertain=new Set<string>();
+
+ // ---------------------------------------------------------------- pool host
+ private host():PoolHost<RNode>{
+  const e=this.env;
+  return {
+   now:()=>e.now(),
+   nodes:()=>e.store.nodes(e.task.id) as RNode[],
+   claim:n=>{if(!e.store.claimNode(n.id))return false;n.status='RUNNING';n.attempts=(n.attempts??0)+1;return true;},
+   claimsOf:n=>this.claimsOf(n),
+   capacity:a=>this.capacity(a),
+   control:()=>e.store.pendingControl(e.task.id),
+   estimateMs:n=>{const base=e.avgLatencyMs();return base?Math.max(1000,base*((n.complexity??3)/3)):20_000*(n.complexity??3);},
+   run:n=>this.runNode(n),
+   settle:(n,out,running)=>this.settle(n,out,running),
+   snapshot:s=>this.publish(s),
+  };
+ }
+ private capacity(a:{active:number;young:number;ready:number}):Capacity{
+  const e=this.env,c=e.config;
+  const stop=this.budget();if(stop){this.budgetStop=stop;return {newSlots:0,limiting:'budget',reason:'task budget: '+stop};}
+  const plan=adaptiveCapacity({resources:e.sampler(),active:a.active,young:a.young,ready:a.ready,providers:e.providerLoads(),stopPercent:c.quotaStopPercent,limits:{minFreeMemoryMb:c.minFreeMemoryMb,maxCpuRatio:c.maxCpuRatio,agentMemoryMb:c.agentMemoryMb,agentCpuCores:c.adaptiveAgentCpuCores,hardCap:c.adaptiveMaxAgents}});
+  this.lastPlan=plan;const key=`${plan.newSlots}|${plan.limiting}|${a.active}`;
+  if(key!==this.lastDecision&&(plan.newSlots>0||a.ready>0)){this.lastDecision=key;e.store.event(e.task.id,'parallelism_decision',{mode:'adaptive',slots:plan.newSlots,running:a.active,limiting:plan.limiting,reason:plan.reason,memorySlots:plan.memorySlots,cpuSlots:plan.cpuSlots,quotaSlots:plan.quotaSlots,providerSlots:plan.providerSlots,measurements:{...plan.measurements,providers:plan.measurements.providers.map(p=>({provider:p.provider,eligible:p.eligible,state:p.state,remaining:p.remaining,inFlight:p.inFlight,concurrency:p.concurrency}))}});}
+  return {newSlots:plan.newSlots,limiting:plan.limiting,reason:plan.reason};
+ }
+
+ // ---------------------------------------------------------------- one agent
+ private async runNode(n:RNode):Promise<Reply>{
+  const e=this.env;
+  e.store.event(e.task.id,'node_started',{node:n.key,attempt:n.attempts,scopes:n.scopes,readOnly:!!n.readOnly,dynamic:!!n.dynamic});
+  e.checkpoint({node:n.key,activeStart:n.key});
+  const toolNotes=await e.prepareTools(n);
+  const prompt=e.buildPrompt(n,e.store.nodes(e.task.id) as RNode[],toolNotes);
+  return e.invoke(prompt,n,()=>this.republish());
+ }
+
+ private settle(n:RNode,out:RunOutcome,running:Active[]):SettleDecision{
+  const e=this.env;
+  const save=(node:RNode)=>e.store.saveNode(e.task.id,node);
+  if(!out.ok&&out.error instanceof NoCapacity){
+   n.status='READY';n.attempts=Math.max(0,(n.attempts??1)-1);/* nothing ran: this claim does not count as an attempt */save(n);const err=out.error;
+   if(err.uncertain)this.heldUncertain.add(n.key);
+   if(this.gate.get(n.key)!==err.message){this.gate.set(n.key,err.message);e.store.event(e.task.id,'quota_gate',{node:n.key,rejected:err.rejected,mode:'adaptive'});}
+   return {hold:err.message.slice(0,500)};
+  }
+  this.heldUncertain.clear();this.gate.delete(n.key);
+  // ownership: derive from the claims of everything that was running, not from a global before/after diff
+  const current=e.manifest();const report=this.ledger.settle(current,running,n.key);
+  const fresh=report.violations.filter(v=>!this.reported.has(`${v.path}|${current[v.path]??'deleted'}`));
+  let decision:SettleDecision={};
+  if(fresh.length){
+   for(const v of fresh)this.reported.add(`${v.path}|${current[v.path]??'deleted'}`);
+   const candidates=dedupe([n.key,...fresh.flatMap(v=>v.candidates)]);for(const k of candidates)this.tainted.add(k);
+   const certain=candidates.length===1;
+   const base=scopeViolationRecord(e.task.id,candidates,dedupe(running.flatMap(a=>a.claims.map(c=>c.path))),fresh);
+   const record={...base,mode:'adaptive',attribution:certain?'certain':'ambiguous',candidates,reasons:Object.fromEntries(dedupe(fresh.map(v=>v.reason)).map(r=>[r,fresh.filter(v=>v.reason===r).length]))};
+   e.store.event(e.task.id,'scope_violation',record);
+   decision={fatal:new Error(`Provider wrote outside assigned file scopes; automatic commit blocked: ${base.total} path(s) outside the allowed scopes (${base.files.slice(0,5).map(f=>`${f.path} (${f.change})`).join(', ')}${base.total>5?', ...':''})${certain?'':`; the change could not be attributed to one agent (running: ${candidates.join(', ')}), so none of those agents' results were accepted`}; see the scope_violation event`)};
+  }
+  // the node's own in-scope changes are part of the project now, whether or not the node is accepted (the files are on disk; retries start from them)
+  this.ledger.absorb(current,report.accepted);
+  if(out.ok){
+   const reply=out.value as Reply;
+   if(this.tainted.has(n.key)){n.status='READY';n.result=undefined;save(n);return decision.fatal?decision:{fatal:new Error(`Result of "${n.key}" not accepted: a scope violation was detected while it was running (see scope_violation)`)};}
+   const {text,expansion}=this.takeExpansion(reply.text);
+   n.result=text;n.status='COMPLETED';
+   e.store.db.transaction(()=>{save(n);e.checkpoint({node:n.key,sessionId:reply.sessionId,accepted:true},current);})();
+   e.store.event(e.task.id,'node_accepted',{node:n.key,provider:n.provider??null,model:n.model??null,changed:report.accepted.length});
+   if(expansion)this.applyExpansion(n,expansion);
+   return decision;
+  }
+  // provider/tool failure
+  n.status='READY';save(n);
+  const message=redact(String((out.error as any)?.message??out.error));
+  const cls=classifyFailure({error:message});
+  e.store.event(e.task.id,'node_failed',{node:n.key,class:cls,error:message.slice(0,300)});
+  // Transient provider trouble (timeouts, 5xx) is retried at node level, a bounded number of times, without failing the task: the node waits until another agent finishes (or the task-level wait elapses).
+  if(cls==='transient'&&(n.attempts??1)<=e.config.maxRetries+2&&!decision.fatal){e.store.event(e.task.id,'node_retry',{node:n.key,class:cls,attempt:n.attempts});this.heldUncertain.add(n.key);return {hold:'transient provider error; retrying later: '+message.slice(0,200)};}
+  const retries=(n.attempts??1)<=e.config.maxRetries;
+  if(cls==='insufficient_model'&&retries&&!decision.fatal){const nb=nextBoost(cls,n.attempts??1,n.boost??NO_BOOST);n.boost=nb.boost;save(n);e.store.event(e.task.id,'escalation',{node:n.key,class:cls,boost:nb.boost,why:nb.why});return decision;}
+  if(!decision.fatal)decision={fatal:out.error instanceof Error?out.error:new Error(message)};
+  return decision;
+ }
+
+ // ---------------------------------------------------------------- dynamic graph
+ private takeExpansion(text:string):{text:string;expansion?:ReturnType<typeof extractExpansion>}{
+  const x=extractExpansion(text);if(!x.marker)return {text};
+  return {text:text.replace(/ORCHESTRATOR_EXPANSION[\s\S]*$/,'').trimEnd(),expansion:x};
+ }
+ private envelope():string[]{return dedupe((this.env.store.nodes(this.env.task.id) as RNode[]).filter(n=>!n.dynamic).flatMap(n=>n.scopes));}
+ private applyExpansion(parent:RNode,x:NonNullable<ReturnType<typeof extractExpansion>>){
+  const e=this.env;const reject=(reasons:string[])=>e.store.event(e.task.id,'plan_expansion_rejected',{parent:parent.key,reasons:reasons.slice(0,10)});
+  if(x.error||!x.expansion){reject([x.error||'unreadable expansion']);return;}
+  const nodes=e.store.nodes(e.task.id) as RNode[];const used=this.payload().adaptive?.expansions??0;
+  const v=validateExpansion(x.expansion,{parent:{key:parent.key,depth:parent.origin?.depth??0},existing:nodes.map(n=>({key:n.key,goal:n.goal,dependsOn:n.dependsOn,scopes:n.scopes,readOnly:n.readOnly,status:n.status,priority:n.priority,origin:n.origin} as ExistingNode)),budgets:{maxNodes:e.config.adaptiveMaxNodes,maxExpansionNodes:e.config.adaptiveMaxExpansionNodes,maxExpansions:e.config.adaptiveMaxExpansions,expansionsUsed:used},envelope:this.envelope(),prompt:e.task.prompt,parentPriority:parent.priority});
+  if(!v.ok){reject(v.reasons);return;}
+  const r=e.store.expandGraph(e.task.id,v.nodes,v.edges,(current,proposed,edges)=>{
+   const keys=new Set(current.map(n=>n.key));if(proposed.some(p=>keys.has(p.key)))return 'a node key was taken meanwhile';
+   const all=new Set([...keys,...proposed.map(p=>p.key)]);if(proposed.some(p=>p.dependsOn.some((d:string)=>!all.has(d))))return 'a dependency does not exist';
+   if(edges.some(ed=>current.find(c=>c.key===ed.key)?.status!=='READY'))return 'an edge target already started';
+   const merged=[...current.map(c=>({key:c.key,dependsOn:[...c.dependsOn,...edges.filter(ed=>ed.key===c.key).map(ed=>ed.addDependsOn)]})),...proposed.map(p=>({key:p.key,dependsOn:p.dependsOn}))];
+   return hasCycle(merged)?'dependency cycle':null;
+  });
+  if(!r.ok){reject([r.reason]);return;}
+  e.store.mergePayload(e.task.id,{adaptive:{...this.payload().adaptive,expansions:used+1}});
+  e.store.event(e.task.id,'plan_expanded',{parent:parent.key,depth:(parent.origin?.depth??0)+1,reason:redact(x.expansion.reason).slice(0,300),nodes:v.nodes.map(n=>({key:n.key,scopes:n.scopes,dependsOn:n.dependsOn,readOnly:n.readOnly})),before:v.edges,warnings:v.warnings,budget:{expansions:`${used+1}/${e.config.adaptiveMaxExpansions}`,nodes:`${nodes.length+v.nodes.length}/${e.config.adaptiveMaxNodes}`}});
+ }
+ /** Leader-driven continuation: when the plan deliberately left work for later and the whole current graph is done, the leader is asked ONCE per phase for the next nodes. */
+ private async continuePlan():Promise<boolean>{
+  const e=this.env;const p=this.payload();const remaining:string|undefined=p.plan?.remainingWork;if(!remaining||!remaining.trim())return false;
+  const used=p.adaptive?.expansions??0;
+  if(used>=e.config.adaptiveMaxExpansions||this.budget()){e.store.event(e.task.id,'plan_continuation_skipped',{reason:used>=e.config.adaptiveMaxExpansions?'re-planning budget used up':'task budget used up',remainingWork:redact(remaining).slice(0,300)});e.store.mergePayload(e.task.id,{plan:{...p.plan,remainingWork:undefined}});return false;}
+  const nodes=e.store.nodes(e.task.id) as RNode[];
+  const prompt=`You are the planner continuing a large task in phases. Return ONLY JSON {"reason":"...","nodes":[{"key":"unique-new-key","goal":"...","dependsOn":["existing or new keys"],"scopes":["relative/path"],"priority":50,"kind":"code","complexity":3,"readOnly":false,"acceptance":"checkable success criterion"}],"remainingWork":"what is STILL left after these nodes, or omit"}. Plan only the next phase; do not repeat completed work; scopes must stay inside the areas already planned: ${JSON.stringify(this.envelope())}. Never add commit/push work (the orchestrator does that).\nOriginal request:\n${e.task.prompt}\nWork deliberately left for later:\n${remaining}\nCompleted nodes and results:\n${JSON.stringify(nodes.map(n=>({key:n.key,goal:n.goal.slice(0,300),result:(n.result??'').slice(0,600)})))}`;
+  const reply=await e.leaderInvoke(prompt);
+  const text=reply.text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');
+  let parsed;try{parsed=expansionSchema.parse(JSON.parse(text.slice(text.indexOf('{'),text.lastIndexOf('}')+1)));}catch(err:any){e.store.event(e.task.id,'plan_expansion_rejected',{parent:'leader',reasons:['unreadable continuation: '+String(err?.message||err).replace(/\s+/g,' ').slice(0,200)]});e.store.mergePayload(e.task.id,{plan:{...p.plan,remainingWork:undefined}});return false;}
+  const before=nodes.length;this.applyExpansion({key:'leader',id:'leader',goal:'leader',status:'COMPLETED',dependsOn:[],scopes:['*'],origin:{parent:'',depth:0}} as RNode,{marker:true,expansion:{...parsed,before:[]}});
+  const after=(e.store.nodes(e.task.id) as RNode[]).length;
+  e.store.mergePayload(e.task.id,{plan:{...this.payload().plan,remainingWork:parsed.remainingWork?.trim()||undefined}});
+  return after>before;
+ }
+
+ // ---------------------------------------------------------------- telemetry
+ private lastSnap:PoolSnapshot|null=null;
+ /** The provider/model of a running agent is only known after routing; refresh the published state at that moment. */
+ private republish(){if(this.lastSnap)this.publish(this.lastSnap);}
+ private publish(s:PoolSnapshot){
+  this.lastSnap=s;const e=this.env;const nodes=e.store.nodes(e.task.id) as RNode[];const by=new Map(nodes.map(n=>[n.key,n]));
+  const count=s.active.length;if(!this.history.length||this.history[this.history.length-1]![1]!==count){this.history.push([s.at,count]);if(this.history.length>200)this.history.shift();}
+  const cnt=(k:string)=>s.waiting.filter(w=>w.reason===k).length;
+  // files = file conflicts; resources = RAM/CPU; quota = provider quota/concurrency/capability (incl. nodes no provider could take); capacity = other limits (operator cap)
+  const waiting={files:cnt('files'),resources:cnt('resources'),quota:cnt('quota')+s.heldByProvider.length,capacity:cnt('capacity')+cnt('budget'),starvationGuard:cnt('starvation-guard'),dependencies:s.blockedByDependencies};
+  const pool={mode:'adaptive',active:s.active.map(a=>{const n=by.get(a.key);return {node:a.key,provider:n?.provider??null,model:n?.model??null,effort:n?.routing?.effort??null,startedAt:a.startedAt,write:a.write};}),
+   ready:s.ready.length,waiting,waitingDetail:s.waiting.slice(0,20),completed:s.completed,total:s.total,dynamicNodes:nodes.filter(n=>n.dynamic).length,peakActive:Math.max(this.peak,s.peakActive),
+   capacity:this.lastPlan?{newSlots:this.lastPlan.newSlots,limiting:this.lastPlan.limiting,reason:this.lastPlan.reason,memorySlots:this.lastPlan.memorySlots,cpuSlots:this.lastPlan.cpuSlots,quotaSlots:this.lastPlan.quotaSlots}:null,
+   providers:Object.fromEntries(e.providerLoads().map(p=>[p.provider,{active:p.inFlight,concurrency:p.concurrency,eligible:p.eligible,state:p.state}])),providerCapacity:e.providerCapacity?.()??[],
+   held:[...this.gate.entries()].slice(0,10).map(([k,v])=>({node:k,reason:v.slice(0,200)})),history:this.history.slice(-100),budgetStop:this.budgetStop};
+  const sig=JSON.stringify({...pool,history:pool.history.length});if(sig===this.lastPublished)return;this.lastPublished=sig;
+  e.store.mergePayload(e.task.id,{pool:{...pool,at:s.at}});
+ }
+ private persistSummary(peak:number){const e=this.env;e.store.mergePayload(e.task.id,{pool:{...(this.payload().pool||{}),active:[],peakActive:Math.max(this.peak,peak),finishedAt:e.now()}});}
+}
+export {diffManifests,MAX_DEPTH};

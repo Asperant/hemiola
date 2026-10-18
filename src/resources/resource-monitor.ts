@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { freemem, totalmem } from 'node:os';
+import { freemem, totalmem, availableParallelism } from 'node:os';
 
-export type Resources = { cpuRatio: number; freeMemoryMb: number; totalMemoryMb: number };
+export type Resources = { cpuRatio: number; freeMemoryMb: number; totalMemoryMb: number; /** logical CPUs; absent = unknown (adaptive capacity then stays conservative) */ cores?: number };
 type CpuSample = { idle: number; total: number };
 let previous: CpuSample | undefined;
 
@@ -40,7 +40,7 @@ export function sampleResources(): Resources {
     if (availableKb) available = Number(availableKb) * 1024;
     if (totalKb) total = Number(totalKb) * 1024;
   } catch { /* os fallback reports actual physical free memory conservatively. */ }
-  return { cpuRatio: Math.max(0, Math.min(1, cpuRatio)), freeMemoryMb: available / 1024 ** 2, totalMemoryMb: total / 1024 ** 2 };
+  return { cpuRatio: Math.max(0, Math.min(1, cpuRatio)), freeMemoryMb: available / 1024 ** 2, totalMemoryMb: total / 1024 ** 2, cores: availableParallelism() };
 }
 
 export function capacity(resources: Resources, limits: { maxAgents: number; minFreeMemoryMb: number; maxCpuRatio: number; agentMemoryMb: number }): number {

@@ -66,6 +66,23 @@ export class Store {
  latestCheckpoint(id:string){const r=this.db.prepare('SELECT payload FROM checkpoints WHERE task_id=? ORDER BY id DESC LIMIT 1').get(id) as any;return r?JSON.parse(r.payload):null;}
  nodes(taskId:string){return (this.db.prepare('SELECT * FROM task_nodes WHERE task_id=?').all(taskId) as any[]).map(r=>({...JSON.parse(r.payload),status:r.status,attempts:r.attempts}));}
  saveNode(taskId:string,node:any){this.db.prepare('INSERT INTO task_nodes(id,task_id,status,payload,attempts) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,payload=excluded.payload,attempts=excluded.attempts').run(node.id,taskId,node.status,redact(JSON.stringify(node)),node.attempts||0);}
+ /**
+  * Atomic ownership of a node: READY -> RUNNING exactly once, even if two code paths (or processes) try at the same moment.
+  * Returns false when the node is no longer READY. The attempt counter is incremented in the same statement.
+  */
+ claimNode(nodeId:string):boolean{return this.db.prepare("UPDATE task_nodes SET status='RUNNING',attempts=attempts+1 WHERE id=? AND status='READY'").run(nodeId).changes===1;}
+ /**
+  * Applies a validated graph expansion ALL-OR-NOTHING inside one transaction, re-checking against the current rows (keys free, dependencies
+  * exist, edge targets still READY, no cycle) so a concurrent change cannot slip an invalid graph in. Already completed nodes are never touched.
+  */
+ expandGraph(taskId:string,nodes:any[],edges:{key:string;addDependsOn:string}[],validate:(current:any[],proposed:any[],edges:{key:string;addDependsOn:string}[])=>string|null):{ok:true}|{ok:false;reason:string}{
+  return this.db.transaction(()=>{
+   const current=this.nodes(taskId);const problem=validate(current,nodes,edges);if(problem)return {ok:false as const,reason:problem};
+   for(const e of edges){const t=current.find(n=>n.key===e.key)!;if(!t.dependsOn.includes(e.addDependsOn)){t.dependsOn=[...t.dependsOn,e.addDependsOn];this.saveNode(taskId,t);}}
+   for(const n of nodes)this.saveNode(taskId,{...n,id:taskId+':'+n.key,attempts:0});
+   return {ok:true as const};
+  })();
+ }
  provider(id:string){const r=this.db.prepare('SELECT payload FROM provider_state WHERE provider=?').get(id) as any;return r?JSON.parse(r.payload):{blockedUntil:0,healthy:null,failures:0};}
  setProvider(id:string,payload:unknown){this.db.prepare('INSERT INTO provider_state VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET payload=excluded.payload').run(id,redact(JSON.stringify(payload)));}
  receipt(table:'quota_snapshots'|'usage_events'|'handoffs'|'updates',payload:any,taskId?:string){const now=Date.now();if(table==='quota_snapshots')this.db.prepare('INSERT INTO quota_snapshots(provider,payload,created_at) VALUES(?,?,?)').run(payload.provider,JSON.stringify(payload),now);else if(table==='usage_events')this.db.prepare('INSERT INTO usage_events(task_id,provider,source,payload,created_at) VALUES(?,?,?,?,?)').run(taskId,payload.provider,payload.source,JSON.stringify(payload),now);else if(table==='handoffs')this.db.prepare('INSERT INTO handoffs(task_id,payload,created_at) VALUES(?,?,?)').run(taskId,redact(JSON.stringify(payload)),now);else this.db.prepare('INSERT INTO updates(payload,created_at) VALUES(?,?)').run(redact(JSON.stringify(payload)),now);}

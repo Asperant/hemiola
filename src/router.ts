@@ -4,7 +4,7 @@ import {evaluateQuota,type QuotaGuard,type QuotaPolicy,type QuotaVerdict,type Qu
 import {resolveQuotaScope} from './quota/quota-groups.js';
 import {selectOptions,type TaskProfile,type History,type Selection,type ModelOverride} from './selection.js';
 export const DEFAULT_STOP_PERCENT=5;
-export type RouteOptions={effort?:string;model?:string;pinned?:Record<string,string>;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number;requireKnownQuota?:boolean;quotaGuard?:QuotaGuard;staleMs?:number;profile?:TaskProfile;history?:History;overrides?:Record<string,ModelOverride>;weight?:number;noEffort?:(provider:string,model:string)=>boolean;trustEstimated?:boolean};
+export type RouteOptions={effort?:string;model?:string;pinned?:Record<string,string>;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number;requireKnownQuota?:boolean;quotaGuard?:QuotaGuard;staleMs?:number;profile?:TaskProfile;history?:History;overrides?:Record<string,ModelOverride>;weight?:number;noEffort?:(provider:string,model:string)=>boolean;trustEstimated?:boolean;/** adaptive mode: an option stronger than the task needs is penalised so simple work is not given an over-strong model */penalizeOverQualified?:boolean};
 export type Choice={provider:Provider;score:number;model:string|undefined;effort:string|undefined;quotaKnown:boolean;selection:Selection;verdict:QuotaVerdict;scope:QuotaScope};
 export type Rejection={provider:Provider;state:string;reason:string};
 const DEFAULT_PROFILE:TaskProfile={kind:'code',complexity:3,reasons:['no task profile supplied'],source:'heuristic'};
@@ -33,7 +33,8 @@ export function rankProviders(caps:Capability[],quota:Snapshot[],state:(p:Provid
   const history=state(c.provider);const efficiency=1/(1+(history.avgTokens||2000)/8000);const active=options.active?.(c.provider)||0;const latency=.5/(1+active)+.5/(1+(history.avgLatencyMs||5000)/10000);
   const economy=1/(1+Math.log2(1+selection.option.adjustedCost));
   const fit=selection.option.meetsRequirement?1:.5;
-  const score=.25*fit+.15*economy+.20*observed+.20*(options.success?.(c.provider)??.5)+.10*efficiency+.10*latency;
+  const TR:Record<string,number>={economy:1,standard:2,strong:3};const over=options.penalizeOverQualified&&selection.option.tier?Math.max(0,TR[selection.option.tier]!-TR[selection.required.tier]!):0;
+  const score=.25*fit+.15*economy+.20*observed+.20*(options.success?.(c.provider)??.5)+.10*efficiency+.10*latency-.25*over;
   ranked.push({provider:c.provider,score,model:selection.option.model||undefined,effort:selection.option.sendEffort,quotaKnown:verdict.source==='observed',selection,verdict,scope});
  }
  return {ranked:ranked.sort((a,b)=>b.score-a.score),rejected};

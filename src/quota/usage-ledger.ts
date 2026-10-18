@@ -81,3 +81,12 @@ export function usageTotals(db:Database.Database,filter:{taskId?:string;provider
  }
  return {reported:{input:rIn,output:rOut,calls:rCalls,costUsd:cost},estimated:{input:eIn,output:eOut,calls:eCalls,label:'estimate — not provider-reported'},localRequests:local,supersededEstimates:superseded,legacyRowsIgnored:legacy,costNote:'subscription usage: no per-call monetary cost is reported; relative cost scores in routing are NOT money'};
 }
+
+/** Tokens a task has used so far, kept honest: provider-reported where the provider reported, the local estimate ONLY for calls without a report (labelled separately). */
+export function taskTokenUsage(db:Database.Database,taskId:string):{reportedTokens:number;estimatedTokens:number;total:number;calls:number}{
+ const rows=db.prepare("SELECT call_id,source,payload FROM usage_events WHERE task_id=? AND call_id IS NOT NULL AND source IN ('reported','estimated')").all(taskId) as {call_id:string;source:string;payload:string}[];
+ const byCall=new Map<string,{reported?:number;estimated?:number}>();
+ for(const r of rows){let p:any;try{p=JSON.parse(r.payload);}catch{continue;}const sum=(typeof p.input==='number'?p.input:0)+(typeof p.output==='number'?p.output:0);const c=byCall.get(r.call_id)??{};if(r.source==='reported')c.reported=sum;else c.estimated=sum;byCall.set(r.call_id,c);}
+ let reportedTokens=0,estimatedTokens=0;for(const c of byCall.values()){if(c.reported!==undefined)reportedTokens+=c.reported;else estimatedTokens+=c.estimated??0;}
+ return {reportedTokens,estimatedTokens,total:reportedTokens+estimatedTokens,calls:byCall.size};
+}

@@ -225,3 +225,19 @@ test('large working trees are bounded to 300 files with the true total, and pars
  assert.deepEqual(parsePorcelainZ(' M a b.txt\0R  new.txt\0old.txt\0?? we\nird.txt\0A  x.txt\0'),[{status:'M',path:'a b.txt'},{status:'R',path:'new.txt'},{status:'??',path:'we\nird.txt'},{status:'A',path:'x.txt'}]);
  assert.deepEqual(parsePorcelainZ(''),[]);assert.deepEqual(parsePorcelainZ('garbage\0'),[]);
 });
+
+test('görev ayrıntısı API\'si zamanlayıcı durumunu, model çağrılarını ve dinamik düğümleri döndürür; gizli bilgiler maskelenir, boş/bozuk alanlar panelı bozmaz',async t=>{
+ const f=await setup(t);const s=await login(f.base);const id=f.store.submit('Adaptive task',f.cwd);
+ f.store.patch(id,'RUNNING',{phase:'execution',pool:{mode:'adaptive',at:Date.now(),active:[{node:'a',provider:'codex',model:'gpt-x',effort:'high',startedAt:Date.now(),write:true}],ready:2,waiting:{files:1,resources:0,quota:1,capacity:0,starvationGuard:0,dependencies:3},waitingDetail:[{key:'b',reason:'files',detail:'files in use by a'}],completed:4,total:10,dynamicNodes:2,peakActive:3,capacity:{limiting:'quota',reason:'2 more agent(s) can start sk-abcdefghijklmnop1234'},providers:{codex:{active:1,concurrency:2,eligible:true,state:'ok'}},providerCapacity:[{provider:'codex',ceiling:2,cap:2,limit:2,active:1,status:'ready',reason:''}],held:[{node:'c',reason:'no provider'}],history:[[1,0],[2,1],[3,2]]}});
+ f.store.event(id,'model_call',{taskId:id,node:'a',nodeId:id+':a',role:'node',callId:'x',provider:'codex',model:'gpt-x',effort:'high',startedAt:1000,endedAt:3500,durationMs:2500,outcome:'completed',usage:{reported:{input:100,output:20,requests:1},estimated:{input:10,output:5,method:'characters-divided-by-four'}}});
+ f.store.event(id,'plan_expanded',{parent:'a',depth:1,reason:'extra check',nodes:[{key:'a.check',scopes:['src'],readOnly:true}],budget:{expansions:'1/3',nodes:'3/60'}});
+ f.store.event(id,'plan_expansion_rejected',{parent:'a',reasons:['repeats existing node "b"']});
+ f.store.event(id,'routing_decision',{node:'a',role:'node',task:{kind:'code',complexity:3},required:{tier:'standard',effort:'medium'},chosen:{provider:'codex',model:'gpt-x',tier:'standard',effort:'high'},reason:'cheapest capable',alternatives:[{model:'m2'}]});
+ const d=await (await fetch(f.base+'/api/tasks/'+id,{headers:{cookie:s.cookie}})).json() as any;const sc=d.scheduler;
+ assert.equal(sc.mode,'adaptive');assert.equal(sc.pool.active[0].provider,'codex');assert.equal(sc.pool.waiting.files,1);assert.equal(sc.pool.waiting.dependencies,3);assert.equal(sc.pool.providerCapacity[0].ceiling,2);assert.equal(sc.pool.dynamicNodes,2);assert.equal(sc.pool.peakActive,3);
+ assert.ok(!JSON.stringify(sc).includes('sk-abcdefghijklmnop1234'),'secret-looking text is masked');
+ assert.equal(sc.calls[0].durationMs,2500);assert.deepEqual(sc.calls[0].usage.reported,{input:100,output:20,requests:1});assert.equal(sc.calls[0].usage.estimated.method,'characters-divided-by-four');
+ assert.equal(sc.dynamic[0].parent,'a');assert.match(sc.rejected[0].reasons[0],/repeats existing/);assert.equal(sc.selection[0].required.tier,'standard');
+ // a corrupt pool payload is ignored instead of breaking the page
+ f.store.mergePayload(id,{pool:'not an object'});const bad=await fetch(f.base+'/api/tasks/'+id,{headers:{cookie:s.cookie}});assert.equal(bad.status,200);assert.equal(((await bad.json()) as any).scheduler.pool,null);
+});

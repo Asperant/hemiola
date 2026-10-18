@@ -22,7 +22,14 @@ export function subscriptionEnv(): NodeJS.ProcessEnv {
 export const NO_BYTECODE_ENV: NodeJS.ProcessEnv = { PYTHONDONTWRITEBYTECODE: '1' };
 /** Environment for provider (agent) processes: the subscription environment plus the no-bytecode setting. Provider CLIs and the commands they start inherit it.
  *  It is a mitigation, not a guarantee: an agent that removes the variable is still caught by the batch scope check. Only the process it is passed to is affected (process.env and the user's shell are never modified). */
-export function agentEnv(): NodeJS.ProcessEnv { return { ...subscriptionEnv(), ...NO_BYTECODE_ENV }; }
+/** Developer-tool caches that would otherwise appear in the project tree while agents run next to each other (pytest, ruff, mypy). Existing PYTEST_ADDOPTS are kept. */
+export function toolCacheEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const cur = base.PYTEST_ADDOPTS?.trim();
+  return { PYTEST_ADDOPTS: cur && cur.includes('no:cacheprovider') ? cur : [cur, '-p no:cacheprovider'].filter(Boolean).join(' '), RUFF_NO_CACHE: 'true', MYPY_CACHE_DIR: '/dev/null' };
+}
+/** Everything that keeps agent- and verification-run tools from writing cache files into the project. */
+export const cacheSuppressionEnv = (): NodeJS.ProcessEnv => ({ ...NO_BYTECODE_ENV, ...toolCacheEnv() });
+export function agentEnv(): NodeJS.ProcessEnv { return { ...subscriptionEnv(), ...cacheSuppressionEnv() }; }
 export async function command(bin:string,args:string[],cwd?:string,timeout=15000,extraEnv?:NodeJS.ProcessEnv) {
   try { const r=await exec(bin,args,{cwd,timeout,maxBuffer:4*1024*1024,env:{...subscriptionEnv(),...(extraEnv||{})}});return {ok:true,stdout:redact(r.stdout),stderr:redact(r.stderr)}; }
   catch(e:any){return {ok:false,stdout:redact(e.stdout||''),stderr:redact(e.stderr||e.message||'command failed')};}

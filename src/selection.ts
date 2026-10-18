@@ -3,8 +3,8 @@ import type {Capability} from './claw/capability-check.js';
 export type Tier='economy'|'standard'|'strong';
 export type Effort='low'|'medium'|'high';
 export type TaskKind='mechanical'|'summarize'|'classify'|'code'|'debug'|'architecture'|'verify'|'research'|'plan';
-export type TaskProfile={kind:TaskKind;complexity:number;reasons:string[];source:'planner'|'heuristic'|'planner+heuristic'};
-export type Hints={kind?:string;complexity?:number;effort?:string;scopeCount?:number;readOnly?:boolean};
+export type TaskProfile={kind:TaskKind;complexity:number;reasons:string[];source:'planner'|'heuristic'|'planner+heuristic';/** escalation after a classified failure: extra effort / tier levels on top of the base requirement */boost?:{effort:number;tier:number}};
+export type Hints={kind?:string;complexity?:number;effort?:string;scopeCount?:number;readOnly?:boolean;/** adaptive mode: the planner's complexity is checked against task-type/scope signals instead of being taken at face value */crossCheck?:boolean;wholeProject?:boolean;boost?:{effort:number;tier:number}};
 export type History=(provider:string,model:string,kind:string)=>{n:number;ok:number}|undefined;
 
 /** How well a capability fact is established. Names alone never reach 'cli-metadata'. */
@@ -49,9 +49,20 @@ export function classifyTask(goal:string,hints:Hints={}):TaskProfile{
  if(/across|multiple files|whole (repo|project)|entire (repo|project|codebase)|many files|tüm proje/i.test(goal)||(hints.scopeCount||0)>5){c++;reasons.push('wide scope +1');}
  if(/\b(simple|trivial|small|single|basit|küçük)\b/i.test(goal)&&c>1){c--;reasons.push('described as simple -1');}
  if(/\b(complex|hard|critical|security|concurren|distributed|race|subtle|karmaşık)\b/i.test(goal)){c++;reasons.push('hard-problem marker +1');}
- if(Number.isInteger(hints.complexity)&&hints.complexity!>=1&&hints.complexity!<=5){reasons.push(`planner complexity ${hints.complexity}`);c=hints.complexity!;source=source==='planner'?'planner':'planner+heuristic';}
+ if(Number.isInteger(hints.complexity)&&hints.complexity!>=1&&hints.complexity!<=5){reasons.push(`planner complexity ${hints.complexity}`);
+  if(hints.crossCheck){
+   // The planner's rating is evidence, not a verdict: it is compared with what the task type, scope and wording imply. A rating far below the
+   // evidence is raised (hard work is not starved of capability); one far above is limited (simple work is not given an over-strong model).
+   let h=c;if(hints.wholeProject&&!hints.readOnly){h++;reasons.push('writes to the whole project +1 (cross-check)');}
+   const lo=Math.max(1,h-1),hi=Math.min(5,h+2);
+   if(hints.complexity!<lo){reasons.push(`cross-check: planner rating ${hints.complexity} is below what ${kind}/scope/wording imply (${h}); raised to ${lo}`);c=lo;source='planner+heuristic';}
+   else if(hints.complexity!>hi){reasons.push(`cross-check: planner rating ${hints.complexity} is far above what ${kind}/scope/wording imply (${h}); limited to ${hi}`);c=hi;source='planner+heuristic';}
+   else{c=hints.complexity!;source=source==='planner'?'planner':'planner+heuristic';}
+  }else{c=hints.complexity!;source=source==='planner'?'planner':'planner+heuristic';}
+ }
  const floor=FLOOR[kind];if(floor&&c<floor){c=floor;reasons.push(`${kind} floor ${floor}`);}
- return {kind,complexity:Math.max(1,Math.min(5,c)),reasons,source};
+ const boost=hints.boost&&(hints.boost.effort>0||hints.boost.tier>0)?hints.boost:undefined;if(boost)reasons.push(`escalated after a failure: effort +${boost.effort}, tier +${boost.tier}`);
+ return {kind,complexity:Math.max(1,Math.min(5,c)),reasons,source,...(boost?{boost}:{})};
 }
 
 export function requirements(profile:TaskProfile,plannerEffort?:string):{tier:Tier;effort:Effort}{
@@ -60,6 +71,7 @@ export function requirements(profile:TaskProfile,plannerEffort?:string):{tier:Ti
  const hint=plannerEffort&&plannerEffort in EFFORT_RANK?plannerEffort as Effort:undefined;
  // The planner saw the real project: it may raise effort, and may lower it only for light work.
  if(hint&&(EFFORT_RANK[hint]>EFFORT_RANK[effort]||c<=2))effort=hint;
+ if(profile.boost){const T:Tier[]=['economy','standard','strong'],E:Effort[]=['low','medium','high'];return {tier:T[Math.min(2,T.indexOf(tier)+profile.boost.tier)]!,effort:E[Math.min(2,E.indexOf(effort)+profile.boost.effort)]!};}
  return {tier,effort};
 }
 

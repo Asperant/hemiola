@@ -1,0 +1,72 @@
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Store} from '../src/queue/task-store.js';
+import {Coordinator} from '../src/coordinator.js';
+import {schema} from '../config/schema.js';
+import type {Capability} from '../src/claw/capability-check.js';
+import type {Provider,Snapshot} from '../src/quota/cclimits-adapter.js';
+import type {Resources} from '../src/resources/resource-monitor.js';
+import {claude,codex,agy,DECLARED,pq} from './hardening-helpers.js';
+
+/**
+ * Deterministic rig for the adaptive scheduler. Agents are promises the TEST resolves (manual mode) or short timers (auto mode); resources and
+ * quota are plain mutable objects. Nothing reads the real machine or any provider.
+ */
+export const goalOf=(prompt:string)=>/Subtask:\n(.*)\n/.exec(prompt)?.[1]??'';
+export type Started={goal:string;provider:string;model?:string;effort?:string;at:number;seq:number};
+export type ARig=ReturnType<typeof arig>;
+export const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
+export async function until(cond:()=>boolean,what:string,ms=3000){const end=Date.now()+ms;while(!cond()){if(Date.now()>end)throw new Error('timed out waiting for: '+what);await sleep(3);}}
+export const node=(key:string,o:Record<string,unknown>={})=>({key,goal:`do ${key}`,scopes:[key+'.txt'],dependsOn:[],priority:10,readOnly:false,kind:'code',complexity:3,...o});
+
+export function arig(t:any,o:{
+ nodes?:any[];plan?:Record<string,unknown>;checks?:any[];config?:Record<string,unknown>;res?:Partial<Resources>;caps?:Capability[];quota?:()=>Snapshot[];
+ git?:boolean;setup?:(cwd:string)=>void;manual?:boolean;delay?:number;results?:Record<string,string>;
+ continuation?:(prompt:string)=>string;afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number)=>Error|null;
+}={}){
+ const dir=mkdtempSync(join(tmpdir(),'orchestrator-adaptive-'));const cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'input.txt'),'data\n');
+ if(o.git){for(const a of [['init','-q'],['config','user.name','Adaptive Test'],['config','user.email','adaptive-test@example.invalid']])execFileSync('git',a,{cwd});execFileSync('git',['add','-A'],{cwd});execFileSync('git',['commit','-q','-m','init'],{cwd});}
+ o.setup?.(cwd);
+ const data=join(dir,'state');const store=new Store(join(data,'state.sqlite3'));t.after(()=>{try{store.close();}catch{/* closed */}rmSync(dir,{recursive:true,force:true});});
+ const res:Resources={cpuRatio:.1,freeMemoryMb:64000,totalMemoryMb:128000,cores:32,...o.res};
+ const started:Started[]=[];const gates=new Map<string,{resolve:(text?:string)=>void;reject:(e:Error)=>void}>();const finished:string[]=[];
+ const activeBy:Record<string,number>={};const maxBy:Record<string,number>={};let active=0,peak=0,seq=0;const attempts=new Map<string,number>();const calls:{role:string;provider:string;model?:string;effort?:string;prompt:string}[]=[];
+ const planNodes=o.nodes??[node('a')];
+ const executor=async(input:any)=>{
+  const isPlan=input.prompt.startsWith('You are the planner.'),isFinal=input.prompt.startsWith('Read-only final response.');
+  calls.push({role:isPlan?'plan':isFinal?'final':input.prompt.startsWith('You are the planner continuing')?'continue':'node',provider:input.provider,model:input.model,effort:input.effort,prompt:input.prompt});
+  if(isPlan){const out={text:JSON.stringify({nodes:planNodes,checks:o.checks??[{cmd:process.execPath,args:['-e','process.exit(0)']}],...(o.plan||{})}),sessionId:'s'};o.afterPlan?.(self);return out;}
+  if(input.prompt.startsWith('You are the planner continuing'))return {text:o.continuation?.(input.prompt)??'{}',sessionId:'s'};
+  if(isFinal)return {text:'DONE',sessionId:'s'};
+  const goal=goalOf(input.prompt);const attempt=(attempts.get(goal)??0)+1;attempts.set(goal,attempt);
+  started.push({goal,provider:input.provider,model:input.model,effort:input.effort,at:Date.now(),seq:seq++});
+  active++;peak=Math.max(peak,active);activeBy[input.provider]=(activeBy[input.provider]??0)+1;maxBy[input.provider]=Math.max(maxBy[input.provider]??0,activeBy[input.provider]!);
+  try{
+   const failure=o.fail?.(goal,input.provider,attempt);if(failure)throw failure;
+   await o.onNode?.(goal,input.cwd,input.provider);
+   let text=o.results?.[goal]??'ok';
+   if(o.manual)text=await new Promise<string>((resolve,reject)=>gates.set(goal,{resolve:(x)=>resolve(x??text),reject}));
+   else await sleep(o.delay??5);
+   finished.push(goal);return {text,sessionId:'s',usage:{input:1000,output:100,requests:1,source:'reported'}};
+  }finally{active--;activeBy[input.provider]!--;gates.delete(goal);}
+ };
+ const config=schema.parse({schedulerMode:'adaptive',maxAgents:5,providerConcurrency:2,minFreeMemoryMb:512,agentMemoryMb:256,maxCpuRatio:.85,quotaTtlMs:1000,maxRetries:1,quotaRetries:1,quotaPostCallMinMs:0,quotaMinReadMs:0,modelCapabilities:DECLARED,adaptiveStarvationMs:60000,...o.config});
+ const state={quota:o.quota??(()=>[...pq('claude'),...pq('codex'),...pq('antigravity')])};
+ const make=(cfg=config)=>new Coordinator(store,cfg,o.caps??[claude,codex,agy],data,executor as any,async()=>state.quota(),()=>({...res}));
+ const coordinator=make();
+ const self:any={};
+ const payload=(id:string)=>JSON.parse(store.get(id)!.payload);
+ const events=(id:string,type:string)=>store.events(id).filter((e:any)=>e.type===type).map((e:any)=>JSON.parse(e.payload));
+ const statuses=(id:string)=>Object.fromEntries(store.nodes(id).map(n=>[n.key,n.status]));
+ const api={dir,cwd,data,store,coordinator,res,state,/** a second coordinator over the SAME store/executor with other configuration (e.g. rollback to batch mode) */coordinatorWith:(over:Record<string,unknown>)=>make(schema.parse({...config,...over})),started,gates,finished,calls,config,payload,events,statuses,
+  get peak(){return peak;},maxBy,get active(){return active;},
+  /** resolves the agent whose goal equals `goal` (optionally with a side effect that runs first) */
+  finish:(goal:string,text?:string)=>{const g=gates.get(goal);if(!g)throw new Error('no running agent for goal: '+goal+' (running: '+[...gates.keys()].join(', ')+')');g.resolve(text);},
+  fail:(goal:string,e:Error)=>gates.get(goal)!.reject(e),
+  running:()=>[...gates.keys()],
+  run:(prompt='Do the work',c=cwd)=>{const id=store.submit(prompt,c);return {id,done:coordinator.tick()};},
+ };
+ Object.assign(self,api);return api;
+}

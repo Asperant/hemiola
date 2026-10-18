@@ -107,6 +107,14 @@ Uygun sağlayıcı yoksa görev `WAITING_FOR_QUOTA` olur; reset veya artan aral�
 
 `orchestrator retry <id>` yalnızca durumu yeniden kuyruğa alır. Önce dosyaları/yan etkileri inceleyin; checkpoint hâlâ uyuşmuyorsa tekrar bloklanabilir. Başarısız testte sınırlı düzeltme döngüsü, ardından güvenli Git rollback uygulanır.
 
+## Adaptive çok-ajanlı mod (opt-in)
+
+`"schedulerMode": "adaptive"` (varsayılan `batch`; mevcut yapılandırmalar aynen geçerli ve davranış değişmez) görev yürütmesini **olay tabanlı dinamik ajan havuzuna** çevirir: batch bariyeri yoktur, bir ajan bitince sonucu doğrulanır, kapsam/dosya kilidi ve sağlayıcı kapasitesi serbest kalır, bağımlılıklar yeniden değerlendirilir ve hazır iş **diğer ajanları beklemeden** başlar. Aynı anda kaç ajan çalışacağı sabit değildir: RAM, CPU, sağlayıcı başına eşzamanlılık, 5 saatlik/haftalık kota, rezervasyonlar ve dosya sahipliğinden hesaplanır (`maxAgents` bu modda kullanılmaz; isteğe bağlı üst sınır `adaptiveMaxAgents`). Sağlayıcı başına eşzamanlılık da dinamiktir (`providerPolicy.<sağlayıcı>.maxConcurrency` teknik tavan; rate-limit'te yarıya iner, koşullar düzelince adım adım artar; kullanıcı tarafından kapatılan sağlayıcı asla otomatik açılmaz; abonelik yoksa ücretli API'ye geçilmez). Plan; deterministik kalite kontrolünden geçer (tekrar/gereksiz bağımlılık/aşırı parçalama), çalışırken `ORCHESTRATOR_EXPANSION` önerisiyle veya lider devamıyla bütçeli ve atomik genişleyebilir. Dosya çakışması: kapsamlar kanonikleştirilir (symlink), aynı/çakışan dosyaya yazan ajanlar sıralanır, değişikliğin sahibi çalışan ajanların kapsamlarından türetilir; sahibi kanıtlanamayan değişiklik kabul edilmez (görev BLOCKED, `scope_violation`). Ayrıntı, sınırlamalar ve geri dönüş: [docs/adaptive-orchestration.md](docs/adaptive-orchestration.md).
+
+```json
+{ "schedulerMode": "adaptive", "providerPolicy": { "claude": {"maxConcurrency": 3}, "codex": {"maxConcurrency": 3}, "antigravity": {"maxConcurrency": 2} }, "adaptiveMaxAgents": 12 }
+```
+
 ## Git ve yetkiler
 
 Ajanlar gerçek `cwd` içinde tam kullanıcı yetkisiyle çalışır; worktree/container/sandbox açılmaz. Ayarlar yalnızca bu oturumlara uygulanır. Codex wrapper `-a never`, SDK `danger-full-access`; Claude/agy gözetimsiz izin seçeneklerini kullanır. API billing anahtarları worker ortamından çıkarılır; mevcut abonelik oturumları kullanılır.

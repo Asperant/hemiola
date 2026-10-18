@@ -1,0 +1,115 @@
+# Adaptive multi-agent orchestration — technical report
+
+Status: implemented on branch `feat/adaptive-multi-agent` (based on `4aff996`). **Opt-in**: the default `schedulerMode` is `batch` and the batch scheduler is unchanged. Nothing described here runs until `"schedulerMode": "adaptive"` is set in `config.json` and the services are restarted.
+
+## 1. What was examined and what was kept
+
+| Area | Finding in the previous design | Decision |
+|---|---|---|
+| `coordinator.ts` execution loop | `readyNodes(nodes, maxAgents)` → `planParallelism` → one `Promise.allSettled` **batch**; the next batch starts only after *every* agent of the batch finished (barrier); scope check once per batch with a global before/after manifest | Kept as `batch` mode. Adaptive mode replaces the loop with an event-driven pool (`src/adaptive/pool.ts`). |
+| `parallelism.ts` | `slots = min(resources, quota, ready, maxAgents)` — a fixed `maxAgents` constant; CPU slots were scaled by `maxAgents` | New `adaptiveCapacity()`; `maxAgents` is **not** used in adaptive mode. |
+| `scheduler.ts` | sort by `priority` only; read-only and writing nodes never share a batch | Replaced (adaptive) by critical-path + priority + aging ranking and a per-file conflict table. |
+| `planner.ts` | fixed 24-node schema limit, no acceptance criterion, no plan review | `parsePlan(text,{maxNodes})` (24 stays the batch limit), `acceptance`, `remainingWork`, deterministic plan review. |
+| `router.ts` / `selection.ts` | task-aware routing with verified capability tiers, effort control, cost, history — good | Kept. Added: planner-complexity cross-check, escalation boost, over-qualification penalty (adaptive only). |
+| `file-locks.ts` | one project-wide `*` lock per task | Kept (a task owns its project). Intra-task file ownership is new (`src/adaptive/scopes.ts`). |
+| `quota-guard.ts` | atomic reservations, persisted, per scope/group, 5 % / weekly rules | Unchanged and still the single place where quota is reserved. |
+| `task-store.ts` | nodes persisted, events append-only | Added `claimNode` (atomic READY→RUNNING) and `expandGraph` (atomic transactional graph growth). **No schema migration.** |
+| crash recovery | `RUNNING` nodes → `READY` only if the project fingerprint equals the last checkpoint, otherwise BLOCKED | Unchanged and used by adaptive mode. |
+
+## 2. Architecture
+
+```
+tick → run(task) ─ planning (leader) ─ plan review (adaptive) ─ execution ─ verification ─ commit ─ final answer
+                                         │                         │
+                                  analyzePlan()           AdaptiveRunner.execute()
+                                                               │  loops while remainingWork
+                                                               ▼
+                                                         AgentPool.run()
+                                          wakes on: start, EVERY agent completion
+                              pump(): ready nodes ─ rank ─ file-conflict filter ─ capacity ─ claim ─ start
+                              settle(): ownership check ─ accept/reject ─ expansion ─ release
+```
+
+* **No batch barrier, no polling.** `AgentPool` sleeps on a promise that is resolved by an agent completion. When an agent finishes, it is settled synchronously (result accepted or rejected, file claims and provider slot released), dependencies are re-evaluated and every node that can run *now* is started — while the other agents keep running.
+* **No node count.** The number of agents at any moment is whatever resources, provider capacity, quota and file ownership allow; it rises and falls during the run (`pool.history` is recorded for the panel).
+* The engine (`pool.ts`) is host-injected and deterministic; the coordinator-specific parts live in `runner.ts`.
+
+## 3. Agent capacity (`adaptiveCapacity`)
+
+`newSlots = min(memorySlots, cpuSlots, quotaSlots, startable, operatorCap)`
+
+* `memorySlots = ⌊(freeRAM − minFreeMemoryMb − young·agentMemoryMb) / agentMemoryMb⌋` — free RAM (`MemAvailable`) already contains the memory of running agents, so only *new* agents are counted; agents started less than 2 s ago (`young`) are reserved explicitly because their memory is not visible yet.
+* `cpuSlots = ⌊(maxCpuRatio − cpuRatio) · cores / adaptiveAgentCpuCores⌋ − young` (default 0.25 core per I/O-bound agent). Above the ceiling → 0. Unknown core count → at most one agent.
+* `quotaSlots = Σ providerHeadroom` — per provider: free concurrency (its own dynamic limit, §6) bounded by 5 h headroom (`remaining − stop − reserved` / estimate) and by the weekly window; unknown/ineligible provider → 0. Minus `young` (their provider slot is not taken yet).
+* `operatorCap` = optional `adaptiveMaxAgents` (total running agents). **There is no default cap**; `maxAgents` is ignored in adaptive mode.
+* Any non-finite measurement ⇒ 0 new agents (conservative) and the reason is recorded.
+* Proof that more than five agents run: with three providers at 2 calls each the capacity is 6 and six agents run at once; with `providerPolicy.*.maxConcurrency = 4` twelve do (tests *büyük görevde 5'ten fazla…*, *…12 ajan*).
+
+## 4. Smart sub-task creation (deterministic plan review, no extra model call)
+
+The planner prompt (adaptive) tells the leader: a small task is **one** node; split only for different files/components that can run in parallel or for an independent review; every node needs goal, disjoint scopes and an `acceptance` criterion; very large work may be planned in phases (`remainingWork`).
+
+`analyzePlan` then checks the plan without a model call: duplicates (similar goal + overlapping scope + same read-only flag → later node dropped, dependants re-pointed), redundant transitive dependency edges (removed), cycles (rejected), over-wide `*` scopes, vague/short goals and missing acceptance (warnings; **errors** with `adaptiveStrictPlan`), overlapping unordered scopes (reported; the scheduler serialises them), tiny nodes, and **over-splitting**: a chain `A → B` of small (complexity ≤ 2) writing nodes of the same kind where B only follows A and A has no other dependant is merged into one agent (≤ 3 per node; read-only review nodes, hard nodes and fan-in/fan-out are never merged). Every change is recorded in a `plan_quality` event.
+
+## 5. Dynamic task graph
+
+* **Proposal**: an accepted node may end its answer with an `ORCHESTRATOR_EXPANSION` JSON block (new analysis/fix/test nodes, optional `before` edges), and the leader is asked **once per phase** to continue a plan that declared `remainingWork`.
+* **Validation (`validateExpansion`)**: budgets (`adaptiveMaxExpansions`, `adaptiveMaxExpansionNodes`, `adaptiveMaxNodes`), depth ≤ 2 (a node created by expansion may expand once more, no unbounded recursion), keys unique, dependencies exist, scopes **inside the envelope of the original plan** (never beyond what the user's request was decomposed into), no commit/push work, no duplicate of an existing node, no cycle (including `before` edges), `before` targets must still be `READY`.
+* **Application**: `Store.expandGraph` re-validates against the rows inside one SQLite transaction and writes all nodes/edges or none. Completed nodes are never modified. Events: `plan_expanded` / `plan_expansion_rejected`.
+* **Budgets** for the whole task: wall time (`adaptiveTaskBudgetMs`), tokens (`adaptiveTaskTokenBudget`; provider-reported where available, local estimate only for calls without a report), expansions. Exhaustion stops admission, keeps completed work, and ends the task `BLOCKED` with an explicit message (never retried automatically).
+
+## 6. Scheduling, model/provider selection, provider concurrency
+
+* **Ranking**: `score = criticalPathSeconds + 2·priority + aging(≤30)`; nodes waiting longer than `adaptiveStarvationMs` outrank everything and, if blocked by running writers, nothing that would extend their wait may start (starvation guard).
+* **Selection** (per node, per call): minimum capability first (tier + effort), then cost/quality/latency among those that qualify. Added in adaptive mode: the planner's complexity is cross-checked against task type/scope/wording (raised when far below, limited when far above); an option stronger than required is penalised; escalation after a *classified* failure.
+* **Failure classes** (`escalation.ts`): quota, transient, auth, insufficient_model, tool, test_failure, code, scope, unknown. Only insufficient_model/test_failure/code escalate, one step at a time: same model first → effort +1 → effort max → tier +1. Quota/transient/auth/tool/scope never change the model.
+* **Provider concurrency (`provider-capacity.ts`)**: every provider has its own *ceiling* (`providerPolicy.<p>.maxConcurrency`, default = the legacy `providerConcurrency`, never unlimited, hard max 32) and a *current limit* that moves inside it: halved on a rate limit, −1 after two consecutive transient failures, halved under CPU/RAM pressure, and raised **one step at a time** after a quiet period with successes. States are kept apart: `ready`, `degraded`, `rate_limited`, `quota_exhausted` (temporary), `auth_error`, `no_subscription`, `disabled_by_user`, `unavailable`. A provider disabled by the operator (`providerPolicy.<p>.enabled=false` or a stored flag) is never re-enabled automatically; a missing subscription is never answered with a paid-API fallback (provider processes get no API keys at all). Quota can never lift a provider above its ceiling. One provider's trouble does not change another's capacity. State is persisted in `provider_state`.
+
+## 7. File conflicts and file integrity
+
+1. **Claims** (`scopes.ts`): each node claims canonical, project-root-relative paths. Symlinked components are resolved (aliases conflict); a link that leaves the project makes the claim *exclusive* (runs alone).
+2. **Conflict rule**: write/write and read/write overlaps (path prefix) never run together; read/read may. A waiting node starts on the *current* file state.
+3. **Ownership instead of a global diff** (`Ledger`): while several agents run, a changed file is attributed from the claims of the agents that were running, not from "everything that changed". A change inside exactly one running writer's claim belongs to it and is accepted when *that* node settles; a change owned by a node still running is deferred (never blamed on the node that happens to finish first); a change with **no provable owner** (outside every claim, only inside a read-only node's claim, in overlapping claims, or an identical file moving from one agent's scope into another's) is a violation.
+4. **On a violation**: `scope_violation` event (candidates, `attribution: certain|ambiguous`, reasons, ≤ 20 relative paths with added/modified/deleted), none of the candidate nodes is accepted (they return to `READY`), no new agent starts, running agents finish, the task becomes `BLOCKED`. Nothing is deleted or rolled back silently. The existing batch-mode `scope_violation` check is unchanged.
+5. **What this cannot prove** (stated, not hidden): logical claims do not prove authorship. A change made *inside* a running agent's own claim by someone else (the user, a background process) is indistinguishable from the agent's own work; an agent that writes into the claim of *another running* agent (and not as a recognisable move of existing content) is attributed to that other agent. Both are mitigated by disjoint claims, move detection and the acceptance check, not eliminated. Decisions that need certainty (`*`, escaping symlinks) run alone.
+6. Rollback and verification happen only after the pool has drained, so they never overlap active writes. A failed agent never reverts another agent's accepted work.
+
+## 8. Persistence and recovery
+
+* A node is *claimed* with one conditional `UPDATE … WHERE status='READY'` (`claimNode`) — it cannot start twice. Provider success keeps the node `RUNNING`; it becomes `COMPLETED` only after settle (ownership check) — so a crash never leaves an unchecked `COMPLETED`.
+* Each acceptance writes a checkpoint (fingerprint, node, session). After a crash `recover()` (unchanged) turns `RUNNING` nodes back into `READY` **only** if the project fingerprint equals the checkpoint; otherwise the task is `BLOCKED` ("ambiguous effects"). Completed nodes are never re-run. Quota reservations are persisted and restored as before.
+* Pause/cancel: admission stops at once, running agents finish and are settled, then the request is applied at that safe boundary; resume continues with the remaining nodes exactly once.
+* Limitation: because several agents write concurrently, a crash *during* a run usually changes files after the last checkpoint, so recovery will usually block for manual reconciliation instead of guessing.
+
+## 9. Panel
+
+Task detail gains: live pool card (active agents with provider/model/effort, ready, waiting by reason — files / capacity / starvation guard / dependencies —, completed/total, dynamic nodes, peak, capacity decision, per-provider capacity table, active-agent history), model-call table (task/node/provider/model/effort/duration, **reported and estimated tokens separate**, no cache figures), dynamic nodes and rejected proposals, plan quality summary, model-selection reasons and escalations. `model_call` events exist in batch mode too. No extra model calls are made for telemetry.
+
+## 10. Configuration (all optional; existing files stay valid)
+
+`schedulerMode` (`batch` default | `adaptive`), `adaptiveMaxAgents` (optional operator ceiling), `adaptiveAgentCpuCores` (0.25), `adaptiveMaxNodes` (60), `adaptiveMaxExpansions` (3), `adaptiveMaxExpansionNodes` (8), `adaptiveTaskBudgetMs` (4 h), `adaptiveTaskTokenBudget` (5 M), `adaptiveStarvationMs` (120 s), `adaptiveOptimizePlan` (true), `adaptiveStrictPlan` (false), `providerPolicy` (`{claude:{enabled,maxConcurrency},…}`), `adaptiveProviderCooldownMs` (60 s), `adaptiveProviderRecoveryMs` (120 s). `maxAgents=5` and `providerConcurrency=2` keep their meaning in batch mode; in adaptive mode `providerConcurrency` is only the default ceiling per provider.
+
+## 11. Known limitations
+
+* One task runs at a time (the service loop is unchanged); the pool is per task.
+* Memory per agent is a configured estimate (`agentMemoryMb`), not measured per process.
+* Technical concurrency ceilings of the provider CLIs are not discoverable; they are configured (default 2). Raising them is the operator's decision.
+* The attribution limits in §7.5; expansion proposals come from model output (validated, bounded, but model-originated).
+* Not exercised against live providers (see the test report): the whole suite uses mocks.
+
+## 12. Deployment and rollback plan
+
+1. Merge the branch, `npm run build`, restart the services (with a backup of `dist/`, units and the SQLite database — see the previous deployment reports). The default mode stays `batch`, so a restart alone changes nothing.
+2. Enable per installation by adding `"schedulerMode":"adaptive"` (and, if wanted, `providerPolicy`/`adaptiveMaxAgents`) to `~/.config/ai-orchestrator/config.json`; restart.
+3. First live run: a task with 2–3 independent nodes; watch the panel pool card; confirm no `scope_violation` for clean work.
+4. Rollback: set `"schedulerMode":"batch"` (or remove the key) and restart — no data migration exists; tasks started in adaptive mode keep their persisted nodes/events and can be resumed in batch mode (batch mode ignores `payload.pool`/`payload.adaptive`; nodes left `RUNNING` are reset to `READY` by `recover()`). A full rollback is the previous `dist/` backup.
+
+## 13. Test evidence (real command output: `reports/evidence/adaptive-orchestration-tests.txt`)
+
+* `npm run typecheck` exit 0, `npm run build` exit 0, `npm test` exit 0 — **378 tests, 378 pass, 0 fail, 0 skipped** (Node v24). Previous gate 292; **86 new tests** in `adaptive-pool`, `adaptive-coordinator` (1–4), `adaptive-panel`, `adaptive-units`, `adaptive-provider-capacity` and `panel`.
+* The critical case — agent A (fast), B (slow), C (independent, ready), capacity 2 — is proven at engine level (`pool.test`: *critical…*) and through the real coordinator (`KRİTİK…`): A and B start, A finishes, **C starts while B is still running**, B is never waited for. Agents are manually controlled promises, resources/quota are mocks, so the test does not depend on machine load or wall-clock timing.
+* More than five agents: 6 at once (3 providers × 2), 12 with raised provider ceilings; fewer under low RAM or high CPU and growth back when resources return; refill of exactly one agent per completion with capacity 3.
+* File safety: same file / parent directory / symlink alias serialised; read-only vs writer; independent files parallel; stray, deleted, moved (rename across scopes) and user-edited files make the task `BLOCKED` with a `scope_violation` event (certain vs ambiguous attribution) and none of the candidate nodes accepted; interleaved legitimate writes (incl. subdirectories) produce no false positive; failed agent does not undo a sibling's accepted work; waiting agent starts on the current file state.
+* Repetition: the 85 adaptive tests ×30 sequential runs, the whole suite ×2 under CPU burn and ×12 in parallel: all green. Mutation checks (barrier restored, ownership check off, file conflicts off, global provider constant, no envelope) each turn tests red.
+* Race/deadlock review: the pool is single-threaded JavaScript; `settle` is synchronous so completions cannot interleave; wake-ups use a promise captured *before* each pump (no lost wake-up; 40 simultaneous completions test); nodes that cannot start are *held* until another agent finishes (no spin) and an idle pool with only held nodes ends as `waiting` (task-level wait), so there is no state in which nothing runs and nothing is scheduled to be re-examined; synchronous throws in `run`/`settle` become a fatal end after the others drained.
+* Not proven: behaviour against the live provider CLIs, real concurrent provider sessions, and a real power-loss recovery. The first live use should be a small multi-node task (§12).

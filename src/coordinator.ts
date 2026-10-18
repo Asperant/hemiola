@@ -7,7 +7,7 @@ import {Store,type Task} from './queue/task-store.js';
 import {FileLocks} from './execution/file-locks.js';
 import {GitManager,type Baseline} from './execution/git-manager.js';
 import {FileSnapshotManager,saveManifest,loadManifest,type RollbackResult} from './execution/file-snapshot.js';
-import {fingerprint,manifest} from './execution/checkpoints.js';
+import {fingerprint,fingerprintOf,manifest} from './execution/checkpoints.js';
 import {verify,projectChecks} from './execution/verifier.js';
 import {Memory} from './memory/memory.js';
 import {parsePlan,planningPrompt} from './planner.js';
@@ -17,30 +17,26 @@ import {QuotaGuard,ALL_SCOPE,type QuotaScope} from './quota/quota-guard.js';
 import {classifyTask,requirements as requirementsOf,type TaskProfile,type ModelOverride} from './selection.js';
 import {planParallelism,type ProviderLoad} from './parallelism.js';
 import {ensureTool,type ToolOutcome} from './tools/tool-installer.js';
-import {usageRecords,recordUsage} from './quota/usage-ledger.js';
+import {usageRecords,recordUsage,taskTokenUsage} from './quota/usage-ledger.js';
 import {readQuota,type Snapshot,type Provider} from './quota/cclimits-adapter.js';
 import {sampleResources,type Resources} from './resources/resource-monitor.js';
 import {execute,type Executor,type Reply} from './claw/claw-client.js';
 import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
 import {redact} from './security.js';
-const MAX_VIOLATION_PATHS=20;
-/** A repository-relative path made safe for an event record: normalised, never absolute, no control characters, bounded, secret-looking text redacted. */
-export function safeRelativePath(p:string):string{const n=normalize(p.split(sep).join('/')).replace(/[\u0000-\u001f\u007f]/g,'?');if(!n||isAbsolute(n)||n==='..'||n.startsWith('../'))return '[unsafe path]';return redact(n.length>240?n.slice(0,237)+'...':n);}
-export type ScopeViolationRecord={taskId:string;nodes:string[];allowedScopes:string[];files:{path:string;change:'added'|'modified'|'deleted'}[];total:number;truncated:boolean};
-/** Structured, bounded record of a batch scope violation: relative paths and change kinds only (no contents, no absolute paths). */
-export function scopeViolationRecord(taskId:string,nodes:string[],allowedScopes:string[],outside:{path:string;change:'added'|'modified'|'deleted'}[]):ScopeViolationRecord{
- const sorted=[...outside].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
- return {taskId,nodes:nodes.slice(0,50),allowedScopes:[...new Set(allowedScopes.map(safeRelativePath))].slice(0,50),files:sorted.slice(0,MAX_VIOLATION_PATHS).map(f=>({path:safeRelativePath(f.path),change:f.change})),total:sorted.length,truncated:sorted.length>MAX_VIOLATION_PATHS};
-}
-export function scopeViolationMessage(r:ScopeViolationRecord):string{const shown=r.files.slice(0,5).map(f=>`${f.path} (${f.change})`).join(', ');return `Provider wrote outside assigned batch file scopes; automatic commit blocked: ${r.total} path(s) outside the allowed scopes${shown?` (${shown}${r.total>5?', ...':''})`:''}; see the scope_violation event`;}
+import {AdaptiveRunner,NoCapacity,BudgetExceeded,type RNode} from './adaptive/runner.js';
+import {analyzePlan,type PNode} from './adaptive/plan-quality.js';
+import {classifyFailure,nextBoost,NO_BOOST} from './adaptive/escalation.js';
+import {ProviderCapacity,classifyProviderFailure,resourcePressure} from './adaptive/provider-capacity.js';
+import {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord} from './adaptive/violations.js';
+export {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord};
 export class Deferred extends Error{}
 export class ControlStop extends Deferred{}
 function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());}catch{return realpathSync(cwd);}}
 function projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd));}
 export class Coordinator {
- private locks:FileLocks;private memory:Memory;private quota:Snapshot[]=[];private providerActive=new Map<Provider,number>();private guard:QuotaGuard;readonly instance=randomUUID();private quotaErrors=new Map<Provider,string>();private readState=new Map<Provider,{lastRead:number;blockedUntil:number;errorStreak:number;quotaAt:number;inflight:Promise<'ok'|'error'>|null}>();private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
- constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader:(providers:Provider[])=>Promise<Snapshot[]>=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent},{open:r=>this.store.reservationOpen({instance:this.instance,...r}),close:(id,status)=>this.store.reservationClose(id,status)});}
+ private locks:FileLocks;private pcap:ProviderCapacity;private pressureAt=0;private pressureValue=1;private memory:Memory;private quota:Snapshot[]=[];private providerActive=new Map<Provider,number>();private guard:QuotaGuard;readonly instance=randomUUID();private quotaErrors=new Map<Provider,string>();private readState=new Map<Provider,{lastRead:number;blockedUntil:number;errorStreak:number;quotaAt:number;inflight:Promise<'ok'|'error'>|null}>();private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolInflight=new Map<string,Promise<ToolOutcome>>();private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
+ constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader:(providers:Provider[])=>Promise<Snapshot[]>=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.pcap=new ProviderCapacity({now:()=>Date.now(),defaultCeiling:config.providerConcurrency,policy:p=>config.providerPolicy[p as Provider],userDisabled:p=>!!store.provider(p as Provider).disabledByUser,load:p=>store.provider(p as Provider).capacity,save:(p,st)=>{const cur=store.provider(p as Provider);if(JSON.stringify(cur.capacity)!==JSON.stringify(st))store.setProvider(p as Provider,{...cur,capacity:st});},tuning:{cooldownMs:config.adaptiveProviderCooldownMs,recoverAfterMs:config.adaptiveProviderRecoveryMs}});this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent},{open:r=>this.store.reservationOpen({instance:this.instance,...r}),close:(id,status)=>this.store.reservationClose(id,status)});}
  private overrides():Record<string,ModelOverride>{return {...Object.fromEntries(Object.entries(this.config.modelTiers).map(([m,tier])=>[m,{tier}])),...this.config.modelCapabilities};}
  private get quotaError(){return this.quotaErrors.size?[...this.quotaErrors.values()].join('; '):null;}
  private rs(p:Provider){let st=this.readState.get(p);if(!st){st={lastRead:0,blockedUntil:0,errorStreak:0,quotaAt:0,inflight:null};this.readState.set(p,st);}return st;}
@@ -136,7 +132,8 @@ export class Coordinator {
   const base=classifyTask(task.prompt,{});
   if(role==='plan')return {kind:'plan',complexity:Math.max(2,Math.min(4,base.complexity)),reasons:[`planning a ${base.kind}/c${base.complexity} request`],source:'heuristic'};
   if(role==='final')return {kind:'summarize',complexity:Math.max(1,Math.min(3,base.complexity-1)),reasons:['final output formatting is summarization work'],source:'heuristic'};
-  return classifyTask(node?.goal||task.prompt,{kind:node?.kind,complexity:node?.complexity,effort:node?.effort,scopeCount:node?.scopes?.length,readOnly:node?.readOnly});
+  const adaptive=this.config.schedulerMode==='adaptive';
+  return classifyTask(node?.goal||task.prompt,{kind:node?.kind,complexity:node?.complexity,effort:node?.effort,scopeCount:node?.scopes?.length,readOnly:node?.readOnly,boost:node?.boost,...(adaptive?{crossCheck:true,wholeProject:!!node?.scopes?.includes('*')&&!String(node?.key||'').startsWith('repair-')}:{})});
  }
  /** Refresh stale/unknown/error quota before a call: bounded retries, then the gate decides (unknown is never assumed available). */
  private async ensureQuota(){
@@ -162,42 +159,88 @@ export class Coordinator {
  }
  /** Capacity view per provider: the most permissive quota pool (Antigravity group) that is currently usable; calls themselves are gated per model scope. */
  private providerLoads():ProviderLoad[]{
-  const now=Date.now();return this.caps.map(c=>{const usable=c.available&&c.fullAccess&&c.health!=='unavailable'&&this.state(c.provider).blockedUntil<=now;
+  const now=Date.now();return this.caps.map(c=>{const pst=this.adaptive?this.pcap.status(c.provider):null;const usable=c.available&&c.fullAccess&&c.health!=='unavailable'&&this.state(c.provider).blockedUntil<=now&&(!pst||['ready','degraded','rate_limited'].includes(pst.status));
    const scopes:QuotaScope[]=this.guard.groups(c.provider,this.quota).map(g=>({key:g,group:g,verified:true,reason:'group capacity view'}));if(!scopes.length)scopes.push(ALL_SCOPE);
    const verdicts=scopes.map(sc=>this.guard.verdict(c.provider,this.quota,now,1,sc));
    const v=verdicts.filter(x=>x.allowed).sort((a,b)=>(b.projected??b.remaining??0)-(a.projected??a.remaining??0))[0]??verdicts[0]!;
    const w=v.windows.seven_day;
-   return {provider:c.provider,eligible:usable&&v.allowed,state:usable?v.state:'unavailable',remaining:v.remaining,estimate:v.estimate,reserved:v.reserved,weeklyRemaining:w.remaining,weeklyEstimate:w.estimate,weeklyReserved:w.reserved,weeklyStop:this.config.quotaWeeklyStopPercent,inFlight:this.providerActive.get(c.provider)||0,concurrency:this.config.providerConcurrency,reason:v.reason};});
+   return {provider:c.provider,eligible:usable&&v.allowed,state:usable?v.state:(pst&&!['ready','degraded','rate_limited'].includes(pst.status)?pst.status:'unavailable'),remaining:v.remaining,estimate:v.estimate,reserved:v.reserved,weeklyRemaining:w.remaining,weeklyEstimate:w.estimate,weeklyReserved:w.reserved,weeklyStop:this.config.quotaWeeklyStopPercent,inFlight:this.providerActive.get(c.provider)||0,concurrency:this.providerLimit(c.provider),reason:usable?v.reason:(pst?.reason||v.reason)};});
+ }
+ /** The instructions an agent receives. The adaptive scheduler adds the acceptance criterion, tells the agent other agents work next to it, and describes the ORCHESTRATOR_EXPANSION proposal block; batch mode output is unchanged. */
+ nodePrompt(task:Task,node:any,nodes:any[],toolNotes:string,adaptive=false):string{
+  const lastHandoff=this.store.db.prepare('SELECT payload FROM handoffs WHERE task_id=? ORDER BY id DESC LIMIT 1').get(task.id) as any;const history=lastHandoff?JSON.parse(lastHandoff.payload):null;
+  const base=`Work in the actual cwd ${task.cwd}. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. ${node.readOnly?'Read-only task; do not modify files.':'Write only inside scopes: '+JSON.stringify(node.scopes)}. Do not delegate additional agents. Inspect current files and diff before continuing. Original user request:\n${task.prompt}\nSubtask:\n${node.goal}\nCompleted prerequisite results:\n${JSON.stringify(nodes.filter(n=>node.dependsOn.includes(n.key)).map(n=>({key:n.key,result:n.result})))}\nProject memory:\n${this.memory.retrieve(task.cwd,task.prompt+' '+node.goal)}\nHandoff context:\n${JSON.stringify(history||null)}\nReturn a factual result and actual tests; final formatting is handled later.${toolNotes}`;
+  if(!adaptive)return base;
+  return base+`\nAcceptance criterion for this subtask: ${node.acceptance||'not stated: deliver exactly what the subtask goal names and report what you verified'}.\nOther agents may be working in the same directory at the same time on OTHER files: touch nothing outside your scopes, and do not create or delete files outside them (including caches, logs and temp files). If you discover that ADDITIONAL work is required beyond this subtask (a new analysis, a fix, an extra test), do NOT do it: finish your own subtask and append at the very end of your answer a block \`ORCHESTRATOR_EXPANSION\` followed by JSON {"reason":"why","nodes":[{"key":"short-key","goal":"concrete goal","dependsOn":[],"scopes":["relative/path"],"readOnly":false,"acceptance":"..."}]}; the orchestrator validates it and may schedule it. Omit the block when nothing extra is needed.`;
+ }
+ /** Adaptive mode: deterministic plan quality control (no model call). Safe repairs are applied and recorded; hazards that cannot be repaired block the plan. */
+ private reviewPlan(task:Task,plan:ReturnType<typeof parsePlan>):ReturnType<typeof parsePlan>{
+  const report=analyzePlan(plan.nodes as PNode[],{maxNodes:this.config.adaptiveMaxNodes,optimize:this.config.adaptiveOptimizePlan,strict:this.config.adaptiveStrictPlan});
+  this.store.event(task.id,'plan_quality',{before:plan.nodes.length,after:report.nodes.length,findings:report.findings.slice(0,40).map(f=>({code:f.code,severity:f.severity,nodes:f.nodes.slice(0,6),message:f.message,fixed:!!f.fixed})),merged:report.merged,droppedDuplicates:report.dropped,removedEdges:report.removedEdges.slice(0,30),valid:report.valid});
+  if(!report.valid)throw new Error('Plan rejected by quality control: '+report.findings.filter(f=>f.severity==='error').map(f=>f.message).join('; ').slice(0,600));
+  return {...plan,nodes:report.nodes as typeof plan.nodes};
+ }
+ get adaptive(){return this.config.schedulerMode==='adaptive';}
+ /** Resource pressure factor (cached ~1s so capacity questions do not re-read /proc every time). */
+ private pressure():number{const now=Date.now();if(now-this.pressureAt>1000){this.pressureAt=now;this.pressureValue=resourcePressure(this.sampler(),this.config);}return this.pressureValue;}
+ /** Concurrent calls a provider may have now. Batch mode: the global providerConcurrency, exactly as before. Adaptive mode: the provider's own dynamic limit. */
+ providerLimit(p:Provider):number{return this.adaptive?this.pcap.limit(p,this.pressure()):this.config.providerConcurrency;}
+ providerCapacityReport(){return this.caps.map(c=>this.pcap.describe(c.provider,this.providerActive.get(c.provider)||0,this.pressure()));}
+  /** Adaptive execution phase: runs the event-driven agent pool. Returns true when the task must stop here (waiting / paused / cancelled). */
+ private async runAdaptive(task:Task):Promise<boolean>{
+  const root=projectRoot(task.cwd);
+  const runner=new AdaptiveRunner({store:this.store,config:this.config,task,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:this.sampler,providerLoads:()=>this.providerLoads(),manifest:()=>manifest(root),
+   buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted}),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
+   checkpoint:(extra,m)=>this.store.checkpoint(task.id,{fingerprint:m?fingerprintOf(m):projectFingerprint(task.cwd),phase:'execution',...extra}),
+   avgLatencyMs:()=>{const v=this.caps.map(c=>this.state(c.provider).avgLatencyMs).filter((x):x is number=>typeof x==='number'&&x>0);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;},
+   tokensUsed:()=>taskTokenUsage(this.store.db,task.id).total,providerCapacity:()=>this.providerCapacityReport()});
+  await this.ensureQuota();
+  const res=await runner.execute();
+  if(res.kind==='done')return false;
+  const payload=JSON.parse(this.store.get(task.id)!.payload);
+  if(res.kind==='control'){this.checkControl(task);return true;}
+  this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});
+  this.store.event(task.id,'parallelism_decision',{mode:'adaptive',slots:0,limiting:res.resource?'resources':'quota',reason:res.reason});
+  if(res.resource){this.store.patch(task.id,'WAITING_FOR_RESOURCES',{...payload,waitReason:res.reason},Date.now()+10000);return true;}
+  this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:res.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,res.uncertain,this.config.quotaWeeklyStopPercent));
+  return true;
+ }
+ /** One record per provider call linking task, node, provider, model, effort, timing and token usage. Provider-reported and locally estimated tokens stay separate; nothing is invented (no cache data exists, so none is shown). */
+ private modelCallEvent(task:Task,node:any|undefined,role:string,callId:string,call:{provider:string;model?:string;effort?:string},startedAt:number,outcome:'completed'|'failed',recs:ReturnType<typeof usageRecords>,errorClass?:string){
+  const reported=recs.find(r=>r.source==='reported'),est=recs.find(r=>r.source==='estimated');const endedAt=Date.now();
+  this.store.event(task.id,'model_call',{taskId:task.id,node:node?.key||role,nodeId:node?.id||null,role,callId,provider:call.provider,model:call.model||null,effort:call.effort||null,startedAt,endedAt,durationMs:endedAt-startedAt,outcome,...(errorClass?{errorClass}:{}),usage:{reported:reported?{input:reported.input,output:reported.output,requests:reported.requests}:null,estimated:est?{input:est.input,output:est.output,method:est.method}:null}});
  }
  private async prepareTools(task:Task,node:any):Promise<string>{
   let notes='';
   for(const name of node.tools||[]){
    let outcome=this.toolCache.get(name);
-   if(!outcome||(outcome.status!=='present'&&outcome.status!=='installed'&&Date.now()-(this.toolCacheAt.get(name)||0)>600000)){outcome=await this.ensure(name,{ledger:this.store,toolsDir:join(this.data,'tools')});this.toolCache.set(name,outcome);this.toolCacheAt.set(name,Date.now());
+   if(!outcome||(outcome.status!=='present'&&outcome.status!=='installed'&&Date.now()-(this.toolCacheAt.get(name)||0)>600000)){/* concurrent agents asking for the same tool share ONE check/installation */let pending=this.toolInflight.get(name);if(!pending){pending=this.ensure(name,{ledger:this.store,toolsDir:join(this.data,'tools')});this.toolInflight.set(name,pending);void pending.then(()=>this.toolInflight.delete(name),()=>this.toolInflight.delete(name));}outcome=await pending;this.toolCache.set(name,outcome);this.toolCacheAt.set(name,Date.now());
     this.store.event(task.id,'tool_check',{tool:outcome.tool,status:outcome.status,version:outcome.version,method:outcome.method,license:outcome.license,licenseStatus:outcome.licenseStatus,attempts:outcome.attempts});
     if(outcome.status==='rejected'||outcome.status==='failed')this.store.event(task.id,outcome.status==='rejected'?'tool_install_rejected':'tool_install_failed',{tool:outcome.tool,reasons:outcome.attempts.map(a=>({method:a.method,pkg:a.pkg,status:a.status,detail:a.detail}))});}
    if(outcome.status==='failed'||outcome.status==='rejected'||outcome.status==='unknown')notes+=`\nRequired tool "${outcome.tool}" could not be provided automatically (${outcome.status}: ${outcome.attempts.map(a=>a.detail).join('; ')||'no official source'}). Find a safe alternative or report the limitation.`;
   }
   return notes;
  }
- private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider):Promise<Reply>{
-  this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];let transientError:string|undefined;
+ /** `pool` = called by the adaptive agent pool: control requests are handled by the pool, and when nothing can take the call NOW a NoCapacity error is thrown (before any provider call, no task-level state change). */
+ private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void}={}):Promise<Reply>{
+  if(!opts.pool)this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];let transientError:string|undefined;
   const profile=this.profileFor(task,node,role);const weight=1+(profile.complexity-1)*.25;const busySince=Date.now();
   for(let i=0;i<this.caps.length;i++){
-   const pool=this.caps.filter(c=>(this.providerActive.get(c.provider)||0)<this.config.providerConcurrency);
-   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),{effort:node?.effort,exclude,quotaGuard:this.guard,profile,weight,pinned:this.config.models,overrides:this.overrides(),trustEstimated:this.config.trustEstimatedCapabilities,history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
+   const pool=this.caps.filter(c=>(this.providerActive.get(c.provider)||0)<this.providerLimit(c.provider));
+   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),{effort:node?.effort,exclude,quotaGuard:this.guard,profile,weight,pinned:this.config.models,overrides:this.overrides(),trustEstimated:this.config.trustEstimatedCapabilities,penalizeOverQualified:this.adaptive,history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
    // Final output belongs to the leader: the leader's provider is honoured when it can run; any switch is recorded.
    let chosen=ranked[0];let leaderNote:{preferred:string;honored:boolean;reason:string|null}|undefined;
    if(prefer){const lead=ranked.find(r=>r.provider===prefer);if(lead){chosen=lead;leaderNote={preferred:prefer,honored:true,reason:null};}else if(ranked.length){const why=rejected.find(r=>r.provider===prefer)?.reason||(exclude.includes(prefer)?'leader provider already failed for this call':'leader provider not selectable');leaderNote={preferred:prefer,honored:false,reason:why};}}
    // Check-and-reserve is synchronous (no await since ranking): concurrent calls cannot spend the same remaining quota twice.
    const reservation=chosen?this.guard.reserve(chosen.provider,this.quota,Date.now(),weight,chosen.scope,task.id):null;
    if(chosen&&reservation!.id===null){exclude.push(chosen.provider);continue;}
-   if(!chosen){if(transientError)throw new Error(transientError);
-    const busy=this.caps.filter(c=>!pool.includes(c)).map(c=>({provider:c.provider,state:'busy',reason:'provider concurrency limit reached'}));const all=[...rejected,...busy];
+   if(!chosen){if(transientError){if(opts.pool)throw new NoCapacity('transient provider error and no other provider can take the node now: '+transientError.slice(0,300),[],true);throw new Error(transientError);}
+    const busy=this.caps.filter(c=>!pool.includes(c)).map(c=>{const st=this.adaptive?this.pcap.status(c.provider):null;return st&&!['ready','degraded','rate_limited'].includes(st.status)?{provider:c.provider,state:st.status,reason:st.reason}:{provider:c.provider,state:'busy',reason:this.adaptive?`provider concurrency limit reached (${this.providerLimit(c.provider)} now allowed, ceiling ${this.pcap.ceiling(c.provider)})`:'provider concurrency limit reached'};});const all=[...rejected,...busy];
     // Every capable provider is merely busy with this task's other calls: wait (bounded) for a free slot instead of deferring the whole task.
-    if(busy.length&&all.every(r=>['busy','no_capable_model','unavailable'].includes(r.state))&&Date.now()-busySince<this.config.providerWaitMs){await new Promise(r=>setTimeout(r,60));this.checkControl(task);i--;continue;}
+    if(!opts.pool&&busy.length&&all.every(r=>['busy','no_capable_model','unavailable'].includes(r.state))&&Date.now()-busySince<this.config.providerWaitMs){await new Promise(r=>setTimeout(r,60));this.checkControl(task);i--;continue;}
     // Nothing can ever satisfy this task's capability requirement (not a quota/health condition): fail through the normal error policy.
     if(all.some(r=>r.state==='no_capable_model')&&all.every(r=>r.state==='no_capable_model'||r.state==='unavailable')){this.store.event(task.id,'routing_unavailable',{node:node?.key||'leader',role,task:{kind:profile.kind,complexity:profile.complexity},required:requirementsOf(profile,node?.effort),rejected:all});throw new Error('No available provider has a model with an established capability for this task. '+all.map(r=>`${r.provider}: ${r.reason}`).join('; '));}
+    if(opts.pool)throw new NoCapacity('No provider can start this node now: '+all.map(r=>`${r.provider}: ${r.reason}`).join('; ').slice(0,600),all,all.some(r=>['unknown','stale','error'].includes(r.state)));
     const payload=JSON.parse(this.store.get(task.id)!.payload);const uncertain=all.some(r=>['unknown','stale','error'].includes(r.state));
     const reason='No provider can start a new call: '+all.map(r=>`${r.provider}: ${r.reason}`).join('; ')+(this.quotaError?`; quota reader error: ${this.quotaError}`:'');
     this.store.event(task.id,'quota_gate',{node:node?.key||role,rejected:all,quotaError:this.quotaError});
@@ -208,7 +251,7 @@ export class Coordinator {
    const priorProvider=node?.provider;const priorSession=node?.sessionId;const state=this.state(chosen.provider);if(node){node.provider=chosen.provider;node.model=chosen.model||null;node.routing={kind:profile.kind,complexity:profile.complexity,tier:sel.option.tier,effort:sel.option.effort};this.store.saveNode(task.id,node);}
    // The exact provider/model/effort below are what the CLI call receives; the decision record is written from the same object.
    const call={provider:chosen.provider,model:chosen.model,effort:chosen.effort};
-   this.store.event(task.id,'provider_assigned',{provider:call.provider,node:node?.key||'leader',model:call.model||'provider default',effort:call.effort||'provider default',quotaKnown:chosen.quotaKnown});
+   this.store.event(task.id,'provider_assigned',{provider:call.provider,node:node?.key||'leader',model:call.model||'provider default',effort:call.effort||'provider default',quotaKnown:chosen.quotaKnown});opts.onRouted?.();
    const win=(w:typeof before.five_hour)=>({state:w.state,observedRemainingPercent:w.remaining,fetchedAt:w.fetchedAt,ageMs:w.ageMs,resetsAt:w.resetsAt,source:w.source,reader:w.reader,localEstimatePercent:w.estimate,localReservedPercent:w.reserved,projectedPercent:w.projected,reason:w.reason});
    this.store.event(task.id,'routing_decision',{node:node?.key||'leader',role,task:{kind:profile.kind,complexity:profile.complexity,source:profile.source,why:profile.reasons.slice(0,6)},required:sel.required,
      chosen:{provider:call.provider,model:call.model||null,tier:sel.option.tier,tierConfidence:sel.option.capability.tier.confidence,tierSource:sel.option.capability.tier.source,effort:sel.option.effort,effortSource:sel.option.capability.efforts.source,sentEffort:call.effort||null,relativeCost:sel.option.cost,costUnit:'relative score (NOT money; no billed amount is known for subscriptions)',costSource:sel.option.capability.cost.source,meetsRequirement:sel.option.meetsRequirement,manual:sel.manual||null},
@@ -217,15 +260,15 @@ export class Coordinator {
    const invocationStarted=Date.now();const callId=`${task.id}:${node?.key||'leader'}:${randomUUID()}`;let finished=false;const finishCall=(status:'completed'|'failed')=>{if(finished)return;finished=true;this.guard.finish(reservation!.id,Date.now(),status);};
    try {
     const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt,model:call.model,effort:call.effort,timeout:this.config.providerTimeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined});
-    finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
+    if(this.adaptive)this.pcap.onSuccess(chosen.provider);finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
-    recordUsage(this.store.db,task.id,usageRecords(callId,chosen.provider,prompt.length,result.text.length,result.usage));
+    const recs=usageRecords(callId,chosen.provider,prompt.length,result.text.length,result.usage);recordUsage(this.store.db,task.id,recs);this.modelCallEvent(task,node,role,callId,call,invocationStarted,'completed',recs);
     await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
     result.routed={provider:call.provider,model:call.model,effort:call.effort};if(node)node.sessionId=result.sessionId;return result;
    }catch(e:any){
     if(node&&e.sessionId){node.sessionId=e.sessionId;this.store.saveNode(task.id,node);}
-    finishCall('failed');const error=redact(e.message);const kind=classifyError(error);const payload=JSON.parse(this.store.get(task.id)!.payload);
-    this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error});
+    finishCall('failed');const error=redact(e.message);let kind=classifyError(error);const pfail=classifyProviderFailure(error);if(this.adaptive){this.pcap.onFailure(chosen.provider,pfail);/* a missing subscription is a property of THIS provider: fail over instead of aborting the node */if(pfail==='no_subscription')kind='auth';}const payload=JSON.parse(this.store.get(task.id)!.payload);
+    this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error});this.modelCallEvent(task,node,role,callId,call,invocationStarted,'failed',usageRecords(callId,chosen.provider,prompt.length,0,undefined),kind);
     // The CLI told us this model takes no --effort: remember it and retry the same provider once without the flag.
     if(call.effort&&/--effort.{0,40}not supported/i.test(error)){const cur=this.state(chosen.provider);this.store.setProvider(chosen.provider,{...cur,noEffort:{...(cur.noEffort||{}),[call.model||'']:true}});exclude.splice(exclude.indexOf(chosen.provider),1);i--;continue;}
     const failures=(state.failures||0)+1;const blockedUntil=Date.now()+(kind==='quota'?60000:kind==='auth'?300000:15000);
@@ -238,7 +281,7 @@ export class Coordinator {
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
    }finally{if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));}
   }
-  if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider');
+  if(transientError)throw new Error(transientError);if(opts.pool)throw new NoCapacity('Every eligible provider was tried for this node and none could take it now',[],true);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider');
  }
  async run(task:Task){
   const release=this.locks.acquire(projectRoot(task.cwd),['*'],task.id);if(!release)return;
@@ -251,12 +294,13 @@ export class Coordinator {
    if(!payload.phase){if(git)baseline=git.snapshot();const fileSnapshot=this.takeFileBaseline(task,git);payload={...payload,phase:'planning',baseline,fileSnapshot,fingerprint:currentFingerprint};}
    this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:currentFingerprint,phase:payload.phase,baseline});
    if(payload.phase==='planning'){
-    const result=await this.invoke(task,planningPrompt(task.prompt,this.memory.retrieve(task.cwd,task.prompt)),undefined,'plan');
+    const adaptiveMode=this.config.schedulerMode==='adaptive';const result=await this.invoke(task,planningPrompt(task.prompt,this.memory.retrieve(task.cwd,task.prompt),adaptiveMode),undefined,'plan');
     if(projectFingerprint(task.cwd)!==currentFingerprint)throw new Error('Planner modified project; review required');
-    const plan=parsePlan(result.text);payload={...payload,plan,leaderSessionId:result.sessionId,leader:{...(result.routed||{}),status:'planned',plannedAt:Date.now()},phase:'execution'};
+    let plan=parsePlan(result.text,adaptiveMode?{maxNodes:this.config.adaptiveMaxNodes}:{});if(adaptiveMode)plan=this.reviewPlan(task,plan);payload={...payload,plan,leaderSessionId:result.sessionId,leader:{...(result.routed||{}),status:'planned',plannedAt:Date.now()},phase:'execution'};
     this.store.db.transaction(()=>{for(const node of plan.nodes)this.store.saveNode(task.id,{...node,id:task.id+':'+node.key,status:'READY',attempts:0});this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});})();
    }
    if(payload.phase==='execution'){
+    if(this.adaptive){const stop=await this.runAdaptive(task);if(stop)return;payload=JSON.parse(this.store.get(task.id)!.payload);}else{
     while(true){this.checkControl(task);const nodes=this.store.nodes(task.id);if(nodes.every(n=>n.status==='COMPLETED'))break;
      if(!readyNodes(nodes,1).length)throw new Error('Dependency graph cannot progress');
      await this.ensureQuota();
@@ -274,8 +318,7 @@ export class Coordinator {
      const outcomes=await Promise.allSettled(batch.map(async node=>{
       node.status='RUNNING';node.attempts++;this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution',node:node.key});
       const toolNotes=await this.prepareTools(task,node);
-      const lastHandoff=this.store.db.prepare('SELECT payload FROM handoffs WHERE task_id=? ORDER BY id DESC LIMIT 1').get(task.id) as any;const history=lastHandoff?JSON.parse(lastHandoff.payload):null;
-      const prompt=`Work in the actual cwd ${task.cwd}. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. ${node.readOnly?'Read-only task; do not modify files.':'Write only inside scopes: '+JSON.stringify(node.scopes)}. Do not delegate additional agents. Inspect current files and diff before continuing. Original user request:\n${task.prompt}\nSubtask:\n${node.goal}\nCompleted prerequisite results:\n${JSON.stringify(nodes.filter(n=>node.dependsOn.includes(n.key)).map(n=>({key:n.key,result:n.result})))}\nProject memory:\n${this.memory.retrieve(task.cwd,task.prompt+' '+node.goal)}\nHandoff context:\n${JSON.stringify(history||null)}\nReturn a factual result and actual tests; final formatting is handled later.${toolNotes}`;
+      const prompt=this.nodePrompt(task,node,nodes,toolNotes);
       const before=projectFingerprint(task.cwd);try{const result=await this.invoke(task,prompt,node,'node');if(node.readOnly&&projectFingerprint(task.cwd)!==before)throw new Error('Read-only node modified files');/* The provider answered: the node stays RUNNING (result kept) until the whole batch passes the scope check below. */node.result=result.text;this.store.db.transaction(()=>{this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution',node:node.key,sessionId:result.sessionId});})();}catch(e){node.status='READY';this.store.saveNode(task.id,node);throw e;}
      }));
      const afterBatch=manifest(projectRoot(task.cwd));const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const allowed=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>s==='*'?(scopePrefix||'*'):(scopePrefix?scopePrefix+'/'+s:s)));
@@ -290,6 +333,7 @@ export class Coordinator {
      }
      this.store.db.transaction(()=>{for(const n of answered){n.status='COMPLETED';this.store.saveNode(task.id,n);}})();
      const error=outcomes.find(o=>o.status==='rejected') as PromiseRejectedResult|undefined;if(error)throw error.reason;
+    }
     }
     payload={...payload,phase:'verification'};this.store.patch(task.id,'RUNNING',payload);
    }
@@ -314,7 +358,9 @@ export class Coordinator {
       const error=blockedState?`Verification failed; ${parts.join('; ')}; the project may NOT be fully restored: reconcile manually (see rollback_result event)`:'Verification failed; task changes rolled back where safe'+(oos.length?` — rollback coverage is PARTIAL: ${oos.length} excluded, over-limit, credential-like or unsupported special-file path(s) were NOT rolled back; see rollback_result`:'');
       const refused=blockedState,noGuarantee=false;void fileOk;
       const failed={...payload,error,rollback:{git:gitRoll?.status??'not a repository',files:fileRoll.status,guarantee:'guarantee' in fileRoll?fileRoll.guarantee:'unknown',outOfScopeCount:oos.length}};this.store.patch(task.id,refused||noGuarantee?'BLOCKED':'FAILED',failed);this.rememberOutcome(task,refused||noGuarantee?'BLOCKED':'FAILED',failed);return;}
-     const repair={key:'repair-'+attempts,id:task.id+':repair-'+attempts,goal:'Fix failing verification. '+JSON.stringify(check.results),dependsOn:[],scopes:['*'],priority:100,kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0};this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});return;}
+     const repair:any={key:'repair-'+attempts,id:task.id+':repair-'+attempts,goal:'Fix failing verification. '+JSON.stringify(check.results),dependsOn:[],scopes:['*'],priority:100,kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0};
+      if(this.adaptive){const cls=classifyFailure({checkOutput:check.results.filter((r:any)=>!r.ok).map((r:any)=>r.output).join('\n')});const nb=nextBoost(cls,attempts,payload.boost||NO_BOOST);repair.boost=nb.boost;payload={...payload,boost:nb.boost};this.store.event(task.id,'failure_classified',{phase:'verification',class:cls,attempt:attempts,boost:nb.boost,why:nb.why});}
+      this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});return;}
     // Tests are a prerequisite for automatic commit, never accept a model's claim.
     let commit=null;if(git&&baseline&&check.validated)commit=git.commit(baseline,'orchestrator: '+task.id);
     payload={...payload,commit,phase:'final'};this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'final'});
@@ -333,7 +379,7 @@ export class Coordinator {
     payload={...payload,result:result.text,phase:'done',leader:{...(payload.leader||{}),status:'final_prepared',finalBy:result.routed,switched,finalAt:Date.now()}};this.store.patch(task.id,'COMPLETED',payload);
     this.rememberOutcome(task,'COMPLETED',payload);
    }
-  }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase});}else{this.store.patch(task.id,'BLOCKED',{...payload,error:redact(e.message||String(e))});this.rememberOutcome(task,'BLOCKED',{...payload,error:redact(e.message||String(e))});}}
+  }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=e instanceof BudgetExceeded?'permanent':classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase});}else{this.store.patch(task.id,'BLOCKED',{...payload,error:redact(e.message||String(e))});this.rememberOutcome(task,'BLOCKED',{...payload,error:redact(e.message||String(e))});}}
   finally{release();}
  }
  recover(){const orphans=this.store.reconcileReservations(this.instance);this.guard.restore(orphans.map(o=>({id:o.id,provider:o.provider as Provider,scope:o.scope,five:o.five,weekly:o.weekly,endedAt:o.endedAt})));for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==projectFingerprint(task.cwd)){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Crash checkpoint differs from current files; ambiguous effects require reconciliation. No automatic replay.'});continue;}const nodes=this.store.nodes(task.id);for(const node of nodes.filter(n=>n.status==='RUNNING')){node.status='READY';this.store.saveNode(task.id,node);}this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}

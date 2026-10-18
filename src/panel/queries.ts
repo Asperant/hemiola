@@ -39,7 +39,7 @@ export function quotaStatus(store:Store,policy:QuotaPolicy,now=Date.now()){
  });
 }
 
-function providerStates(store:Store){return PROVIDERS.map(p=>{const s=store.provider(p);return {provider:p,healthy:s.healthy??null,blockedUntil:s.blockedUntil||0,failures:s.failures||0,lastError:s.lastError||null,total:s.total||0,successes:s.successes||0,avgLatencyMs:s.avgLatencyMs?Math.round(s.avgLatencyMs):null};});}
+function providerStates(store:Store){return PROVIDERS.map(p=>{const s=store.provider(p);return {provider:p,healthy:s.healthy??null,blockedUntil:s.blockedUntil||0,failures:s.failures||0,lastError:s.lastError||null,total:s.total||0,successes:s.successes||0,avgLatencyMs:s.avgLatencyMs?Math.round(s.avgLatencyMs):null,disabledByUser:!!s.disabledByUser,concurrency:s.capacity?{cap:s.capacity.cap??null,status:s.capacity.status??null,reason:text(s.capacity.reason,200),until:s.capacity.until||null}:null};});}
 
 export function counts(store:Store){
  const c:Record<string,number>={};for(const r of store.db.prepare('SELECT status,COUNT(*) n FROM tasks GROUP BY status').all() as any[])c[r.status]=r.n;
@@ -123,7 +123,7 @@ export function taskDetail(store:Store,id:string,now=Date.now()){
  return {id:t.id,prompt:text(t.prompt,20000),cwd:t.cwd,status:t.status,priority:t.priority,phase:payload.phase??null,progress:progress(store,id,t.status,payload.phase),createdAt:t.created_at,startedAt:first,finishedAt:terminal?t.updated_at:null,updatedAt:t.updated_at,nextAt:t.next_at||null,waitReason:text(payload.waitReason,400),error:text(payload.error,2000),pendingControl:store.pendingControl(id),
   leader:leader?{provider:leader.provider,model:leader.model,effort:leader.effort}:null,finalOutput:lp?.finalBy?{provider:lp.finalBy.provider,model:lp.finalBy.model??'sağlayıcı varsayılanı',effort:lp.finalBy.effort??'sağlayıcı varsayılanı',switchedFromLeader:!!lp.switched,status:lp.status}:null,memory:payload.memory?{status:payload.memory.status,entries:payload.memory.entries??null,error:payload.memory.error?text(payload.memory.error,300):null}:null,rollback:payload.rollback??null,
   nodes:nodes.map(n=>({key:n.key,goal:text(n.goal,1000),status:n.status,attempts:n.attempts,provider:n.provider??null,model:n.model??null,effort:n.routing?.effort??n.effort??null,routing:n.routing??null,dependsOn:n.dependsOn||[],scopes:n.scopes||[],readOnly:!!n.readOnly,result:text(n.result,3000),handedOff:all.some(a=>a.node===n.key&&a.handedOff)})),
-  assignments:all,handoffs,verification,errors,usage,commit:typeof payload.commit==='string'?payload.commit:null,result:text(payload.result,20000),validated:payload.validated??null,files:{...changedFiles(t.cwd,payload.commit,t.status),scopeViolation:latestScopeViolation(events)},
+  assignments:all,handoffs,verification,errors,usage,commit:typeof payload.commit==='string'?payload.commit:null,result:text(payload.result,20000),validated:payload.validated??null,files:{...changedFiles(t.cwd,payload.commit,t.status),scopeViolation:latestScopeViolation(events)},scheduler:schedulerView(payload,events),
   timeline:events.slice(-150).map(e=>({id:e.id,type:e.type,at:e.created_at,detail:text(e.payload,500)}))};
 }
 
@@ -164,6 +164,23 @@ export function latestScopeViolation(events:{type:string;payload:string;created_
  const e=[...events].reverse().find(x=>x.type==='scope_violation');if(!e)return null;const p=parse(e.payload);
  const arr=(v:unknown,n:number)=>Array.isArray(v)?v.slice(0,n):[];
  return {at:e.created_at,nodes:arr(p.nodes,50).map((x:any)=>cleanPath(String(x))),allowedScopes:arr(p.allowedScopes,50).map((x:any)=>cleanPath(String(x))),files:arr(p.files,20).map((f:any)=>({path:cleanPath(String(f?.path??'')),change:['added','modified','deleted'].includes(f?.change)?f.change:'?'})),total:Number.isFinite(p.total)?p.total:arr(p.files,20).length,truncated:!!p.truncated};
+}
+
+/** Scheduler state of a task for the panel: live pool snapshot (adaptive mode), model calls (provider/model/effort/time/tokens — reported and estimated kept apart), dynamically added nodes and model-selection reasons. */
+export function schedulerView(payload:any,events:{type:string;payload:string;created_at:number}[]){
+ const pool=payload.pool&&typeof payload.pool==='object'?payload.pool:null;
+ const ofType=(t:string)=>events.filter(e=>e.type===t).map(e=>({at:e.created_at,p:parse(e.payload)}));
+ const str=(v:unknown,n=200)=>typeof v==='string'?text(v,n):null;
+ const calls=ofType('model_call').slice(-100).map(({at,p})=>({at,node:str(p.node,80),nodeId:str(p.nodeId,160),role:str(p.role,20),provider:str(p.provider,30),model:str(p.model,80),effort:str(p.effort,20),startedAt:p.startedAt??null,endedAt:p.endedAt??null,durationMs:p.durationMs??null,outcome:str(p.outcome,20),errorClass:str(p.errorClass,30),usage:{reported:p.usage?.reported??null,estimated:p.usage?.estimated??null}}));
+ const dynamic=ofType('plan_expanded').map(({at,p})=>({at,parent:str(p.parent,80),depth:p.depth??null,reason:str(p.reason,300),nodes:Array.isArray(p.nodes)?p.nodes.slice(0,20).map((n:any)=>({key:str(n.key,80),scopes:Array.isArray(n.scopes)?n.scopes.slice(0,10).map((x:any)=>str(String(x),120)):[],readOnly:!!n.readOnly})):[],budget:p.budget??null}));
+ const rejected=ofType('plan_expansion_rejected').slice(-10).map(({at,p})=>({at,parent:str(p.parent,80),reasons:Array.isArray(p.reasons)?p.reasons.slice(0,6).map((x:any)=>str(String(x),300)):[]}));
+ const pq=ofType('plan_quality').slice(-1)[0]?.p;
+ const planQuality=pq?{before:pq.before??null,after:pq.after??null,merged:Array.isArray(pq.merged)?pq.merged.length:0,droppedDuplicates:Array.isArray(pq.droppedDuplicates)?pq.droppedDuplicates.length:0,findings:Array.isArray(pq.findings)?pq.findings.slice(0,20).map((f:any)=>({code:str(f.code,40),severity:str(f.severity,10),message:str(f.message,300),fixed:!!f.fixed})):[]}:null;
+ const latest=new Map<string,any>();for(const {at,p} of ofType('routing_decision'))latest.set(`${p.role}:${p.node}`,{at,p});
+ const selection=[...latest.values()].slice(-60).map(({at,p})=>({at,node:str(p.node,80),role:str(p.role,20),provider:str(p.chosen?.provider,30),model:str(p.chosen?.model,80),tier:str(p.chosen?.tier,20),effort:str(p.chosen?.effort,20),required:p.required??null,reason:str(p.reason,500),taskKind:str(p.task?.kind,30),complexity:p.task?.complexity??null,alternatives:Array.isArray(p.alternatives)?p.alternatives.length:0}));
+ const decisions=ofType('parallelism_decision').slice(-5).map(({at,p})=>({at,slots:p.slots??null,limiting:str(p.limiting,30),reason:str(p.reason,400),running:p.running??null}));
+ const escalations=ofType('escalation').concat(ofType('failure_classified')).sort((a,b)=>a.at-b.at).slice(-10).map(({at,p})=>({at,node:str(p.node,80),class:str(p.class,30),boost:p.boost??null,why:str(p.why,300)}));
+ return {mode:pool?'adaptive':'batch',pool:pool?{at:pool.at??null,active:Array.isArray(pool.active)?pool.active.slice(0,64).map((a:any)=>({node:str(a.node,80),provider:str(a.provider,30),model:str(a.model,80),effort:str(a.effort,20),startedAt:a.startedAt??null,write:!!a.write})):[],ready:pool.ready??0,waiting:pool.waiting??{},waitingDetail:Array.isArray(pool.waitingDetail)?pool.waitingDetail.slice(0,20).map((w:any)=>({key:str(w.key,80),reason:str(w.reason,30),detail:str(w.detail,300)})):[],completed:pool.completed??0,total:pool.total??0,dynamicNodes:pool.dynamicNodes??0,peakActive:pool.peakActive??0,capacity:pool.capacity??null,providers:pool.providers??{},providerCapacity:Array.isArray(pool.providerCapacity)?pool.providerCapacity.slice(0,8):[],held:Array.isArray(pool.held)?pool.held.slice(0,10).map((h:any)=>({node:str(h.node,80),reason:str(h.reason,300)})):[],history:Array.isArray(pool.history)?pool.history.slice(-100):[],budgetStop:str(pool.budgetStop,300),finishedAt:pool.finishedAt??null}:null,calls,dynamic,rejected,planQuality,selection,decisions,escalations};
 }
 
 export function quotaTransfers(store:Store){
