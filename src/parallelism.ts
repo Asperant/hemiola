@@ -26,13 +26,14 @@ export function planParallelism(input:{resources:Resources;limits:{maxAgents:num
  * spare CPU, provider concurrency/quota and the ready work allow, and it is recomputed whenever an agent finishes. Unknown measurements
  * mean "no new agents" (conservative). `young` = agents started moments ago whose memory is not yet visible in the free-RAM reading.
  */
-export type AdaptiveInput={resources:Resources;active:number;young:number;ready:number;providers:ProviderLoad[];stopPercent:number;limits:{minFreeMemoryMb:number;maxCpuRatio:number;agentMemoryMb:number;agentCpuCores:number;/** optional operator ceiling for the TOTAL number of running agents */hardCap?:number}};
-export type AdaptivePlan={newSlots:number;total:number;memorySlots:number;cpuSlots:number;quotaSlots:number;providerSlots:Record<string,number>;capSlots:number|null;limiting:'memory'|'cpu'|'quota'|'ready'|'cap'|'unknown-resources';reason:string;measurements:{cpuRatio:number;freeMemoryMb:number;totalMemoryMb:number;cores:number|null;active:number;young:number;ready:number;providers:ProviderLoad[]}};
+export type AdaptiveInput={resources:Resources;active:number;young:number;/** Running agents not yet represented in provider inFlight; independent of their resource ramp age. */unrouted?:number;ready:number;providers:ProviderLoad[];stopPercent:number;limits:{minFreeMemoryMb:number;maxCpuRatio:number;agentMemoryMb:number;agentCpuCores:number;/** optional operator ceiling for the TOTAL number of running agents */hardCap?:number}};
+export type AdaptivePlan={newSlots:number;total:number;memorySlots:number;cpuSlots:number;quotaSlots:number;providerSlots:Record<string,number>;capSlots:number|null;limiting:'memory'|'cpu'|'quota'|'ready'|'cap'|'unknown-resources';reason:string;measurements:{cpuRatio:number;freeMemoryMb:number;totalMemoryMb:number;cores:number|null;active:number;young:number;unrouted:number;ready:number;providers:ProviderLoad[]}};
 export function adaptiveCapacity(input:AdaptiveInput):AdaptivePlan{
  const r=input.resources,l=input.limits;const finite=[r.cpuRatio,r.freeMemoryMb,r.totalMemoryMb,l.minFreeMemoryMb,l.maxCpuRatio,l.agentMemoryMb,l.agentCpuCores].every(Number.isFinite)&&l.agentMemoryMb>0&&l.agentCpuCores>0&&l.maxCpuRatio>0;
  const providerSlots:Record<string,number>={};let quotaSlots=0;for(const p of input.providers){const n=providerHeadroom(p,input.stopPercent);providerSlots[p.provider]=n;quotaSlots+=n;}
- // agents that just started may not have taken their provider slot yet: do not count that headroom twice
- quotaSlots=Math.max(0,quotaSlots-input.young);
+ // providerHeadroom already reserves routed agents, including young ones. Only agents still preparing/routing need another reservation.
+ // Callers without explicit routing lifecycle data retain the conservative young reservation.
+ quotaSlots=Math.max(0,quotaSlots-(input.unrouted??input.young));
  const cores=Number.isFinite(r.cores)&&r.cores!>0?r.cores!:null;
  const memorySlots=finite?Math.max(0,Math.floor((r.freeMemoryMb-l.minFreeMemoryMb-input.young*l.agentMemoryMb)/l.agentMemoryMb)):0;
  // CPU: spare capacity below the CPU ceiling, divided by what one (mostly I/O-bound) agent needs. Unknown core count => at most one new agent while CPU is below the ceiling.
@@ -43,5 +44,5 @@ export function adaptiveCapacity(input:AdaptiveInput):AdaptivePlan{
  const newSlots=Math.max(0,Math.min(...parts.map(p=>p[1])));const low=Math.min(...parts.map(p=>p[1]));
  const limiting=!finite?'unknown-resources':parts.find(p=>p[1]===low)![0];
  const why=limiting==='unknown-resources'?'a resource measurement is unavailable: no new agents (conservative)':limiting==='memory'?`free RAM ${Math.round(r.freeMemoryMb)} MB allows ${memorySlots} more agent(s) (reserve ${l.minFreeMemoryMb} MB, ${l.agentMemoryMb} MB each${input.young?`, ${input.young} still starting`:''})`:limiting==='cpu'?`CPU ${(r.cpuRatio*100).toFixed(0)}% of ${cores??'?'} core(s) allows ${cpuSlots} more agent(s) below the ${(l.maxCpuRatio*100).toFixed(0)}% ceiling`:limiting==='quota'?`provider concurrency/quota headroom allows ${quotaSlots} more call(s) (${input.providers.map(p=>`${p.provider}:${providerSlots[p.provider]}${p.eligible?'':' ('+p.state+')'}`).join(', ')})`:limiting==='ready'?`only ${input.ready} startable node(s)`:`operator ceiling ${l.hardCap} total agents`;
- return {newSlots,total:input.active+input.young+newSlots,memorySlots,cpuSlots,quotaSlots,providerSlots,capSlots,limiting,reason:`${newSlots} more agent(s) can start (${input.active} running): ${why}`,measurements:{cpuRatio:r.cpuRatio,freeMemoryMb:r.freeMemoryMb,totalMemoryMb:r.totalMemoryMb,cores,active:input.active,young:input.young,ready:input.ready,providers:input.providers}};
+ return {newSlots,total:input.active+input.young+newSlots,memorySlots,cpuSlots,quotaSlots,providerSlots,capSlots,limiting,reason:`${newSlots} more agent(s) can start (${input.active} running): ${why}`,measurements:{cpuRatio:r.cpuRatio,freeMemoryMb:r.freeMemoryMb,totalMemoryMb:r.totalMemoryMb,cores,active:input.active,young:input.young,unrouted:input.unrouted??input.young,ready:input.ready,providers:input.providers}};
 }

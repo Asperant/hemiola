@@ -24,7 +24,7 @@ import {execute,type Executor,type Reply} from './claw/claw-client.js';
 import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
 import {redact} from './security.js';
-import {AdaptiveRunner,NoCapacity,BudgetExceeded,type RNode} from './adaptive/runner.js';
+import {AdaptiveRunner,NoCapacity,IncompleteWork,type RNode} from './adaptive/runner.js';
 import {analyzePlan,type PNode} from './adaptive/plan-quality.js';
 import {classifyFailure,nextBoost,NO_BOOST} from './adaptive/escalation.js';
 import {ProviderCapacity,classifyProviderFailure,resourcePressure} from './adaptive/provider-capacity.js';
@@ -190,7 +190,7 @@ export class Coordinator {
  private async runAdaptive(task:Task):Promise<boolean>{
   const root=projectRoot(task.cwd);
   const runner=new AdaptiveRunner({store:this.store,config:this.config,task,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:this.sampler,providerLoads:()=>this.providerLoads(),manifest:()=>manifest(root),
-   buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted}),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
+   buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted,onReleased,checkEffects)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted,onReleased,checkEffects}),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
    checkpoint:(extra,m)=>this.store.checkpoint(task.id,{fingerprint:m?fingerprintOf(m):projectFingerprint(task.cwd),phase:'execution',...extra}),
    avgLatencyMs:()=>{const v=this.caps.map(c=>this.state(c.provider).avgLatencyMs).filter((x):x is number=>typeof x==='number'&&x>0);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;},
    tokensUsed:()=>taskTokenUsage(this.store.db,task.id).total,providerCapacity:()=>this.providerCapacityReport()});
@@ -199,7 +199,7 @@ export class Coordinator {
   if(res.kind==='done')return false;
   const payload=JSON.parse(this.store.get(task.id)!.payload);
   if(res.kind==='control'){this.checkControl(task);return true;}
-  this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});
+  // The runner's last checkpoint contains only accepted file state.
   this.store.event(task.id,'parallelism_decision',{mode:'adaptive',slots:0,limiting:res.resource?'resources':'quota',reason:res.reason});
   if(res.resource){this.store.patch(task.id,'WAITING_FOR_RESOURCES',{...payload,waitReason:res.reason},Date.now()+10000);return true;}
   this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:res.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,res.uncertain,this.config.quotaWeeklyStopPercent));
@@ -222,7 +222,7 @@ export class Coordinator {
   return notes;
  }
  /** `pool` = called by the adaptive agent pool: control requests are handled by the pool, and when nothing can take the call NOW a NoCapacity error is thrown (before any provider call, no task-level state change). */
- private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void}={}):Promise<Reply>{
+ private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;checkEffects?:()=>void}={}):Promise<Reply>{
   if(!opts.pool)this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];let transientError:string|undefined;
   const profile=this.profileFor(task,node,role);const weight=1+(profile.complexity-1)*.25;const busySince=Date.now();
   for(let i=0;i<this.caps.length;i++){
@@ -269,6 +269,7 @@ export class Coordinator {
     if(node&&e.sessionId){node.sessionId=e.sessionId;this.store.saveNode(task.id,node);}
     finishCall('failed');const error=redact(e.message);let kind=classifyError(error);const pfail=classifyProviderFailure(error);if(this.adaptive){this.pcap.onFailure(chosen.provider,pfail);/* a missing subscription is a property of THIS provider: fail over instead of aborting the node */if(pfail==='no_subscription')kind='auth';}const payload=JSON.parse(this.store.get(task.id)!.payload);
     this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error});this.modelCallEvent(task,node,role,callId,call,invocationStarted,'failed',usageRecords(callId,chosen.provider,prompt.length,0,undefined),kind);
+    opts.checkEffects?.();
     // The CLI told us this model takes no --effort: remember it and retry the same provider once without the flag.
     if(call.effort&&/--effort.{0,40}not supported/i.test(error)){const cur=this.state(chosen.provider);this.store.setProvider(chosen.provider,{...cur,noEffort:{...(cur.noEffort||{}),[call.model||'']:true}});exclude.splice(exclude.indexOf(chosen.provider),1);i--;continue;}
     const failures=(state.failures||0)+1;const blockedUntil=Date.now()+(kind==='quota'?60000:kind==='auth'?300000:15000);
@@ -276,10 +277,10 @@ export class Coordinator {
     if(kind==='quota')await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
     let diff='';try{diff=execFileSync('git',['diff','--stat'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']});const changed=execFileSync('git',['diff','--name-only'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim().split('\n').filter(Boolean);diff+='\n'+changed.map(f=>'diff --git a/'+f+' b/'+f).join('\n');const untracked=execFileSync('git',['ls-files','--others','--exclude-standard'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();if(untracked)diff+='\nUntracked:\n'+untracked;}catch{}
     const handoff=handoffPackage({...task,payload:JSON.stringify(payload)},node,this.store.nodes(task.id),diff,error);
-    this.store.receipt('handoffs',{...handoff,from:chosen.provider,to:null},task.id);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase,sessionId:node?.sessionId||null,handoff});
+    this.store.receipt('handoffs',{...handoff,from:chosen.provider,to:null},task.id);if(!opts.pool)this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase,sessionId:node?.sessionId||null,handoff});
     prompt+='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
-   }finally{if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));}
+   }finally{if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));opts.onReleased?.();}
   }
   if(transientError)throw new Error(transientError);if(opts.pool)throw new NoCapacity('Every eligible provider was tried for this node and none could take it now',[],true);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider');
  }
@@ -289,6 +290,7 @@ export class Coordinator {
   try {
    this.checkControl(task);let payload=JSON.parse(task.payload);let currentFingerprint=projectFingerprint(task.cwd);
    if(payload.phase){const cp=this.store.latestCheckpoint(task.id);if(cp&&cp.fingerprint!==currentFingerprint)throw new Error('Project changed since checkpoint while suspended; reconciliation required');}
+   if((this.adaptive||payload.adaptive)&&this.store.nodes(task.id).some(n=>n.status==='RUNNING'))throw new IncompleteWork('Interrupted adaptive agents require reconciliation; no automatic replay');
    if(payload.baseline)baseline=payload.baseline;
    try {const root=execFileSync('git',['rev-parse','--show-toplevel'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();git=new GitManager(realpathSync(root),join(this.data,'checkpoints',task.id));}catch{}
    if(!payload.phase){if(git)baseline=git.snapshot();const fileSnapshot=this.takeFileBaseline(task,git);payload={...payload,phase:'planning',baseline,fileSnapshot,fingerprint:currentFingerprint};}
@@ -335,8 +337,10 @@ export class Coordinator {
      const error=outcomes.find(o=>o.status==='rejected') as PromiseRejectedResult|undefined;if(error)throw error.reason;
     }
     }
+    if(payload.plan?.remainingWork?.trim())throw new IncompleteWork('Incomplete task: remainingWork preserved; verification and automatic commit blocked');
     payload={...payload,phase:'verification'};this.store.patch(task.id,'RUNNING',payload);
    }
+   if(['verification','final'].includes(payload.phase)&&payload.plan?.remainingWork?.trim())throw new IncompleteWork('Incomplete task: remainingWork preserved; automatic commit and final success blocked');
    if(payload.phase==='verification'){
     this.checkControl(task);
     git?.diff();this.observeFiles(task,git,payload.fileSnapshot);const checks=[...this.config.verification,...projectChecks(task.cwd),...payload.plan.checks];const unique=[...new Map(checks.map(c=>[JSON.stringify(c),c])).values()];
@@ -379,9 +383,9 @@ export class Coordinator {
     payload={...payload,result:result.text,phase:'done',leader:{...(payload.leader||{}),status:'final_prepared',finalBy:result.routed,switched,finalAt:Date.now()}};this.store.patch(task.id,'COMPLETED',payload);
     this.rememberOutcome(task,'COMPLETED',payload);
    }
-  }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=e instanceof BudgetExceeded?'permanent':classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase});}else{this.store.patch(task.id,'BLOCKED',{...payload,error:redact(e.message||String(e))});this.rememberOutcome(task,'BLOCKED',{...payload,error:redact(e.message||String(e))});}}
+  }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=e instanceof IncompleteWork?'permanent':classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);if(!(this.adaptive&&payload.phase==='execution'))this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase});}else{this.store.patch(task.id,'BLOCKED',{...payload,error:redact(e.message||String(e))});this.rememberOutcome(task,'BLOCKED',{...payload,error:redact(e.message||String(e))});}}
   finally{release();}
  }
- recover(){const orphans=this.store.reconcileReservations(this.instance);this.guard.restore(orphans.map(o=>({id:o.id,provider:o.provider as Provider,scope:o.scope,five:o.five,weekly:o.weekly,endedAt:o.endedAt})));for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==projectFingerprint(task.cwd)){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Crash checkpoint differs from current files; ambiguous effects require reconciliation. No automatic replay.'});continue;}const nodes=this.store.nodes(task.id);for(const node of nodes.filter(n=>n.status==='RUNNING')){node.status='READY';this.store.saveNode(task.id,node);}this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}
+ recover(){const orphans=this.store.reconcileReservations(this.instance);this.guard.restore(orphans.map(o=>({id:o.id,provider:o.provider as Provider,scope:o.scope,five:o.five,weekly:o.weekly,endedAt:o.endedAt})));for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==projectFingerprint(task.cwd)){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Crash checkpoint differs from current files; ambiguous effects require reconciliation. No automatic replay.'});continue;}const nodes=this.store.nodes(task.id);if((this.adaptive||JSON.parse(task.payload).adaptive)&&nodes.some(n=>n.status==='RUNNING')){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Interrupted adaptive agents have ambiguous effects; reconciliation required. No automatic replay, even when checkpoint files match.'});continue;}for(const node of nodes.filter(n=>n.status==='RUNNING')){node.status='READY';this.store.saveNode(task.id,node);}this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}
  async tick(){for(const listed of this.store.tasks().filter(t=>['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(t.status)&&t.next_at<=Date.now())){const task=this.store.get(listed.id);if(task&&['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(task.status))await this.run(task);}}
 }

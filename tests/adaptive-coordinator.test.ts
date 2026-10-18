@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {arig,node,until,sleep,goalOf} from './adaptive-helpers.js';
+import {captureProvenance} from '../src/adaptive/scopes.js';
+import {manifest} from '../src/execution/checkpoints.js';
 
 // ---------------------------------------------------------------- the critical behaviour
 test('KRİTİK A=hızlı, B=yavaş, C=bağımsız: kapasite 2 iken A ve B başlar; A bitince C, B hâlâ çalışırken başlar',async t=>{
@@ -115,6 +117,29 @@ test('taşıma/yeniden adlandırma ve silme: bir ajanın dosyasını başkasın�
  assert.deepEqual(del.events(d.id,'scope_violation')[0].files,[{path:'input.txt',change:'deleted'}]);
  // a rename INSIDE one agent's scope is fine
  const ok=arig(t,{nodes:[node('dir',{scopes:['pkg']})],manual:true,setup:cwd=>w(cwd,'pkg/old.txt','k\n')});const o=ok.run();await until(()=>ok.running().length===1,'dir');renameSync(join(ok.cwd,'pkg/old.txt'),join(ok.cwd,'pkg/new.txt'));ok.finish('do dir');await o.done;assert.equal(ok.store.get(o.id)!.status,'COMPLETED');
+});
+test('dosya kimliği eski içerik özetiyle eşleşmezse provenance bilinmiyor kalır',t=>{
+ const r=arig(t,{nodes:[node('unused')],setup:cwd=>w(cwd,'a.txt','before\n')});
+ const before=manifest(r.cwd),provenance=captureProvenance(r.cwd,before);assert.ok(provenance['a.txt'],'filesystem has a stable identity');
+ w(r.cwd,'a.txt','after\n');assert.equal(captureProvenance(r.cwd,before)['a.txt'],undefined,'a stale content fingerprint must not acquire new identity evidence');
+ const current=manifest(r.cwd);assert.ok(captureProvenance(r.cwd,current)['a.txt']);
+ rmSync(join(r.cwd,'a.txt'));assert.equal(captureProvenance(r.cwd,current)['a.txt'],undefined,'removed files have unknown provenance');
+});
+test('aynı içerikli bağımsız delete/create taşıma olarak suçlanmaz, işlem atfı olmadan belirsizlik BLOCKED kalır',async t=>{
+ const r=arig(t,{nodes:[node('src',{scopes:['a.txt']}),node('dst',{scopes:['b.txt']})],manual:true,setup:cwd=>w(cwd,'a.txt','same payload\n')});
+ const {id,done}=r.run();await until(()=>r.running().length===2,'both independent writers');
+ // Distinct identities disprove a rename, but cannot rule out a cross-scope copy+delete by either actor.
+ w(r.cwd,'b.txt','same payload\n');rmSync(join(r.cwd,'a.txt'));r.finish('do src');r.finish('do dst');await done;
+ const violation=r.events(id,'scope_violation')[0];assert.equal(violation.reasons.cross_scope_move,undefined);assert.equal(violation.reasons.ambiguous_move,2);
+ assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.payload(id).commit,undefined);assert.deepEqual(r.statuses(id),{src:'READY',dst:'READY'});
+ assert.equal(readFileSync(join(r.cwd,'b.txt'),'utf8'),'same payload\n');
+});
+test('farklı içerikli bağımsız delete/create kapsamları içinde kabul edilir',async t=>{
+ const r=arig(t,{nodes:[node('src',{scopes:['a.txt']}),node('dst',{scopes:['b.txt']})],manual:true,setup:cwd=>w(cwd,'a.txt','old payload\n')});
+ const {id,done}=r.run();await until(()=>r.running().length===2,'both independent writers');
+ w(r.cwd,'b.txt','new independent payload\n');rmSync(join(r.cwd,'a.txt'));r.finish('do src');
+ await until(()=>r.statuses(id).src==='COMPLETED','deletion accepted independently');assert.equal(r.statuses(id).dst,'RUNNING');
+ r.finish('do dst');await done;assert.equal(r.store.get(id)!.status,'COMPLETED');assert.equal(r.events(id,'scope_violation').length,0);
 });
 test('paralel değişikliklerde yanlış pozitif yok: iç içe çalışan ajanlar kendi dosyalarını (alt dizinler dahil) yazar, görev COMPLETED',async t=>{
  const nodes=[node('a',{scopes:['pkg/a']}),node('b',{scopes:['pkg/b']}),node('c',{scopes:['docs']}),node('d',{scopes:['pkg/a/deep'],dependsOn:['a']})];

@@ -14,7 +14,7 @@ Status: implemented on branch `feat/adaptive-multi-agent` (based on `4aff996`). 
 | `file-locks.ts` | one project-wide `*` lock per task | Kept (a task owns its project). Intra-task file ownership is new (`src/adaptive/scopes.ts`). |
 | `quota-guard.ts` | atomic reservations, persisted, per scope/group, 5 % / weekly rules | Unchanged and still the single place where quota is reserved. |
 | `task-store.ts` | nodes persisted, events append-only | Added `claimNode` (atomic READY→RUNNING) and `expandGraph` (atomic transactional graph growth). **No schema migration.** |
-| crash recovery | `RUNNING` nodes → `READY` only if the project fingerprint equals the last checkpoint, otherwise BLOCKED | Unchanged and used by adaptive mode. |
+| crash recovery | Fingerprint equality previously allowed blind `RUNNING` → `READY` replay | Adaptive recovery now blocks unresolved `RUNNING` agents even when files match; see `adaptive-audit-fixes.md`. |
 
 ## 2. Architecture
 
@@ -40,7 +40,7 @@ tick → run(task) ─ planning (leader) ─ plan review (adaptive) ─ executio
 
 * `memorySlots = ⌊(freeRAM − minFreeMemoryMb − young·agentMemoryMb) / agentMemoryMb⌋` — free RAM (`MemAvailable`) already contains the memory of running agents, so only *new* agents are counted; agents started less than 2 s ago (`young`) are reserved explicitly because their memory is not visible yet.
 * `cpuSlots = ⌊(maxCpuRatio − cpuRatio) · cores / adaptiveAgentCpuCores⌋ − young` (default 0.25 core per I/O-bound agent). Above the ceiling → 0. Unknown core count → at most one agent.
-* `quotaSlots = Σ providerHeadroom` — per provider: free concurrency (its own dynamic limit, §6) bounded by 5 h headroom (`remaining − stop − reserved` / estimate) and by the weekly window; unknown/ineligible provider → 0. Minus `young` (their provider slot is not taken yet).
+* `quotaSlots = Σ providerHeadroom` — per provider: free concurrency (its own dynamic limit, §6) bounded by 5 h headroom (`remaining − stop − reserved` / estimate) and by the weekly window; unknown/ineligible provider → 0. Minus only runner-local `unrouted` reservations: agents preparing a call or awaiting settlement after provider release. Routed young agents already appear in provider `inFlight` and are not subtracted twice.
 * `operatorCap` = optional `adaptiveMaxAgents` (total running agents). **There is no default cap**; `maxAgents` is ignored in adaptive mode.
 * Any non-finite measurement ⇒ 0 new agents (conservative) and the reason is recorded.
 * Proof that more than five agents run: with three providers at 2 calls each the capacity is 6 and six agents run at once; with `providerPolicy.*.maxConcurrency = 4` twelve do (tests *büyük görevde 5'ten fazla…*, *…12 ajan*).
@@ -54,7 +54,7 @@ The planner prompt (adaptive) tells the leader: a small task is **one** node; sp
 ## 5. Dynamic task graph
 
 * **Proposal**: an accepted node may end its answer with an `ORCHESTRATOR_EXPANSION` JSON block (new analysis/fix/test nodes, optional `before` edges), and the leader is asked **once per phase** to continue a plan that declared `remainingWork`.
-* **Validation (`validateExpansion`)**: budgets (`adaptiveMaxExpansions`, `adaptiveMaxExpansionNodes`, `adaptiveMaxNodes`), depth ≤ 2 (a node created by expansion may expand once more, no unbounded recursion), keys unique, dependencies exist, scopes **inside the envelope of the original plan** (never beyond what the user's request was decomposed into), no commit/push work, no duplicate of an existing node, no cycle (including `before` edges), `before` targets must still be `READY`.
+* **Validation (`validateExpansion`)**: budgets (`adaptiveMaxExpansions`, `adaptiveMaxExpansionNodes`, `adaptiveMaxNodes`), depth ≤ 2 (a node created by expansion may expand once more, no unbounded recursion), keys unique, dependencies exist, scopes **inside the envelope of the original plan**; leader continuations may additionally use bounded explicit `continuationScopes` declared by the initial plan (agent proposals retain their original envelope), no commit/push work, no duplicate of an existing node, no cycle (including `before` edges), `before` targets must still be `READY`.
 * **Application**: `Store.expandGraph` re-validates against the rows inside one SQLite transaction and writes all nodes/edges or none. Completed nodes are never modified. Events: `plan_expanded` / `plan_expansion_rejected`.
 * **Budgets** for the whole task: wall time (`adaptiveTaskBudgetMs`), tokens (`adaptiveTaskTokenBudget`; provider-reported where available, local estimate only for calls without a report), expansions. Exhaustion stops admission, keeps completed work, and ends the task `BLOCKED` with an explicit message (never retried automatically).
 
@@ -77,9 +77,10 @@ The planner prompt (adaptive) tells the leader: a small task is **one** node; sp
 ## 8. Persistence and recovery
 
 * A node is *claimed* with one conditional `UPDATE … WHERE status='READY'` (`claimNode`) — it cannot start twice. Provider success keeps the node `RUNNING`; it becomes `COMPLETED` only after settle (ownership check) — so a crash never leaves an unchecked `COMPLETED`.
-* Each acceptance writes a checkpoint (fingerprint, node, session). After a crash `recover()` (unchanged) turns `RUNNING` nodes back into `READY` **only** if the project fingerprint equals the checkpoint; otherwise the task is `BLOCKED` ("ambiguous effects"). Completed nodes are never re-run. Quota reservations are persisted and restored as before.
+* Each acceptance fingerprints only the accepted ledger snapshot, excluding concurrent unverified effects. Recovery blocks on a fingerprint mismatch **or any unresolved adaptive `RUNNING` node**, even when files match. Completed independent nodes and all files are preserved; reconciliation is required before interrupted work can run again. Quota reservations are restored as before.
 * Pause/cancel: admission stops at once, running agents finish and are settled, then the request is applied at that safe boundary; resume continues with the remaining nodes exactly once.
-* Limitation: because several agents write concurrently, a crash *during* a run usually changes files after the last checkpoint, so recovery will usually block for manual reconciliation instead of guessing.
+* Failed provider calls are checked against the accepted ledger before effort retry or provider fallback. File effects require permanent reconciliation; adaptive wait/error paths preserve the accepted checkpoint. Scope violations use a typed permanent error, so filenames cannot trigger transient retry.
+* Limitation: shared files and non-file side effects are not isolated or transactionally rolled back. Interrupted agents require manual reconciliation. See [audit corrections](adaptive-audit-fixes.md) for evidence and limitations.
 
 ## 9. Panel
 
@@ -113,3 +114,7 @@ Task detail gains: live pool card (active agents with provider/model/effort, rea
 * Repetition: the 85 adaptive tests ×30 sequential runs, the whole suite ×2 under CPU burn and ×12 in parallel: all green. Mutation checks (barrier restored, ownership check off, file conflicts off, global provider constant, no envelope) each turn tests red.
 * Race/deadlock review: the pool is single-threaded JavaScript; `settle` is synchronous so completions cannot interleave; wake-ups use a promise captured *before* each pump (no lost wake-up; 40 simultaneous completions test); nodes that cannot start are *held* until another agent finishes (no spin) and an idle pool with only held nodes ends as `waiting` (task-level wait), so there is no state in which nothing runs and nothing is scheduled to be re-examined; synchronous throws in `run`/`settle` become a fatal end after the others drained.
 * Not proven: behaviour against the live provider CLIs, real concurrent provider sessions, and a real power-loss recovery. The first live use should be a small multi-node task (§12).
+
+## Audit corrections — 2026-10-18
+
+The four independent-audit findings and deterministic regression evidence are documented in [adaptive-audit-fixes.md](adaptive-audit-fixes.md). With `remainingWork`, exhausted budgets, unreadable continuation JSON or rejected continuation nodes preserve that work and block verification, automatic commit and final success. Later areas must be declared as explicit bounded `continuationScopes` in the initial plan. Hash equality alone never proves a move: stable file identity proves a rename; equal-content delete/create without actor-operation evidence remains `ambiguous_move` and BLOCKED.

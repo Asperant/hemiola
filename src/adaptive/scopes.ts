@@ -1,4 +1,5 @@
-import {lstatSync,realpathSync,readdirSync} from 'node:fs';
+import {lstatSync,realpathSync,readdirSync,readFileSync,readlinkSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {isAbsolute,join,relative,sep,posix} from 'node:path';
 
 /** A write/read claim of a node on part of the project tree. `path` is project-root-relative (posix), '*' = the whole project. */
@@ -36,8 +37,24 @@ export function conflictWith(active:Iterable<Active>,candidate:{key:string;write
 }
 
 export type Manifest=Record<string,string>;
+/** Stable file identities are separate from content fingerprints; missing entries mean unknown provenance. */
+export type Provenance=Record<string,string>;
+export function captureProvenance(root:string,manifest:Manifest):Provenance{
+ const identities:Provenance={};
+ for(const path of Object.keys(manifest))try{
+  const file=join(root,path),st=lstatSync(file,{bigint:true});
+  // Bind identity to the content manifest; a replacement/change during either scan leaves provenance unknown.
+  const h=createHash('sha256').update(String(Number(st.mode)&0o777));
+  if(st.isSymbolicLink())h.update(readlinkSync(file));else if(st.isFile())h.update(readFileSync(file));else continue;
+  const after=lstatSync(file,{bigint:true});
+  const stable=st.dev===after.dev&&st.ino===after.ino&&st.birthtimeNs===after.birthtimeNs&&st.mtimeNs===after.mtimeNs&&st.ctimeNs===after.ctimeNs&&st.size===after.size&&st.mode===after.mode;
+  // A positive birthtime also prevents recycled inodes from masquerading as the original file.
+  if(stable&&st.ino>0n&&st.birthtimeNs>0n&&h.digest('hex')===manifest[path])identities[path]=`${st.dev}:${st.ino}:${st.birthtimeNs}`;
+ }catch{/* A concurrently removed/unreadable file has no reliable identity. */}
+ return identities;
+}
 export type Change={path:string;change:'added'|'modified'|'deleted'};
-export type Violation=Change&{/** nodes that could have produced the change; empty = no running node's claim covers it */candidates:string[];reason:'outside_all_claims'|'read_only_node'|'cross_scope_move'|'ambiguous_owner'};
+export type Violation=Change&{/** nodes that could have produced the change; empty = no running node's claim covers it */candidates:string[];reason:'outside_all_claims'|'read_only_node'|'cross_scope_move'|'ambiguous_move'|'ambiguous_owner'};
 export type SettleReport={accepted:Change[];deferred:Change[];violations:Violation[];ambiguous:boolean};
 
 export const diffManifests=(a:Manifest,b:Manifest):Change[]=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]!==b[p]).sort().map(p=>({path:p,change:a[p]===undefined?'added' as const:b[p]===undefined?'deleted' as const:'modified' as const}));
@@ -48,26 +65,33 @@ const covers=(c:Claim,path:string)=>c.exclusive||c.path==='*'||path===c.path||pa
  * outside actor) changed a file while several run, so ownership is derived from the claims of the nodes that were running:
  *  - a change inside exactly one running writer's claim belongs to that writer (claims of concurrent writers never overlap);
  *  - a change inside several/none of the claims, or only inside a read-only node's claim, has no provable owner -> violation;
- *  - a file that disappeared from one owner's claim and (same mode+content) appeared in another's is a cross-scope move -> violation.
+ *  - the same stable file identity disappearing under one claim and appearing under another proves a cross-scope move;
+ *  - equal content with distinct/unknown identity cannot distinguish independent writes from copy+delete and fails closed.
  * Changes owned by a node that is still running are deferred (they are accepted when that node settles), never attributed to the completer.
  */
 export class Ledger{
- constructor(private base:Manifest){}
+ constructor(private base:Manifest,private provenance:Provenance={}){}
  get snapshot():Manifest{return this.base;}
  /** `running` includes the node that is settling. `settling` = that node's key. */
- settle(current:Manifest,running:Active[],settling:string):SettleReport{
+ settle(current:Manifest,running:Active[],settling:string,provenance:Provenance={}):SettleReport{
   const report:SettleReport={accepted:[],deferred:[],violations:[],ambiguous:false};
   const changes=diffManifests(this.base,current);const writers=running.filter(a=>a.write);
   const owners=new Map<string,Active[]>();
   for(const ch of changes)owners.set(ch.path,writers.filter(w=>w.claims.some(c=>covers(c,ch.path))));
-  // cross-scope moves: identical content disappearing under one owner and appearing under another
   const deleted=changes.filter(c=>c.change==='deleted'),added=changes.filter(c=>c.change==='added');
-  const movedPaths=new Set<string>();
-  for(const d of deleted)for(const a of added){if(this.base[d.path]!==current[a.path])continue;const od=owners.get(d.path)??[],oa=owners.get(a.path)??[];
-   const same=od.length===1&&oa.length===1&&od[0]!.key===oa[0]!.key;if(!same){movedPaths.add(d.path);movedPaths.add(a.path);}}
+  const moveReasons=new Map<string,'cross_scope_move'|'ambiguous_move'>();
+  const mark=(path:string,reason:'cross_scope_move'|'ambiguous_move')=>{if(moveReasons.get(path)!=='cross_scope_move')moveReasons.set(path,reason);};
+  for(const d of deleted)for(const a of added){
+   const od=owners.get(d.path)??[],oa=owners.get(a.path)??[];
+   if(od.length===1&&oa.length===1&&od[0]!.key===oa[0]!.key)continue;
+   const before=this.provenance[d.path],after=provenance[a.path];
+   if(before&&after&&before===after){mark(d.path,'cross_scope_move');mark(a.path,'cross_scope_move');continue;}
+   if(this.base[d.path]!==current[a.path])continue;
+   mark(d.path,'ambiguous_move');mark(a.path,'ambiguous_move');
+  }
   for(const ch of changes){
    const o=owners.get(ch.path)!;const candidates=writers.map(w=>w.key);
-   if(movedPaths.has(ch.path)){report.violations.push({...ch,candidates:[...new Set([...o.map(x=>x.key),settling])],reason:'cross_scope_move'});continue;}
+   const moveReason=moveReasons.get(ch.path);if(moveReason){report.violations.push({...ch,candidates:[...new Set([...o.map(x=>x.key),settling])],reason:moveReason});continue;}
    if(o.length===0){const readers=running.filter(a=>!a.write&&a.claims.some(c=>covers(c,ch.path))).map(a=>a.key);report.violations.push({...ch,candidates:readers.length?readers:candidates,reason:readers.length?'read_only_node':'outside_all_claims'});continue;}
    if(o.length>1){report.violations.push({...ch,candidates:o.map(x=>x.key),reason:'ambiguous_owner'});continue;}
    if(o[0]!.key===settling)report.accepted.push(ch);else report.deferred.push(ch);
@@ -76,8 +100,8 @@ export class Ledger{
   return report;
  }
  /** Accepts the settling node's changes into the baseline (violations and other nodes' in-flight changes stay untouched). */
- absorb(current:Manifest,accepted:Change[]){const next={...this.base};for(const c of accepted){if(c.change==='deleted')delete next[c.path];else next[c.path]=current[c.path]!;}this.base=next;}
+ absorb(current:Manifest,accepted:Change[],provenance:Provenance={}){const next={...this.base},identities={...this.provenance};for(const c of accepted){delete identities[c.path];if(c.change==='deleted')delete next[c.path];else{next[c.path]=current[c.path]!;if(provenance[c.path])identities[c.path]=provenance[c.path]!;}}this.base=next;this.provenance=identities;}
  /** Re-bases onto a verified-clean state (e.g. after the user resolved a violation). */
- reset(m:Manifest){this.base={...m};}
+ reset(m:Manifest,provenance:Provenance={}){this.base={...m};this.provenance={...provenance};}
 }
 export const listTree=(root:string):string[]=>{const out:string[]=[];const walk=(d:string,rel:string)=>{for(const e of readdirSync(d,{withFileTypes:true})){const r=rel?rel+'/'+e.name:e.name;if(e.isDirectory())walk(join(d,e.name),r);else out.push(r);}};walk(root,'');return out;};
