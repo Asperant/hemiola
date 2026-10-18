@@ -50,7 +50,7 @@ export class Store {
    record.run(1,'baseline',Date.now());
    this.addColumn('usage_events','usage_schema','INTEGER');record.run(2,'usage_events.usage_schema',Date.now());
    const cur=Number(this.db.pragma('user_version',{simple:true}));if(cur<SCHEMA_VERSION)this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
-  })();
+  }).immediate();// serialised: the worker and the panel may open (and migrate) the same database at the same moment
  }
  reservationOpen(r:{instance:string;taskId?:string;provider:string;scope:string;five:number;weekly:number}){return Number(this.db.prepare("INSERT INTO quota_reservations(instance,task_id,provider,scope,five,weekly,status,created_at) VALUES(?,?,?,?,?,?,'active',?)").run(r.instance,r.taskId??null,r.provider,r.scope,r.five,r.weekly,Date.now()).lastInsertRowid);}
  /** States: active (call running) -> completed|failed (call ended, estimate still unsettled) -> settled (a later observation of the same provider covers it) | expired; cancelled (never ran); orphaned (owner process died while active). */

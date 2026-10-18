@@ -156,3 +156,11 @@ test('C5 batch modu: model_call olayı ve ledger adaptif ile AYNI alanları taş
   assert.deepEqual([c.usage.reported.cacheRead,c.usage.reported.cacheWrite,c.usage.reported.engineTurns],[3000,120,2]);}
  const u=usageTotals(h.store.db,{taskId:id});assert.equal(u.reported.calls,calls.length);assert.equal(u.localRequests,calls.length,'one local request per provider invocation');
 });
+
+test('C4 migrasyon: worker ve panel AYNI ANDA eski veritabanını açar (ayrı süreçler): hiçbiri hata vermez, tek sütun, tek migrasyon kaydı',async t=>{
+ const {spawn}=await import('node:child_process');const dir=tmp(t);const file=join(dir,'legacy.sqlite3');legacyDb(file);
+ const script=`import {Store} from ${JSON.stringify(new URL('../src/queue/task-store.js',import.meta.url).href)};const s=new Store(process.argv[1]);s.close();`;
+ const runs=await Promise.all(Array.from({length:6},()=>new Promise<number>(res=>{const c=spawn(process.execPath,['--input-type=module','-e',script,file],{stdio:['ignore','ignore','pipe']});let err='';c.stderr.on('data',d=>err+=d);c.on('exit',code=>{if(code)console.error(err.slice(0,300));res(code??1);});})));
+ assert.deepEqual(runs,[0,0,0,0,0,0]);
+ const db=new Database(file,{readonly:true});assert.equal((db.prepare("SELECT COUNT(*) n FROM pragma_table_info('usage_events') WHERE name='usage_schema'").get() as any).n,1);assert.equal((db.prepare('SELECT COUNT(*) n FROM schema_migrations').get() as any).n,2);assert.equal(Number(db.pragma('user_version',{simple:true})),SCHEMA_VERSION);assert.equal(db.pragma('integrity_check',{simple:true}),'ok');db.close();
+});
