@@ -145,8 +145,8 @@ export class Memory {
  }
 
  /** Curated end-of-task write. Never dumps history; failures are reported to the caller, never swallowed here. */
- recordTaskOutcome(cwd:string,task:{id:string;prompt:string},status:string,payload:any,changedFiles:string[]=[]):{written:number;rejected:string[];coverage:{derived:string[];unknown:string[]}}{
-  const project=projectKey(cwd);let written=0;const rejected:string[]=[];const coverage:{derived:string[];unknown:string[]}={derived:[],unknown:[]};
+ recordTaskOutcome(cwd:string,task:{id:string;prompt:string},status:string,payload:any,changedFiles:string[]=[]):{written:number;rejected:string[];coverage:{derived:string[];unknown:string[];stated:string[]}}{
+  const project=projectKey(cwd);let written=0;const rejected:string[]=[];const coverage:{derived:string[];unknown:string[];stated:string[]}={derived:[],unknown:[],stated:[]};
   const put=(e:Parameters<Memory['remember']>[1])=>{const r=this.remember(project,{source_task:task.id,task_status:status,...e});if(r.rejected)rejected.push(`${e.kind}:${r.rejected}`);else if(r.id!==null)written++;};
   const goal=clip(task.prompt.replace(/\s+/g,' '),240);
   const checks:any[]=Array.isArray(payload?.checksResult)?payload.checksResult:[];const allPass=checks.length>0&&checks.every(c=>c.ok);
@@ -167,8 +167,15 @@ export class Memory {
   }
   // Decisions (and their rationales) stated in the plan output the orchestrator already has — structured, no extra model call, nothing invented.
   // (Only for completed tasks: the decisions of a plan that did not complete were not carried out.)
-  const decisions=status==='COMPLETED'&&Array.isArray(payload?.plan?.decisions)?payload.plan.decisions.slice(0,5):[];
-  if(status==='COMPLETED'&&!decisions.length){coverage.unknown.push('decisions (the plan output stated none)');}
+  // `decisions` ABSENT (the planner never answered the question) is different from `decisions: []` (the planner explicitly stated that the plan makes none).
+  const planned=payload?.plan&&typeof payload.plan==='object'?payload.plan:null;
+  const decisions=status==='COMPLETED'&&Array.isArray(planned?.decisions)?planned.decisions.slice(0,5):[];
+  if(status==='COMPLETED'){
+   if(!planned)coverage.unknown.push('decisions (no plan output was available)');
+   else if(!('decisions' in planned)||planned.decisions===undefined||planned.decisions===null)coverage.unknown.push('decisions (the plan output has no decisions field: unknown, not "none")');
+   else if(!Array.isArray(planned.decisions))coverage.unknown.push('decisions (the plan output has a malformed decisions field)');
+   else if(!decisions.length)coverage.stated.push('decisions: the plan explicitly stated none');
+  }
   for(const d of decisions)if(d&&typeof d.decision==='string'&&typeof d.key==='string'){
    const why=typeof d.rationale==='string'&&d.rationale.trim()?clip(d.rationale.trim(),400):null;if(!why)coverage.unknown.push(`decision rationale: ${slug(d.key)}`);
    put({kind:'decision',key:d.key,topic:'decision',content:`${clip(d.decision,400)} | rationale: ${why??'not stated in the plan output'}`,verified:false,confidence:'planner-stated (plan output)',task_status:status});

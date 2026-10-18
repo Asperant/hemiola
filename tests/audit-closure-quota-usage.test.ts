@@ -247,3 +247,69 @@ test('G-G provider isolation, reset handling and the 5 % threshold still hold wi
  const h=harness(t,{caps:[claude,codex],quota:()=>[...pq('claude',{five:60,week:60}),...pq('codex',{five:60,week:60})],config:{quotaMinReadMs:0}});
  finishedCall(h,'claude',pq('claude'));assert.equal(await h.coordinator.refreshQuota(true,['codex']),'ok');assert.equal(guardOf(h.coordinator).settlingCount(),1);
 });
+
+// ======================= Antigravity: groups the adapter cannot map safely (round 3) =======================
+const RESET5='2030-01-01T00:00:00Z',RESETW='2030-01-08T00:00:00Z';
+const groupA=(five=0.9,week=0.9)=>({name:'Gemini',description:'Models within this group: Gemini Flash, Gemini Pro',buckets:[{id:'gemini-5h',window:'5h',remaining_fraction:five,reset_time:RESET5},{id:'gemini-weekly',window:'weekly',remaining_fraction:week,reset_time:RESETW}]});
+const BDESC='Models within this group: Claude Opus, Claude Sonnet';
+const usageOf=(groups:unknown[],now=Date.now())=>parseAgyQuota({status:'SUCCESS',num_turns:0,usage:{},command:{name:'usage',data:{groups}}},now);
+const BAD_B:Record<string,unknown>={
+ 'H-A empty buckets list':{name:'B',description:BDESC,buckets:[]},
+ 'H-A2 buckets missing / group not an object':null,
+ 'H-B only an unsupported window':{name:'B',description:BDESC,buckets:[{id:'3p-daily',window:'daily',remaining_fraction:0.9,reset_time:RESET5}]},
+ 'H-C unsafe identity on the required windows':{name:'B',description:BDESC,buckets:[{id:'person@example.com',window:'5h',remaining_fraction:0.9,reset_time:RESET5},{id:'a b/c',window:'weekly',remaining_fraction:0.9,reset_time:RESETW}]},
+};
+const unresolvedRows=(rows:Snapshot[])=>rows.filter(r=>r.window.startsWith('unresolved#'));
+
+test('H-A..H-C a reported group with no safe id or recognised window is kept as an anonymous unresolved group with explicit unknown windows; nothing is stored from its raw identity',()=>{
+ for(const [label,b] of Object.entries(BAD_B)){
+  const rows=usageOf([groupA(),b]);const un=unresolvedRows(rows);
+  assert.deepEqual(un.map(r=>r.window).sort(),['unresolved#1:five_hour','unresolved#1:seven_day'],label);
+  assert.ok(un.every(r=>r.remaining===null&&r.resetsAt===null&&r.freshness==='unknown'),label+': both windows are unknown, with no value from any other group');
+  assert.deepEqual(rows.filter(r=>r.window.startsWith('gemini:')).map(r=>[r.window,r.remaining]),[['gemini:five_hour',90],['gemini:seven_day',90]],label+': the healthy group is untouched');
+  assert.doesNotMatch(JSON.stringify(rows),/person|@|a b\/c|3p-daily/,label+': no raw identifier retained');
+ }
+ // a group with a safe id but a missing window still gets only the explicit unknown for that window (existing behaviour)
+ const one=usageOf([groupA(),{name:'B',buckets:[{id:'3p-5h',window:'5h',remaining_fraction:0.5,reset_time:RESET5}]}]);
+ assert.equal(unresolvedRows(one).length,0);assert.deepEqual(one.filter(r=>r.window==='3p:seven_day').map(r=>r.remaining),[null]);
+});
+
+test('H-D the all-groups scope starts NO call for any of the unresolved-group shapes (guard, ranking and a real coordinator run)',async t=>{
+ const now=Date.now();
+ for(const [label,b] of Object.entries(BAD_B)){
+  const rows=usageOf([groupA(),b],now);const v=evaluateQuota('antigravity',rows,POLICY,now,{scope:ALL_SCOPE});
+  assert.equal(v.allowed,false,label);assert.equal(v.windows.five_hour.complete,false,label);assert.equal(v.windows.seven_day.complete,false,label);assert.notEqual(v.windows.five_hour.state,'ok',label);
+  const odd={...agy,models:['mystery'],metadata:{mystery:{description:'Totally Unmapped Label'}}};const overrides={mystery:{tier:'standard' as const,efforts:['medium' as const]}};
+  const r=rankProviders([odd],rows,()=>({blockedUntil:0}),{now,overrides,profile:{kind:'code',complexity:3,reasons:[],source:'planner'}});assert.equal(r.ranked.length,0,label);
+  const h=harness(t,{caps:[odd],quota:()=>usageOf([groupA(),b]),config:{modelCapabilities:overrides}});const id=h.store.submit('Inspect the project',h.cwd);await h.coordinator.tick();
+  assert.equal(h.calls.length,0,label+': no provider call');assert.equal(h.store.get(id)!.status,'WAITING_FOR_QUOTA',label);
+ }
+});
+
+test('H-E a missing scope is never completed from another group\'s data; its own scope stays unknown while the healthy group is evaluated on its own data',()=>{
+ const now=Date.now();const scope=(g:string):QuotaScope=>({key:g,group:g,verified:true,reason:''});
+ for(const [label,b] of Object.entries(BAD_B)){
+  const rows=usageOf([groupA(0.9,0.9),b],now);
+  const u=evaluateQuota('antigravity',rows,POLICY,now,{scope:scope('unresolved#1')});assert.equal(u.allowed,false,label);assert.equal(u.windows.five_hour.remaining,null,label+': A\'s 90 % is not lent to the unresolved group');assert.equal(u.windows.seven_day.remaining,null,label);
+  const a=evaluateQuota('antigravity',rows,POLICY,now,{scope:scope('gemini')});assert.equal(a.allowed,true,label+': the healthy group is not blocked by its neighbour');assert.equal(a.windows.five_hour.remaining,90);
+  // and a nearly exhausted A is not rescued by anything about B
+  assert.equal(evaluateQuota('antigravity',usageOf([groupA(0.04,0.9),b],now),POLICY,now,{scope:scope('gemini')}).allowed,false,label+': 5 % limit still applies');
+ }
+});
+
+test('H-F a verified model-to-group mapping is evaluated on its own group even while another described group is unresolved; an undescribed unresolved group keeps the conservative scope',()=>{
+ const now=Date.now();const rows=usageOf([groupA(),BAD_B['H-A empty buckets list']],now);
+ const flash=resolveQuotaScope('antigravity','m1','Gemini Flash',rows);assert.deepEqual([flash.group,flash.verified],['gemini',true]);
+ assert.equal(evaluateQuota('antigravity',rows,POLICY,now,{scope:flash}).allowed,true);
+ const opus=resolveQuotaScope('antigravity','m2','Claude Opus',rows);assert.equal(opus.group,'unresolved#1');assert.equal(evaluateQuota('antigravity',rows,POLICY,now,{scope:opus}).allowed,false,'a model of the unresolved group is blocked');
+ const g1={...agy,models:['m1'],metadata:{m1:{description:'Gemini Flash'}}};const ov={m1:{tier:'standard' as const,efforts:['medium' as const]}};
+ assert.equal(rankProviders([g1],rows,()=>({blockedUntil:0}),{now,overrides:ov,profile:{kind:'code',complexity:3,reasons:[],source:'planner'}}).ranked.length,1);
+ // no family list for the unresolved group => the model could also belong to it: all groups are required
+ const blind=usageOf([groupA(),{name:'B',buckets:[]}],now);const s=resolveQuotaScope('antigravity','m1','Gemini Flash',blind);assert.equal(s.verified,false);assert.equal(evaluateQuota('antigravity',blind,POLICY,now,{scope:s}).allowed,false);
+ // reservations: an unresolved group never settles the all-groups reservation; the healthy group's own reservation settles on its own complete post-call data
+ const g=new QuotaGuard(POLICY);const gem:QuotaScope={key:'gemini',group:'gemini',verified:true,reason:''};
+ const ra=g.reserve('antigravity',usageOf([groupA()],now),now,1,ALL_SCOPE);const rg=g.reserve('antigravity',usageOf([groupA()],now),now,1,gem);assert.notEqual(ra.id,null);assert.notEqual(rg.id,null);
+ g.finish(ra.id,now+10,'completed');g.finish(rg.id,now+10,'completed');
+ const later=usageOf([groupA(),BAD_B['H-A empty buckets list']],now+50);
+ assert.equal(g.reconcile('antigravity',later,now+50,now+50),1,'only the reservation of the complete group settles');assert.ok(g.reservedFor('antigravity',ALL_SCOPE).five>0,'the all-groups reservation is kept');
+});

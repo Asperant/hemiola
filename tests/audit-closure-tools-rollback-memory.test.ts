@@ -244,7 +244,7 @@ test('F2 purpose, technology, layout and the user\'s stated constraints are reco
  assert.match(by('architecture')[0]!.content,/Observed top-level layout: .*src\/.*tests\//);assert.ok(!/\.git\b|node_modules/.test(by('architecture')[0]!.content));
  const constraints=by('constraint').map(e=>e.content);assert.deepEqual(constraints.sort(),['User stated: The sync must never delete invoices.','User stated: Use only the existing queue.']);assert.ok(by('constraint').every(e=>e.confidence==='user-stated'&&e.source_task===id&&!e.verified));
  assert.ok(cur.every(e=>e.source_task===id),'everything is linked to its source task');
- const payload=JSON.parse(h.store.get(id)!.payload);assert.deepEqual(payload.memory.coverage.unknown,['decisions (the plan output stated none)'],'the only unknown is that the plan stated no decisions');assert.ok(payload.memory.coverage.derived.includes('purpose'));
+ const payload=JSON.parse(h.store.get(id)!.payload);assert.deepEqual(payload.memory.coverage.unknown,['decisions (the plan output has no decisions field: unknown, not "none")'],'the only unknown is that the plan output carried no decisions field');assert.ok(payload.memory.coverage.derived.includes('purpose'));
  assert.equal(h.calls.length,3,'memory is written deterministically: no extra model call (planner, node, final only)');
  assert.deepEqual(extractConstraints('Be nice. Do not touch config files. Hello.'),['Do not touch config files.']);
 });
@@ -304,7 +304,7 @@ test('F8 decisions and their rationales stated in the plan output are persisted 
 
 test('F9 no decisions in the plan output means none are recorded and the gap is reported as unknown; a decision without a rationale says so instead of inventing one',async t=>{
  const none=harness(t,{caps:[codex],cwdSetup:gitProject});const a=none.store.submit('Inspect',none.cwd);await none.coordinator.tick();
- assert.deepEqual(new Memory(none.store).entries(projectKey(none.cwd),{kind:'decision'}),[]);assert.ok(JSON.parse(none.store.get(a)!.payload).memory.coverage.unknown.includes('decisions (the plan output stated none)'));
+ assert.deepEqual(new Memory(none.store).entries(projectKey(none.cwd),{kind:'decision'}),[]);assert.ok(JSON.parse(none.store.get(a)!.payload).memory.coverage.unknown.includes('decisions (the plan output has no decisions field: unknown, not "none")'));
  const partial=harness(t,{caps:[codex],cwdSetup:gitProject,planExtra:decisionPlan([{key:'cache',decision:'Cache provider capability lookups for five minutes'}])});const b=partial.store.submit('Add cache',partial.cwd);await partial.coordinator.tick();
  const d=new Memory(partial.store).entries(projectKey(partial.cwd),{kind:'decision'})[0]!;assert.match(d.content,/rationale: not stated in the plan output$/);assert.ok(JSON.parse(partial.store.get(b)!.payload).memory.coverage.unknown.includes('decision rationale: cache'));
  // malformed entries are skipped, never completed by guessing
@@ -336,7 +336,7 @@ test('F11 sensitive text inside a plan decision is refused with a reason while c
 
 test('F12 the plan schema carries structured decisions: they are optional, bounded and validated',()=>{
  const base={nodes:[{key:'a',goal:'Do a',dependsOn:[],scopes:['a']}],checks:[]};
- assert.deepEqual(parsePlan(JSON.stringify(base)).decisions,[]);
+ assert.equal(parsePlan(JSON.stringify(base)).decisions,undefined,'an absent field stays absent (not defaulted to an explicit empty list)');assert.deepEqual(parsePlan(JSON.stringify({...base,decisions:[]})).decisions,[]);
  assert.deepEqual(parsePlan(JSON.stringify({...base,decisions:[{key:'k',decision:'Use X for Y',rationale:'because Z'}]})).decisions,[{key:'k',decision:'Use X for Y',rationale:'because Z'}]);
  assert.throws(()=>parsePlan(JSON.stringify({...base,decisions:[{key:'k',decision:'x'.repeat(500)}]})));assert.throws(()=>parsePlan(JSON.stringify({...base,decisions:Array.from({length:6},(_,i)=>({key:'k'+i,decision:'decision number '+i}))})));
 });
@@ -372,4 +372,39 @@ test('C14 coordinator: a failed task in a project containing a FIFO is rolled ba
  const id=h.store.submit('Write the files',h.cwd);for(let i=0;i<6;i++){await h.coordinator.tick();if(!['READY','RUNNING'].includes(h.store.get(id)!.status))break;}
  const task=h.store.get(id)!;const payload=JSON.parse(task.payload);assert.equal(task.status,'FAILED');assert.equal(payload.rollback.files,'restored');assert.equal(payload.rollback.guarantee,'partial');assert.match(payload.error,/rollback coverage is PARTIAL: 1 excluded, over-limit, credential-like or unsupported special-file path\(s\) were NOT rolled back/);
  assert.equal(readFileSync(join(h.cwd,'input.txt'),'utf8'),'data\n');const result=ev(h,id,'rollback_result')[0];assert.equal(result.files.guarantee,'partial');assert.ok(result.files.outOfScope.some((s:string)=>s.startsWith('pipe (unsupported fifo')));
+});
+
+// ======================= round 3: absent vs explicitly empty decisions =======================
+test('F13 an absent decisions field is UNKNOWN, an explicit empty list is "stated none" — never the same report, and nothing is invented either way',async t=>{
+ // absent (the planner never answered): unknown, no decision recorded, and the report does not claim the plan stated none
+ const absent=harness(t,{caps:[codex],cwdSetup:gitProject});const a=absent.store.submit('Inspect',absent.cwd);await absent.coordinator.tick();
+ const pa=JSON.parse(absent.store.get(a)!.payload);assert.equal(pa.plan.decisions,undefined);assert.ok(pa.memory.coverage.unknown.includes('decisions (the plan output has no decisions field: unknown, not "none")'));assert.ok(!pa.memory.coverage.unknown.some((u:string)=>/stated none/.test(u)));assert.ok(!pa.memory.coverage.stated.length);
+ assert.deepEqual(new Memory(absent.store).entries(projectKey(absent.cwd),{kind:'decision'}),[]);
+ // explicitly empty: a KNOWN statement, not an unknown
+ const empty=harness(t,{caps:[codex],cwdSetup:gitProject,planExtra:decisionPlan([])});const b=empty.store.submit('Inspect',empty.cwd);await empty.coordinator.tick();
+ const pb=JSON.parse(empty.store.get(b)!.payload);assert.deepEqual(pb.plan.decisions,[]);assert.ok(!pb.memory.coverage.unknown.some((u:string)=>/^decisions/.test(u)));assert.deepEqual(pb.memory.coverage.stated,['decisions: the plan explicitly stated none']);
+ assert.deepEqual(new Memory(empty.store).entries(projectKey(empty.cwd),{kind:'decision'}),[]);
+ // direct recordTaskOutcome: no plan at all, null / non-array / absent / [] fields
+ const dir=mkdtempSync(join(tmpdir(),'orchestrator-mem-abs-'));const store=new Store(join(dir,'s.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});const m=new Memory(store);
+ const rec=(plan:any)=>m.recordTaskOutcome('/p-abs',{id:'t'+Math.random(),prompt:'x'},'COMPLETED',{plan,result:'ok'}).coverage;
+ assert.ok(rec(undefined).unknown.includes('decisions (no plan output was available)'));
+ assert.ok(rec({nodes:[]}).unknown.includes('decisions (the plan output has no decisions field: unknown, not "none")'));
+ assert.ok(rec({decisions:null}).unknown.some((u:string)=>/no decisions field/.test(u)));
+ assert.ok(rec({decisions:'text'}).unknown.includes('decisions (the plan output has a malformed decisions field)'));
+ const none=rec({decisions:[]});assert.deepEqual(none.stated,['decisions: the plan explicitly stated none']);assert.ok(!none.unknown.some((u:string)=>/^decisions/.test(u)));
+ assert.equal(m.entries('/p-abs',{kind:'decision'}).length,0,'no decision or rationale was invented for any of these');
+ // non-completed tasks report nothing about decisions
+ const blocked=m.recordTaskOutcome('/p-abs2',{id:'tb',prompt:'x'},'BLOCKED',{plan:{nodes:[]},error:'boom'}).coverage;assert.ok(!blocked.unknown.some((u:string)=>/^decisions/.test(u)));assert.deepEqual(blocked.stated,[]);
+});
+
+test('F14 versioning, sensitive screening and failure isolation still hold with an absent or empty decisions field',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'orchestrator-mem-v-'));const store=new Store(join(dir,'s.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});const m=new Memory(store);
+ const run=(id:string,decisions:any)=>m.recordTaskOutcome('/p-v',{id,prompt:'x'},'COMPLETED',{plan:decisions===undefined?{nodes:[]}:{decisions},result:'ok'});
+ run('t1',[{key:'db',decision:'Use SQLite for state',rationale:'single file, WAL'}]);
+ run('t2',undefined);run('t3',[]);
+ assert.equal(m.entries('/p-v',{kind:'decision'}).length,1,'an absent/empty field neither deletes nor duplicates the earlier decision');
+ run('t4',[{key:'db',decision:'Use PostgreSQL for state',rationale:'multi-writer'}]);
+ const cur=m.entries('/p-v',{kind:'decision'});assert.equal(cur.length,1);assert.match(cur[0]!.content,/PostgreSQL/);
+ const r=run('t5',[{key:'leak',decision:'Escalate failures to ops@example.com',rationale:'because it is required'}]);assert.ok(r.rejected.length>0);
+ assert.ok(!m.entries('/p-v',{kind:'decision'}).some(e=>/sk-abcdef/.test(e.content)));
 });
