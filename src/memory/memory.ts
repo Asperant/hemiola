@@ -165,6 +165,14 @@ export class Memory {
    const nodes=Array.isArray(payload?.plan?.nodes)?payload.plan.nodes.length:0;
    put({kind:'open_task',key:task.id,topic:'open task',content:`${status}: ${goal} | phase ${payload?.phase??'unknown'}${payload?.error?` | reason: ${clip(String(payload.error),200)}`:''}${nodes?` | plan has ${nodes} node(s)`:''} | resume with: orchestrator retry ${task.id}`,verified:false});
   }
+  // Decisions (and their rationales) stated in the plan output the orchestrator already has — structured, no extra model call, nothing invented.
+  // (Only for completed tasks: the decisions of a plan that did not complete were not carried out.)
+  const decisions=status==='COMPLETED'&&Array.isArray(payload?.plan?.decisions)?payload.plan.decisions.slice(0,5):[];
+  if(status==='COMPLETED'&&!decisions.length){coverage.unknown.push('decisions (the plan output stated none)');}
+  for(const d of decisions)if(d&&typeof d.decision==='string'&&typeof d.key==='string'){
+   const why=typeof d.rationale==='string'&&d.rationale.trim()?clip(d.rationale.trim(),400):null;if(!why)coverage.unknown.push(`decision rationale: ${slug(d.key)}`);
+   put({kind:'decision',key:d.key,topic:'decision',content:`${clip(d.decision,400)} | rationale: ${why??'not stated in the plan output'}`,verified:false,confidence:'planner-stated (plan output)',task_status:status});
+  }
   // The planner may propose durable facts; each is validated, screened and capped.
   const proposals=Array.isArray(payload?.plan?.memory)?payload.plan.memory.slice(0,5):[];
   for(const p of proposals)if(p&&['purpose','architecture','decision','technology','known_issue','next_step'].includes(p.kind)&&typeof p.content==='string')put({kind:p.kind,key:typeof p.key==='string'?p.key:p.kind,topic:p.kind,content:p.content+(typeof p.rationale==='string'&&p.rationale.trim()?` | rationale: ${clip(p.rationale,300)}`:''),verified:false,confidence:'planner-proposed',task_status:status});

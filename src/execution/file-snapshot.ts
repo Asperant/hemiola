@@ -9,8 +9,8 @@ import {dirname,isAbsolute,join,relative,resolve} from 'node:path';
  * any external change is a conflict that stops the whole rollback (two-phase: verify everything, then apply).
  */
 export type FileEntry={kind:'file'|'symlink';hash:string;mode:number;size:number;backed:boolean;note?:string};
-export type Manifest={version:1;id:string;root:string;takenAt:number;/** false whenever ANY scan/hash/listing step failed or a limit/policy left something out */complete:boolean;reason?:string;errors:string[];files:Record<string,FileEntry>;dirs:string[];skipped:string[]};
-export type RollbackResult={status:'restored'|'nothing_to_do'|'refused'|'failed';restored:string[];deleted:string[];removedDirs:string[];conflicts:{path:string;reason:string}[];notes:string[];/** what a rollback can NOT cover (excluded directories, over-limit and credential-like files) */outOfScope:string[];/** after a failure: what was changed, what was reverted, what could not be reverted */failure?:{error:string;applied:string[];reverted:string[];notReverted:string[]}};
+export type Manifest={version:1;id:string;root:string;takenAt:number;/** false whenever ANY scan/hash/listing step failed or a limit/policy left something out */complete:boolean;reason?:string;errors:string[];files:Record<string,FileEntry>;dirs:string[];skipped:string[];/** special files (FIFO, socket, device): neither snapshotted nor restorable, so they are explicitly out of scope */unsupported:{path:string;type:string}[]};
+export type RollbackResult={status:'restored'|'nothing_to_do'|'refused'|'failed';restored:string[];deleted:string[];removedDirs:string[];conflicts:{path:string;reason:string}[];notes:string[];/** 'partial' whenever anything is out of scope: the files listed in outOfScope are NOT rolled back */guarantee:'full'|'partial';/** what a rollback can NOT cover (excluded directories, over-limit and credential-like files) */outOfScope:string[];/** after a failure: what was changed, what was reverted, what could not be reverted */failure?:{error:string;applied:string[];reverted:string[];notReverted:string[]}};
 export type Logger=(type:string,payload:unknown)=>void;
 const CREDENTIAL=/(^|\/)(\.env(?:\..*)?|credentials(?:\..*)?|auth\.json|id_(?:rsa|ed25519)[^/]*|[^/]+\.(?:pem|key|p12|pfx))$/i;
 export const DEFAULT_SKIP=['.git','node_modules','.cache','.venv','venv','__pycache__','.mypy_cache','.pytest_cache','.gradle','target'];
@@ -29,7 +29,7 @@ export class FileSnapshotManager{
 
  /** Walks the project (or only `only` relative paths). `save` stores content backups (baseline); without it only hashes are taken (observation). */
  scan(save:boolean,only?:string[]):Manifest{
-  const m:Manifest={version:1,id:randomUUID(),root:this.root,takenAt:Date.now(),complete:true,errors:[],files:Object.create(null),dirs:[],skipped:[]};
+  const m:Manifest={version:1,id:randomUUID(),root:this.root,takenAt:Date.now(),complete:true,errors:[],files:Object.create(null),dirs:[],skipped:[],unsupported:[]};
   let total=0;
   const incomplete=(why:string)=>{m.errors.push(why);if(m.complete){m.complete=false;m.reason=why;}};
   if(only===undefined&&this.opts.scope){try{only=this.opts.scope();}catch(e:any){incomplete(`listing the in-scope files failed: ${String(e?.message||e).slice(0,160)}`);return m;}}
@@ -37,7 +37,7 @@ export class FileSnapshotManager{
    const full=join(this.root,rel);let st;try{st=lstatSync(full);}catch(e:any){incomplete(`cannot stat ${rel}: ${e?.code||'error'}${e?.code==='ENOENT'?' (file vanished during the scan)':''}`);return;}
    try{
    if(st.isSymbolicLink()){const target=Buffer.from(readlinkSync(full));m.files[rel]={kind:'symlink',hash:sha(target),mode:st.mode&0o7777,size:target.length,backed:save};if(save)this.store(target);return;}
-   if(!st.isFile()){m.skipped.push(rel+' (special file)');return;}
+   if(!st.isFile()){const type=st.isFIFO()?'fifo':st.isSocket()?'socket':st.isBlockDevice()?'block device':st.isCharacterDevice()?'character device':'special file';m.unsupported.push({path:rel,type});m.skipped.push(`${rel} (unsupported ${type}: not snapshotted, not restorable)`);return;}
    if(CREDENTIAL.test(rel)){m.skipped.push(rel+' (credential-like: hash only, not restorable)');const buf=readFileSync(full);m.files[rel]={kind:'file',hash:sha(buf),mode:st.mode&0o7777,size:st.size,backed:false,note:'credential-like file: hash only, content never copied; cannot be restored'};return;}
    if(st.size>this.maxFile){m.skipped.push(rel+' (over the per-file limit: not backed up)');m.files[rel]={kind:'file',hash:'oversize:'+st.size,mode:st.mode&0o7777,size:st.size,backed:false,note:'larger than the per-file limit; not backed up'};incomplete(`file ${rel} exceeds ${this.maxFile} bytes`);return;}
    total+=st.size;if(total>this.maxTotal){incomplete(`project exceeds ${this.maxTotal} bytes`);return;}
@@ -103,7 +103,8 @@ export class FileSnapshotManager{
   */
  rollback(baseline:Manifest,expected:Manifest,log:Logger=()=>undefined):RollbackResult{
   const current=this.scan(false);const {conflicts,toRestore,toDelete,newDirs,notes}=this.plan(baseline,expected,current);
-  const result:RollbackResult={status:'nothing_to_do',restored:[],deleted:[],removedDirs:[],conflicts,notes,outOfScope:this.outOfScope(baseline,expected,current)};
+  const oos=this.outOfScope(baseline,expected,current);
+  const result:RollbackResult={status:'nothing_to_do',restored:[],deleted:[],removedDirs:[],conflicts,notes:oos.length?[...notes,`rollback coverage is PARTIAL: ${oos.length} path(s) are out of scope and were NOT rolled back (see outOfScope)`]:notes,guarantee:oos.length?'partial':'full',outOfScope:oos};
   if(conflicts.length){result.status='refused';log('rollback_conflict',{conflicts,outOfScope:result.outOfScope.slice(0,50)});return result;}
   if(!toRestore.length&&!toDelete.length){log('rollback_nothing_to_do',{outOfScope:result.outOfScope.length});return result;}
   log('rollback_planned',{restore:toRestore,delete:toDelete,outOfScope:result.outOfScope.length});

@@ -153,3 +153,97 @@ test('E6 a late report completes missing fields while every other field and the 
  const r=reported(f,'c8');assert.deepEqual([r.input,r.output,r.requests,r.costUsd],[200,30,1,null]);
  const t1=usageTotals(f.store.db,{taskId:id});assert.deepEqual([t1.reported.input,t1.reported.output,t1.localRequests,t1.reported.costUsd,t1.estimated.calls],[200,30,1,null,0]);
 });
+
+// ======================= Antigravity group completeness and reconcile timing (round 2) =======================
+import {evaluateQuota,ALL_SCOPE,type QuotaScope} from '../src/quota/quota-guard.js';
+import {resolveQuotaScope} from '../src/quota/quota-groups.js';
+import {parseAgyQuota} from '../src/quota/agy-quota-adapter.js';
+import {rankProviders} from '../src/router.js';
+import {agy} from './hardening-helpers.js';
+import {Coordinator as C2} from '../src/coordinator.js';
+const FAM_G=['Gemini Flash','Gemini Pro'],FAM_3P=['Claude Opus','Claude Sonnet','GPT-OSS'];
+type G={gFive?:number|null;gWeek?:number|null;pFive?:number|null;pWeek?:number|null;now?:number;age?:number};
+/** `undefined` = the group does not report that window at all (no row). */
+const aq=(o:G={}):Snapshot[]=>{const now=o.now??Date.now();const age=o.age??0;const row=(group:string,w:string,rem:number|null|undefined,fam:string[]):Snapshot[]=>rem===undefined?[]:[{provider:'antigravity',window:`${group}:${w}`,remaining:rem,resetsAt:now+3600000,fetchedAt:now-age,freshness:rem===null?'unknown':'fresh',source:'observed',groupFamilies:fam}];
+ return [...row('gemini','five_hour','gFive' in o?o.gFive:90,FAM_G),...row('gemini','seven_day','gWeek' in o?o.gWeek:90,FAM_G),...row('3p','five_hour','pFive' in o?o.pFive:90,FAM_3P),...row('3p','seven_day','pWeek' in o?o.pWeek:90,FAM_3P)];};
+
+test('G-A group A reports both windows, group B only the 5h window: the all-groups view is NOT usable and the missing weekly window is unknown (never borrowed from group A)',()=>{
+ const now=Date.now();const snaps=aq({now,pWeek:undefined});
+ const v=evaluateQuota('antigravity',snaps,POLICY,now,{scope:ALL_SCOPE});
+ assert.equal(v.allowed,false);assert.equal(v.blockedBy,'seven_day');assert.equal(v.windows.seven_day.state,'unknown');assert.equal(v.windows.seven_day.complete,false);assert.match(v.windows.seven_day.reason,/quota group 3p reports no weekly window/);
+ assert.equal(v.windows.five_hour.state,'ok');assert.equal(v.windows.five_hour.complete,true);
+ // group scopes: A is fully usable, B is unknown on its weekly window — A's data does not fill B's gap
+ const scope=(g:string):QuotaScope=>({key:g,group:g,verified:true,reason:''});
+ assert.equal(evaluateQuota('antigravity',snaps,POLICY,now,{scope:scope('gemini')}).allowed,true);
+ const b=evaluateQuota('antigravity',snaps,POLICY,now,{scope:scope('3p')});assert.equal(b.allowed,false);assert.equal(b.windows.seven_day.state,'unknown');assert.match(b.windows.seven_day.reason,/not reported for group 3p/);
+});
+
+test('G-B group A reports the weekly window while group B\'s weekly window (or its 5h window) is missing: unknown for B, and a low weekly of A still blocks A',()=>{
+ const now=Date.now();
+ const v=evaluateQuota('antigravity',aq({now,pWeek:undefined,gWeek:50}),POLICY,now);assert.equal(v.allowed,false);assert.equal(v.windows.seven_day.remaining,50,'the observed value of the reporting group is shown, but the window is incomplete');assert.equal(v.windows.seven_day.complete,false);
+ const five=evaluateQuota('antigravity',aq({now,pFive:undefined}),POLICY,now);assert.equal(five.allowed,false);assert.equal(five.windows.five_hour.state,'unknown');assert.match(five.windows.five_hour.reason,/quota group 3p reports no 5h window/);
+ const exhausted=evaluateQuota('antigravity',aq({now,pWeek:undefined,gWeek:0}),POLICY,now);assert.equal(exhausted.state,'blocked');assert.equal(exhausted.windows.seven_day.state,'blocked','a known exhausted window still blocks regardless of the gap');
+ const lenient=evaluateQuota('antigravity',aq({now,pWeek:undefined}),{...POLICY,requireKnown:false},now);assert.equal(lenient.allowed,true,'only the explicit lenient policy tolerates a gap');
+ assert.equal(evaluateQuota('antigravity',aq({now}),POLICY,now).allowed,true,'complete data is usable');
+});
+
+test('G-C all-groups scope starts no call while any group lacks a required window; the adapter makes the gap an explicit unknown row; a mapped model uses only its own group',async t=>{
+ const now=Date.now();const snaps=aq({now,pWeek:undefined});
+ const odd={...agy,models:['mystery'],metadata:{mystery:{description:'Totally Unmapped Label'}}};const overrides={mystery:{tier:'standard' as const,efforts:['medium' as const]}};
+ const r=rankProviders([odd],snaps,()=>({blockedUntil:0}),{now,overrides,profile:{kind:'code',complexity:3,reasons:[],source:'planner'}});
+ assert.equal(r.ranked.length,0);assert.equal(r.rejected[0]!.state,'unknown');assert.match(r.rejected[0]!.reason,/quota group 3p reports no weekly window/);
+ assert.equal(resolveQuotaScope('antigravity','mystery','Totally Unmapped Label',snaps).verified,false,'unresolvable group => conservative all-groups scope');
+ // adapter: a group reporting a single window yields an explicit unknown row for the other one
+ const parsed=parseAgyQuota({status:'SUCCESS',num_turns:0,usage:{},command:{name:'usage',data:{groups:[{name:'G',description:'Models within this group: Gemini Flash',buckets:[{id:'gemini-5h',window:'5h',remaining_fraction:0.5,reset_time:'2030-01-01T00:00:00Z'}]},{name:'P',description:'Models within this group: Claude Opus',buckets:[{id:'3p-5h',window:'5h',remaining_fraction:0.9,reset_time:'2030-01-01T00:00:00Z'},{id:'3p-weekly',window:'weekly',remaining_fraction:0.8,reset_time:'2030-01-02T00:00:00Z'}]}]}}},now);
+ const gw=parsed.find(x=>x.window==='gemini:seven_day')!;assert.deepEqual([gw.remaining,gw.freshness],[null,'unknown']);assert.deepEqual(gw.groupFamilies,['Gemini Flash']);assert.equal(parsed.filter(x=>x.window==='3p:seven_day')[0]!.remaining,80);
+ assert.equal(evaluateQuota('antigravity',parsed,POLICY,now).allowed,false);
+ // end to end: the coordinator refuses to start a call
+ const h=harness(t,{caps:[odd],quota:()=>aq({pWeek:undefined}),config:{modelCapabilities:overrides}});const id=h.store.submit('Inspect the project',h.cwd);await h.coordinator.tick();
+ assert.equal(h.calls.length,0);assert.equal(h.store.get(id)!.status,'WAITING_FOR_QUOTA');assert.match(JSON.stringify(ev(h,id,'quota_gate')[0]),/quota group 3p reports no weekly window/);
+});
+
+test('G-D a gap in a group or window can never settle a reservation: only complete coverage of the reservation scope does',()=>{
+ const now=Date.now();const g=new QuotaGuard(POLICY);const T=(g:QuotaGuard,scope:QuotaScope,at:number)=>{const r=g.reserve('antigravity',aq({now}),now,1,scope);assert.notEqual(r.id,null);g.finish(r.id,at,'completed');return r.id!;};
+ const GEM:QuotaScope={key:'gemini',group:'gemini',verified:true,reason:''};
+ const all=T(g,ALL_SCOPE,now+10),gem=T(g,GEM,now+10);assert.equal(g.settlingCount(),2);
+ // group 3p lacks its weekly window; the observation is otherwise fresh and post-call
+ const gap=aq({now:now+50,pWeek:undefined});
+ assert.equal(g.reconcile('antigravity',gap,now+50,now+50),1,'only the reservation scoped to the COMPLETE group gemini settles');
+ assert.equal(g.settlingCount(),1);assert.ok(g.reservedFor('antigravity',ALL_SCOPE).five>0,'the all-groups reservation is kept while any group has a gap');
+ for(const [label,snaps] of [['group 5h missing',aq({now:now+60,pFive:undefined})],['group window unknown',aq({now:now+60,pWeek:null})],['group missing entirely from the weekly view',aq({now:now+60,pWeek:undefined,gWeek:50})]] as const)assert.equal(g.reconcile('antigravity',snaps,now+60,now+60),0,label);
+ assert.equal(g.reconcile('antigravity',aq({now:now+70}),now+70,now+70),1,'complete coverage of every group settles it');assert.equal(g.settlingCount(),0);void all;void gem;
+});
+
+test('G-E an observation whose SOURCE time precedes the call end cannot release the reservation, however late it was read locally',()=>{
+ const g=new QuotaGuard(POLICY);const now=Date.now();const cs=(at:number,age=0)=>pq('claude',{now:at,fiveAge:age,weekAge:age});
+ const r=g.reserve('claude',cs(now),now)!;g.finish(r.id,now+1000,'completed');
+ // read started locally after the call ended, but the provider's data is 5 s old => observed before the call ended
+ assert.equal(g.reconcile('claude',cs(now+1500,5000),now+1500,now+1500),0,'source observation predates the call');
+ assert.equal(g.reconcile('claude',cs(now+1500,501),now+1500,now+1500),0,'even 1 ms before the end is not enough: no tolerance');
+ // a read that started before the call ended
+ assert.equal(g.reconcile('claude',cs(now+2000),now+2000,now+999),0,'local read started before the call ended');
+ assert.equal(g.settlingCount(),1);
+ // exactly at the end counts; older does not
+ assert.equal(g.reconcile('claude',cs(now+1000,0),now+1500,now+1000),1);
+});
+
+test('G-F a complete observation taken after the call settles the reservation normally',()=>{
+ const g=new QuotaGuard(POLICY);const now=Date.now();const r=g.reserve('claude',pq('claude',{now}),now)!;g.finish(r.id,now+100,'failed');
+ assert.equal(g.reconcile('claude',pq('claude',{now:now+500,fiveAge:0,weekAge:0}),now+500,now+500),1);assert.equal(g.settlingCount(),0);
+});
+
+test('G-E2 coordinator: a post-call read whose provider timestamp predates the call keeps the reservation; a fresh one settles it',async t=>{
+ let age=60000;const h=harness(t,{caps:[claude],quota:()=>pq('claude',{five:60,week:60,fiveAge:age,weekAge:age}),config:{quotaMinReadMs:0,quotaStaleMs:300000}});
+ const id=h.store.submit('Inspect the project',h.cwd);await h.coordinator.tick();assert.equal(h.store.get(id)!.status,'COMPLETED');
+ const g=guardOf(h.coordinator);assert.ok(g.settlingCount()>=1,'the provider data was 60 s old: it cannot cover calls that ended seconds ago');assert.ok((h.store.reservationCounts().completed??0)>=1);
+ age=0;h.coordinator.invalidateQuota();assert.equal(await h.coordinator.refreshQuota(true),'ok');assert.equal(g.settlingCount(),0);assert.equal(h.store.reservationCounts().completed??0,0);
+});
+
+test('G-G provider isolation, reset handling and the 5 % threshold still hold with group-complete data',async t=>{
+ const now=Date.now();
+ assert.equal(evaluateQuota('antigravity',aq({now,gFive:5}),POLICY,now,{scope:{key:'gemini',group:'gemini',verified:true,reason:''}}).allowed,false);
+ assert.equal(evaluateQuota('antigravity',aq({now,gFive:6}),POLICY,now,{scope:{key:'gemini',group:'gemini',verified:true,reason:''}}).allowed,true);
+ const pre=aq({now,gFive:2}).map(s=>s.window==='gemini:five_hour'?{...s,fetchedAt:now-10000,resetsAt:now-5000}:s);assert.equal(evaluateQuota('antigravity',pre,POLICY,now,{scope:{key:'gemini',group:'gemini',verified:true,reason:''}}).windows.five_hour.state,'stale');
+ const h=harness(t,{caps:[claude,codex],quota:()=>[...pq('claude',{five:60,week:60}),...pq('codex',{five:60,week:60})],config:{quotaMinReadMs:0}});
+ finishedCall(h,'claude',pq('claude'));assert.equal(await h.coordinator.refreshQuota(true,['codex']),'ok');assert.equal(guardOf(h.coordinator).settlingCount(),1);
+});

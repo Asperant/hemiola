@@ -26,14 +26,19 @@ const fmt=(n:number)=>Number.isInteger(n)?String(n):n.toFixed(1);
 const SEVERITY:Record<QuotaState,number>={ok:0,unknown:1,stale:2,error:3,would_cross:4,blocked:5};
 export const readerFor=(provider:Provider)=>provider==='antigravity'?'agy /usage (native, zero-inference)':provider==='codex'?'cclimits via codex app-server (zero-inference)':'cclimits (zero-inference)';
 
+/** Antigravity quota groups present in the observations (any group that reports at least one required window). */
+export const reportedGroups=(snaps:Snapshot[],provider:Provider):string[]=>provider==='antigravity'?[...new Set(snaps.filter(s=>s.provider===provider&&/:(five_hour|seven_day)$/.test(s.window)).map(s=>s.window.split(':')[0]!))]:[];
+/** Groups that are expected to report this window (all reported groups, for the all-groups scope) but have no row for it: a missing window is UNKNOWN, never filled from another group. */
+const missingGroups=(snaps:Snapshot[],provider:Provider,kind:WindowKind,scope:QuotaScope)=>scope.group?[]:reportedGroups(snaps,provider).filter(g=>!snaps.some(s=>s.provider===provider&&s.window===`${g}:${kind}`));
 const rowsFor=(snaps:Snapshot[],provider:Provider,kind:WindowKind,scope:QuotaScope)=>snaps.filter(s=>s.provider===provider&&(scope.group?s.window===`${scope.group}:${kind}`:s.window===kind||s.window.endsWith(':'+kind)));
 
 function evalWindow(provider:Provider,snaps:Snapshot[],kind:WindowKind,policy:QuotaPolicy,now:number,estimate:number,reserved:number,scope:QuotaScope):WindowVerdict{
  const stop=kind==='five_hour'?policy.stopPercent:policy.weeklyStopPercent??0;
  const tolerated=!policy.requireKnown||(kind==='seven_day'&&policy.requireWeekly===false);
- const rows=rowsFor(snaps,provider,kind,scope);
+ const rows=rowsFor(snaps,provider,kind,scope);const gaps=missingGroups(snaps,provider,kind,scope);
  const base={kind,estimate,reserved,projected:null as number|null,remaining:null as number|null,fetchedAt:null as number|null,ageMs:null as number|null,resetsAt:null as number|null,source:'none' as 'observed'|'none',reader:readerFor(provider),rows:rows.length,complete:false};
  const label=kind==='five_hour'?'5h':'weekly';
+ const gapText=gaps.length?`quota group${gaps.length>1?'s':''} ${gaps.join(', ')} report${gaps.length>1?'':'s'} no ${label} window`:'';
  if(!rows.length)return {...base,allowed:tolerated,state:'unknown',reason:`${label} quota not reported${scope.group?` for group ${scope.group}`:''}${tolerated?' (policy: tolerated)':''}`};
  // An observation made BEFORE its own reset time has passed describes a window that no longer exists: not usable (tested separately from age).
  const resetPassed=(s:Snapshot)=>s.resetsAt!==null&&s.resetsAt<=now&&s.fetchedAt<=s.resetsAt;
@@ -43,18 +48,18 @@ function evalWindow(provider:Provider,snaps:Snapshot[],kind:WindowKind,policy:Qu
  if(good.length){
   const lowest=good.reduce((a,b)=>b.remaining!<a.remaining!?b:a);const fetchedAt=Math.min(...good.map(s=>s.fetchedAt));
   observed={remaining:lowest.remaining!,fetchedAt,ageMs:now-fetchedAt,resetsAt:lowest.resetsAt,source:'observed'};
-  const v={...base,...observed,complete:bad.length===0};
+  const v={...base,...observed,complete:bad.length===0&&!gaps.length};
   // A known exhausted/limit-crossing row blocks even if other rows of the window are unknown.
   if(lowest.remaining!<=stop)return {...v,allowed:false,state:'blocked',reason:kind==='five_hour'?`5h remaining ${fmt(lowest.remaining!)}% is at or below the ${stop}% stop limit`:`weekly quota exhausted (remaining ${fmt(lowest.remaining!)}%)`};
   const projected=lowest.remaining!-reserved-estimate;
   if(kind==='five_hour'?projected<stop:projected<=stop)return {...v,projected,allowed:false,state:'would_cross',reason:kind==='five_hour'?`local estimate ${fmt(estimate)}% (+${fmt(reserved)}% reserved) would take 5h remaining from ${fmt(lowest.remaining!)}% below the ${stop}% limit`:`local estimate ${fmt(estimate)}% (+${fmt(reserved)}% reserved) could exhaust the weekly quota (observed remaining ${fmt(lowest.remaining!)}%)`};
-  if(!bad.length)return {...v,projected,allowed:true,state:'ok',reason:'above limit after estimated consumption'};
+  if(!bad.length&&!gaps.length)return {...v,projected,allowed:true,state:'ok',reason:'above limit after estimated consumption'};
   base.projected=projected;
  }
  const passed=bad.some(s=>s.remaining!==null&&resetPassed(s));
- const state:QuotaState=bad.some(s=>s.freshness==='error')?'error':passed||bad.some(s=>s.remaining!==null&&(s.freshness==='stale'||now-s.fetchedAt>policy.staleMs))?'stale':'unknown';
- const why=state==='error'?'quota reader reported an error':passed?'observation predates the window reset time; a new reading is required':state==='stale'?`last observation older than ${Math.round(policy.staleMs/1000)}s`:`${label} remaining not reported`;
- return {...base,...observed,allowed:tolerated,state,reason:`${label}: ${why}${bad.length&&good.length?` (${bad.length} of ${rows.length} rows unusable)`:''}${tolerated?' (policy: tolerated)':''}`};
+ const state:QuotaState=!bad.length&&gaps.length?'unknown':bad.some(s=>s.freshness==='error')?'error':passed||bad.some(s=>s.remaining!==null&&(s.freshness==='stale'||now-s.fetchedAt>policy.staleMs))?'stale':'unknown';
+ const why=!bad.length&&gaps.length?gapText:state==='error'?'quota reader reported an error':passed?'observation predates the window reset time; a new reading is required':state==='stale'?`last observation older than ${Math.round(policy.staleMs/1000)}s`:`${label} remaining not reported`;
+ return {...base,...observed,allowed:tolerated,state,reason:`${label}: ${why}${bad.length&&good.length?` (${bad.length} of ${rows.length} rows unusable)`:''}${bad.length&&gaps.length?`; ${gapText}`:''}${tolerated?' (policy: tolerated)':''}`};
 }
 
 /** Pure decision for one provider/scope. estimate/reserved are LOCAL numbers (5h and weekly percentage points). */
@@ -104,17 +109,21 @@ export class QuotaGuard{
  /** The call ran (successfully or not): its estimate stays reserved ("settling") until an observation of THE SAME PROVIDER (and quota scope) taken after the call covers it. */
  finish(id:number|null,endedAt:number,status:'completed'|'failed'){if(id===null)return;const r=this.reservations.get(id);if(!r)return;r.state='settling';r.endedAt=endedAt;if(r.dbId)this.hooks.close?.(r.dbId,status,endedAt);}
  /**
-  * Called with the result of a quota read for ONE provider. A settling reservation of that provider is released only when the read
-  * covers its quota scope with complete, usable rows (both required windows known, fresh, not predating their reset) that were
-  * obtained after the call ended. Failed/429/stale/unknown/reset-passed reads, and reads of other providers, release nothing.
+  * Called with the result of a quota read for ONE provider. Two DIFFERENT times are kept apart: when the local read STARTED (`readStartedAt`,
+  * our clock) and when the provider's data was OBSERVED (the rows' `fetchedAt`, i.e. the source observation time). A settling reservation of
+  * that provider is released only when BOTH are at or after the call's end AND the read covers the reservation's quota scope with complete,
+  * usable rows (every required window of every expected group present, known, fresh, not predating its reset). There is no tolerance: an
+  * observation that cannot be shown to postdate the call keeps the reservation. Failed/429/stale/unknown/reset-passed reads, incomplete group
+  * coverage, and reads of other providers release nothing.
   */
- reconcile(provider:Provider,snaps:Snapshot[],now:number,readStartedAt:number,sourceAgeSlackMs=10_000){
+ reconcile(provider:Provider,snaps:Snapshot[],now:number,readStartedAt:number){
   let released=0;
   for(const [id,r] of this.reservations){
-   if(r.provider!==provider||r.state!=='settling'||(r.endedAt??0)>readStartedAt)continue;
+   if(r.provider!==provider||r.state!=='settling')continue;const ended=r.endedAt??Number.POSITIVE_INFINITY;
+   if(readStartedAt<ended)continue;// the local read began before the call ended
    const scope:QuotaScope=r.scope==='*'?ALL_SCOPE:{key:r.scope,group:r.scope,verified:true,reason:'reservation scope'};
    const v=evaluateQuota(provider,snaps,{...this.policy,requireKnown:true,requireWeekly:true},now,{scope});
-   const covers=(w:WindowVerdict)=>w.complete&&w.fetchedAt!==null&&w.fetchedAt>=readStartedAt-sourceAgeSlackMs;
+   const covers=(w:WindowVerdict)=>w.complete&&w.fetchedAt!==null&&w.fetchedAt>=ended;// source observation time, not the read start
    const weeklyNeeded=this.policy.requireWeekly!==false;
    if(covers(v.windows.five_hour)&&(!weeklyNeeded||covers(v.windows.seven_day))){this.reservations.delete(id);released++;if(r.dbId)this.hooks.close?.(r.dbId,'settled');}
   }

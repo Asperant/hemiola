@@ -14,11 +14,12 @@ import type {CommandRunner} from '../src/tools/tool-registry.js';
 // ======================= Finding B: untrusted tool installation =======================
 type Call={cmd:string;args:string[]};
 function fake(script:(c:Call)=>{code:number;stdout?:string}|undefined){const calls:Call[]=[];const runner:CommandRunner=async(cmd,args)=>{calls.push({cmd,args});const r=script({cmd,args})??{code:127};return {code:r.code,stdout:r.stdout??''};};return {runner,calls};}
-const INTEGRITY='sha512-'+'B'.repeat(86)+'==';
-const tsMeta=(over:any={})=>JSON.stringify({name:'typescript',version:'5.6.2',license:'Apache-2.0',bin:{tsc:'bin/tsc'},repository:{type:'git',url:'git+https://github.com/microsoft/TypeScript.git'},dist:{tarball:'https://registry.npmjs.org/typescript/-/typescript-5.6.2.tgz',integrity:INTEGRITY},engines:{node:'>=14.17'},...over});
+const PIN=CATALOG.typescript!.candidates[0]!.trust!;const INTEGRITY=PIN.integrity;
+const base={readInstalledIntegrity:async()=>PIN.integrity};// what npm's hidden lockfile would report for the installed tarball
+const tsMeta=(over:any={})=>JSON.stringify({name:'typescript',version:PIN.version,license:'Apache-2.0',bin:{tsc:'bin/tsc'},repository:{type:'git',url:'git+https://github.com/microsoft/TypeScript.git'},dist:{tarball:`https://registry.npmjs.org/typescript/-/typescript-${PIN.version}.tgz`,integrity:INTEGRITY},engines:{node:'>=14.17'},...over});
 const toolFixture=(t:any)=>{const dir=mkdtempSync(join(tmpdir(),'orchestrator-tools-audit-'));const store=new Store(join(dir,'s.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});return {dir,toolsDir:join(dir,'tools'),store};};
 /** Runner script for the verified `tsc` catalog entry; `installedVersion` is what the installed executable prints. */
-const tscScript=(meta:string,state:{done:boolean},installedVersion='5.6.2',binOk=true)=>(c:Call)=>{
+const tscScript=(meta:string,state:{done:boolean},installedVersion=PIN.version,binOk=true)=>(c:Call)=>{
  if(c.cmd==='tsc')return {code:127};
  if(c.cmd==='npm'&&c.args[0]==='view')return {code:0,stdout:meta};
  if(c.cmd==='npm'&&c.args[0]==='install'){state.done=true;return {code:0};}
@@ -29,9 +30,9 @@ const noNetwork=(t:any)=>{const real=globalThis.fetch;globalThis.fetch=(async()=
 
 test('B1 a catalog entry with a pinned publisher is accepted: identity, repository, executable, integrity and version are all checked and recorded',async t=>{
  noNetwork(t);const f=toolFixture(t);const state={done:false};const {runner,calls}=fake(tscScript(tsMeta(),state));
- const out=await ensureTool('tsc',{runner,ledger:f.store,toolsDir:f.toolsDir});
- assert.equal(out.status,'installed');assert.equal(out.method,'npm');assert.equal(out.version,'5.6.2');assert.equal(out.licenseStatus,'declared-unverified');assert.equal(out.license,'Apache-2.0');
- const row=f.store.db.prepare("SELECT status,detail,license_status,source FROM tool_installs WHERE status='installed'").get() as any;assert.match(row.detail,/publisher Microsoft \(github\.com\/microsoft\/typescript\)/);assert.match(row.detail,/integrity sha512-/);assert.equal(row.license_status,'declared-unverified');assert.match(row.source,/^https:\/\/registry\.npmjs\.org\//);
+ const out=await ensureTool('tsc',{...base,runner,ledger:f.store,toolsDir:f.toolsDir});
+ assert.equal(out.status,'installed');assert.equal(out.method,'npm');assert.equal(out.version,PIN.version);assert.equal(out.licenseStatus,'declared-unverified');assert.equal(out.license,'Apache-2.0');
+ const row=f.store.db.prepare("SELECT status,detail,license_status,source FROM tool_installs WHERE status='installed'").get() as any;assert.match(row.detail,/pinned typescript@5\.9\.3; SHA-512 integrity equals the pin/);assert.match(row.detail,/NOT an independent publisher proof/);assert.equal(row.license_status,'declared-unverified');assert.match(row.source,/^https:\/\/registry\.npmjs\.org\//);
  assert.ok(calls.find(c=>c.args[0]==='install')!.args.includes('--ignore-scripts'));
  assert.ok(CATALOG.typescript!.candidates[0]!.trust&&CATALOG.prettier!.candidates[0]!.trust&&CATALOG.eslint!.candidates[0]!.trust,'every catalog npm entry pins its publisher');
 });
@@ -44,61 +45,85 @@ test('B2 an unknown package is NEVER installed from npm, however popular: no reg
  // the same holds when a candidate is injected without publisher pinning
  const spec:Record<string,ToolSpec>={popular:{name:'popular',binary:'popular',candidates:[{method:'npm',pkg:'popular'}]}};
  const g=fake(c=>c.cmd==='npm'?{code:0,stdout:JSON.stringify({name:'popular',version:'1.0.0',license:'MIT',bin:{popular:'x.js'},dist:{integrity:INTEGRITY}})}:undefined);
- const r=await ensureTool('popular',{runner:g.runner,ledger:f.store,toolsDir:f.toolsDir,catalog:spec});assert.equal(r.status,'rejected');assert.match(r.attempts[0]!.detail,/publisher cannot be verified/);assert.ok(!g.calls.some(c=>c.cmd==='npm'));
+ const r=await ensureTool('popular',{runner:g.runner,ledger:f.store,toolsDir:f.toolsDir,catalog:spec});assert.equal(r.status,'rejected');assert.match(r.attempts[0]!.detail,/only catalog entries with a pinned exact version and SHA-512 integrity/);assert.ok(!g.calls.some(c=>c.cmd==='npm'));
 });
 
 test('B3 package name or executable that does not match the request is rejected before anything is installed',async t=>{
  noNetwork(t);const f=toolFixture(t);
  for(const [label,meta,re] of [['other package name',tsMeta({name:'typescript-evil'}),/does not match the requested package/],['no such executable',tsMeta({bin:{other:'x.js'}}),/expected executable "tsc"/],['bin missing',tsMeta({bin:undefined}),/expected executable "tsc"/]] as const){
-  const {runner,calls}=fake(tscScript(meta,{done:false}));const out=await ensureTool('tsc',{runner,ledger:f.store,toolsDir:f.toolsDir});
+  const {runner,calls}=fake(tscScript(meta,{done:false}));const out=await ensureTool('tsc',{...base,runner,ledger:f.store,toolsDir:f.toolsDir});
   assert.equal(out.status,'rejected',label);assert.match(out.attempts[0]!.detail,re,label);assert.ok(!calls.some(c=>c.args[0]==='install'),label);}
 });
 
-test('B4 failed publisher/source verification rejects the package: the registry must name the pinned repository',async t=>{
+test('B4 failed source verification rejects the package: the registry must name the pinned repository (and that alone is never called publisher verification)',async t=>{
  noNetwork(t);const f=toolFixture(t);
  for(const [label,repository] of [['other owner',{url:'git+https://github.com/evil-corp/TypeScript.git'}],['no repository',undefined],['lookalike host',{url:'git+https://github.com.evil.example/microsoft/TypeScript.git'}],['string form of another repo','github:someone/typescript']] as const){
-  const {runner,calls}=fake(tscScript(tsMeta({repository}),{done:false}));const out=await ensureTool('tsc',{runner,ledger:f.store,toolsDir:f.toolsDir});
-  assert.equal(out.status,'rejected',label);assert.match(out.attempts[0]!.detail,/publisher verification failed/,label);assert.ok(!calls.some(c=>c.args[0]==='install'),label);}
+  const {runner,calls}=fake(tscScript(tsMeta({repository}),{done:false}));const out=await ensureTool('tsc',{...base,runner,ledger:f.store,toolsDir:f.toolsDir});
+  assert.equal(out.status,'rejected',label);assert.match(out.attempts[0]!.detail,/source verification failed/,label);assert.ok(!calls.some(c=>c.args[0]==='install'),label);}
  // the accepted spellings of the real repository
  for(const url of ['git+https://github.com/microsoft/TypeScript.git','https://github.com/microsoft/TypeScript','git://github.com/Microsoft/typescript.git/']){
-  const state={done:false};const {runner}=fake(tscScript(tsMeta({repository:{url}}),state));const g=toolFixture(t);assert.equal((await ensureTool('tsc',{runner,toolsDir:g.toolsDir})).status,'installed',url);}
+  const state={done:false};const {runner}=fake(tscScript(tsMeta({repository:{url}}),state));const g=toolFixture(t);assert.equal((await ensureTool('tsc',{...base,runner,toolsDir:g.toolsDir})).status,'installed',url);}
 });
 
 test('B5 licence handling: a declared licence is only a declaration; missing or disallowed licences are rejected when policy asks',async t=>{
  noNetwork(t);const f=toolFixture(t);
- const noLic=fake(tscScript(tsMeta({license:undefined}),{done:false}));const r1=await ensureTool('tsc',{runner:noLic.runner,ledger:f.store,toolsDir:f.toolsDir,requireLicense:true});assert.equal(r1.status,'rejected');assert.match(r1.attempts[0]!.detail,/licence is not declared/);assert.ok(!noLic.calls.some(c=>c.args[0]==='install'));
- const disallowed=fake(tscScript(tsMeta({license:'SSPL-1.0'}),{done:false}));const r2=await ensureTool('tsc',{runner:disallowed.runner,toolsDir:f.toolsDir,allowedLicenses:['MIT','Apache-2.0']});assert.equal(r2.status,'rejected');assert.match(r2.attempts[0]!.detail,/not in the allowed list/);
- const ok=fake(tscScript(tsMeta(),{done:false}));const r3=await ensureTool('tsc',{runner:ok.runner,ledger:f.store,toolsDir:f.toolsDir,allowedLicenses:['MIT','Apache-2.0']});assert.equal(r3.status,'installed');assert.equal(r3.licenseStatus,'declared-unverified');assert.notEqual(r3.licenseStatus as string,'verified');
+ const noLic=fake(tscScript(tsMeta({license:undefined}),{done:false}));const r1=await ensureTool('tsc',{...base,runner:noLic.runner,ledger:f.store,toolsDir:f.toolsDir,requireLicense:true});assert.equal(r1.status,'rejected');assert.match(r1.attempts[0]!.detail,/licence is not declared/);assert.ok(!noLic.calls.some(c=>c.args[0]==='install'));
+ const disallowed=fake(tscScript(tsMeta({license:'SSPL-1.0'}),{done:false}));const r2=await ensureTool('tsc',{...base,runner:disallowed.runner,toolsDir:f.toolsDir,allowedLicenses:['MIT','Apache-2.0']});assert.equal(r2.status,'rejected');assert.match(r2.attempts[0]!.detail,/not in the allowed list/);
+ const ok=fake(tscScript(tsMeta(),{done:false}));const r3=await ensureTool('tsc',{...base,runner:ok.runner,ledger:f.store,toolsDir:f.toolsDir,allowedLicenses:['MIT','Apache-2.0']});assert.equal(r3.status,'installed');assert.equal(r3.licenseStatus,'declared-unverified');assert.notEqual(r3.licenseStatus as string,'verified');
  const ledger=f.store.db.prepare("SELECT license_status FROM tool_installs").all() as any[];assert.ok(ledger.every(r=>r.license_status!=='verified'));
 });
 
 test('B6 when the expected executable does not run after installation the install is reported as failed (no success claim)',async t=>{
  noNetwork(t);const f=toolFixture(t);const {runner}=fake(tscScript(tsMeta(),{done:false},'5.6.2',false));
- const out=await ensureTool('tsc',{runner,ledger:f.store,toolsDir:f.toolsDir});assert.equal(out.status,'failed');assert.equal(out.attempts[0]!.status,'failed');assert.match(out.attempts[0]!.detail,/smoke test failed/);
+ const out=await ensureTool('tsc',{...base,runner,ledger:f.store,toolsDir:f.toolsDir});assert.equal(out.status,'failed');assert.equal(out.attempts[0]!.status,'failed');assert.match(out.attempts[0]!.detail,/smoke test failed/);
  assert.equal((f.store.db.prepare("SELECT status FROM tool_installs").get() as any).status,'failed');
 });
 
-test('B7 integrity and version checks: a malformed integrity value is rejected; an executable reporting another version fails',async t=>{
+test('B7 integrity and version checks: any integrity other than the pinned value is rejected; an executable reporting another version fails',async t=>{
  noNetwork(t);const f=toolFixture(t);
- for(const integrity of [undefined,'sha1-abc','sha512-short==']){const {runner,calls}=fake(tscScript(tsMeta({dist:{tarball:'https://registry.npmjs.org/typescript/-/typescript-5.6.2.tgz',integrity}}),{done:false}));
-  const out=await ensureTool('tsc',{runner,toolsDir:f.toolsDir});assert.equal(out.status,'rejected');assert.match(out.attempts[0]!.detail,/no valid SHA-512 integrity/);assert.ok(!calls.some(c=>c.args[0]==='install'));}
- const g=toolFixture(t);const {runner}=fake(tscScript(tsMeta(),{done:false},'9.9.9'));const out=await ensureTool('tsc',{runner,ledger:g.store,toolsDir:g.toolsDir});assert.equal(out.status,'failed');assert.match(out.attempts[0]!.detail,/reports 9\.9\.9, expected 5\.6\.2/);
+ for(const integrity of [undefined,'sha1-abc','sha512-short==','sha512-'+'C'.repeat(86)+'==']){const {runner,calls}=fake(tscScript(tsMeta({dist:{tarball:'https://registry.npmjs.org/typescript/-/typescript.tgz',integrity}}),{done:false}));
+  const out=await ensureTool('tsc',{...base,runner,toolsDir:f.toolsDir});assert.equal(out.status,'rejected');assert.match(out.attempts[0]!.detail,/integrity differs from the pinned SHA-512 value/);assert.ok(!calls.some(c=>c.args[0]==='install'));}
+ const g=toolFixture(t);const {runner}=fake(tscScript(tsMeta(),{done:false},'9.9.9'));const out=await ensureTool('tsc',{...base,runner,ledger:g.store,toolsDir:g.toolsDir});assert.equal(out.status,'failed');assert.match(out.attempts[0]!.detail,new RegExp(`reports 9\\.9\\.9, expected ${PIN.version.replace(/\./g,'\\.')}`));
  assert.equal((g.store.db.prepare("SELECT status FROM tool_installs").get() as any).status,'smoke_failed');
+});
+
+test('B7b the tarball npm actually installed must carry the pinned integrity: a different installed integrity is a failure, not a success',async t=>{
+ noNetwork(t);const f=toolFixture(t);const state={done:false};const {runner}=fake(tscScript(tsMeta(),state));
+ const out=await ensureTool('tsc',{runner,ledger:f.store,toolsDir:f.toolsDir,readInstalledIntegrity:async()=>'sha512-'+'D'.repeat(86)+'=='});
+ assert.equal(out.status,'failed');assert.match(out.attempts[0]!.detail,/installed package integrity .* does not equal the pin/);assert.equal((f.store.db.prepare("SELECT status,detail FROM tool_installs").get() as any).status,'smoke_failed');
+ const none=await ensureTool('tsc',{runner:fake(tscScript(tsMeta(),{done:false})).runner,toolsDir:toolFixture(t).toolsDir,readInstalledIntegrity:async()=>null});assert.equal(none.status,'failed','an unreadable installed integrity is not assumed to be fine');
+});
+
+test('B7c same repository but a different integrity is rejected; so is a registry that answers with another version than the pinned one',async t=>{
+ noNetwork(t);const f=toolFixture(t);
+ const sameRepo=fake(tscScript(tsMeta({dist:{tarball:'https://registry.npmjs.org/typescript/-/x.tgz',integrity:'sha512-'+'E'.repeat(86)+'=='},repository:{url:'git+https://github.com/microsoft/TypeScript.git'}}),{done:false}));
+ const r1=await ensureTool('tsc',{...base,runner:sameRepo.runner,ledger:f.store,toolsDir:f.toolsDir});assert.equal(r1.status,'rejected');assert.match(r1.attempts[0]!.detail,/integrity differs from the pinned/);assert.ok(!sameRepo.calls.some(c=>c.args[0]==='install'));
+ const other=fake(tscScript(tsMeta({version:'5.9.4'}),{done:false}));const r2=await ensureTool('tsc',{...base,runner:other.runner,toolsDir:f.toolsDir});assert.equal(r2.status,'rejected');assert.match(r2.attempts[0]!.detail,/registry returned version 5\.9\.4 for the pinned version 5\.9\.3/);assert.ok(!other.calls.some(c=>c.args[0]==='install'));
+ // the lookup is for the pinned version, never for "latest"
+ assert.ok(other.calls.find(c=>c.cmd==='npm')!.args.includes('typescript@5.9.3'));assert.ok(!other.calls.some(c=>c.args.some(a=>/latest|\^|~|\*/.test(a))));
+});
+
+test('B7d dynamic version selection is impossible: unpinned catalog entries, a requested version other than the pin, and ungrounded entries (prettier, eslint) are all refused',async t=>{
+ noNetwork(t);const f=toolFixture(t);
+ const mk=(trust:any,version?:string):Record<string,ToolSpec>=>({tsc:{name:'tsc',binary:'tsc',versionArgs:['--version'],candidates:[{method:'npm',pkg:'typescript',version,trust}]}});
+ for(const [label,catalog,re] of [['no version/integrity',mk({repository:PIN.repository,publisher:'x',version:'',integrity:''}),/not pinned/],['latest as version',mk({...PIN,version:'latest'}),/not pinned/],['range',mk({...PIN,version:'^5.0.0'}),/not pinned/],['requested version differs',mk(PIN,'5.0.0'),/differs from the pinned version/]] as const){
+  const {runner,calls}=fake(tscScript(tsMeta(),{done:false}));const out=await ensureTool('tsc',{...base,runner,toolsDir:f.toolsDir,catalog});assert.equal(out.status,'rejected',label);assert.match(out.attempts[0]!.detail,re,label);assert.ok(!calls.some(c=>c.cmd==='npm'),label+': the registry is not even asked');}
+ for(const name of ['prettier','eslint']){const {runner,calls}=fake(()=>({code:127}));const out=await ensureTool(name,{...base,runner,ledger:f.store,toolsDir:f.toolsDir});assert.equal(out.status,'rejected');assert.match(out.attempts[0]!.detail,/disabled: no independently grounded exact version/);assert.ok(!calls.some(c=>c.cmd==='npm'));}
 });
 
 test('B8 a safe refusal leaves an explicit record: ledger row, attempt reasons and a coordinator event',async t=>{
  noNetwork(t);
  const h=harness(t,{caps:[codex],nodes:[{key:'a',goal:'Compile with tsc',scopes:['a'],tools:['tsc'],kind:'mechanical',complexity:1}]});
- const state={done:false};h.coordinator.ensure=((name:string,deps:any)=>ensureTool(name,{...deps,runner:fake(tscScript(tsMeta({repository:{url:'git+https://github.com/evil/ts.git'}}),state)).runner})) as any;
+ const state={done:false};h.coordinator.ensure=((name:string,deps:any)=>ensureTool(name,{...deps,...base,runner:fake(tscScript(tsMeta({repository:{url:'git+https://github.com/evil/ts.git'}}),state)).runner})) as any;
  const id=h.store.submit('Compile',h.cwd);await h.coordinator.tick();assert.equal(h.store.get(id)!.status,'COMPLETED','a refused tool does not block the task');
- const rejected=ev(h,id,'tool_install_rejected')[0];assert.equal(rejected.tool,'tsc');assert.match(rejected.reasons[0].detail,/publisher verification failed/);
- const row=h.store.db.prepare("SELECT status,detail FROM tool_installs WHERE name='tsc'").get() as any;assert.equal(row.status,'rejected');assert.match(row.detail,/publisher verification failed/);
+ const rejected=ev(h,id,'tool_install_rejected')[0];assert.equal(rejected.tool,'tsc');assert.match(rejected.reasons[0].detail,/source verification failed/);
+ const row=h.store.db.prepare("SELECT status,detail FROM tool_installs WHERE name='tsc'").get() as any;assert.equal(row.status,'rejected');assert.match(row.detail,/source verification failed/);
  assert.match(h.calls.find(c=>c.prompt.includes('Compile with tsc'))!.prompt,/could not be provided automatically \(rejected/);
 });
 
 test('B9 verified tools keep working: present tools are untouched; an unowned package is removed again after a failed ownership check',async t=>{
  noNetwork(t);const f=toolFixture(t);
- const present=fake(c=>c.cmd==='tsc'?{code:0,stdout:'Version 5.4.5'}:undefined);const p=await ensureTool('tsc',{runner:present.runner,toolsDir:f.toolsDir});assert.equal(p.status,'present');assert.equal(present.calls.length,1);
+ const present=fake(c=>c.cmd==='tsc'?{code:0,stdout:'Version 5.4.5'}:undefined);const p=await ensureTool('tsc',{...base,runner:present.runner,toolsDir:f.toolsDir});assert.equal(p.status,'present');assert.equal(present.calls.length,1);
  // unknown apt tool whose executable belongs to some OTHER package: rejected and the package we just installed is removed
  let installed=false;const calls:Call[]=[];
  const {runner}=fake(c=>{calls.push(c);if(c.cmd==='foo')return installed?{code:0,stdout:'foo 1.2.3'}:{code:127};if(c.cmd==='apt-cache'&&c.args[0]==='search')return {code:0,stdout:''};if(c.cmd==='apt-cache')return {code:0,stdout:'foo:\n  Installed: (none)\n  Candidate: 1.2.3\n  Version table:\n     1.2.3 500\n        500 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages\n'};
@@ -219,7 +244,7 @@ test('F2 purpose, technology, layout and the user\'s stated constraints are reco
  assert.match(by('architecture')[0]!.content,/Observed top-level layout: .*src\/.*tests\//);assert.ok(!/\.git\b|node_modules/.test(by('architecture')[0]!.content));
  const constraints=by('constraint').map(e=>e.content);assert.deepEqual(constraints.sort(),['User stated: The sync must never delete invoices.','User stated: Use only the existing queue.']);assert.ok(by('constraint').every(e=>e.confidence==='user-stated'&&e.source_task===id&&!e.verified));
  assert.ok(cur.every(e=>e.source_task===id),'everything is linked to its source task');
- const payload=JSON.parse(h.store.get(id)!.payload);assert.deepEqual(payload.memory.coverage.unknown,[]);assert.ok(payload.memory.coverage.derived.includes('purpose'));
+ const payload=JSON.parse(h.store.get(id)!.payload);assert.deepEqual(payload.memory.coverage.unknown,['decisions (the plan output stated none)'],'the only unknown is that the plan stated no decisions');assert.ok(payload.memory.coverage.derived.includes('purpose'));
  assert.equal(h.calls.length,3,'memory is written deterministically: no extra model call (planner, node, final only)');
  assert.deepEqual(extractConstraints('Be nice. Do not touch config files. Hello.'),['Do not touch config files.']);
 });
@@ -260,4 +285,91 @@ test('F7 general memory keeps its verification and provenance rules',t=>{
  const id=m.saveGlobal('sqlite wal','WAL lets readers proceed during writes',{source:'task:t1',context:'sqlite'});assert.equal(m.retrieveGlobal('sqlite wal readers').length,0);assert.throws(()=>m.verifyGlobal(id,'ok'),/evidence/);
  m.verifyGlobal(id,'Benchmarked read throughput with WAL on and off');const e=m.globalEntries({verified:true})[0]!;assert.equal(e.source,'task:t1');assert.equal(e.confidence,'verified-by-user-attestation');assert.equal(m.retrieveGlobal('sqlite wal readers').length,1);
  assert.throws(()=>m.saveGlobal('x','contact boss@corp.io',{source:'t'}),/Rejected from general memory/);
+});
+
+// ======================= round 2: decisions in project memory =======================
+import {parsePlan} from '../src/planner.js';
+const decisionPlan=(decisions:any[])=>({decisions});
+const gitProject=(cwd:string)=>{projectFiles(cwd);gitRepo(cwd);};
+
+test('F8 decisions and their rationales stated in the plan output are persisted with source, confidence and task link — without any extra model call',async t=>{
+ const h=harness(t,{caps:[codex],cwdSetup:gitProject,planExtra:decisionPlan([{key:'queue',decision:'Use SQLite as the durable task queue',rationale:'It is already a dependency and WAL gives crash-safe durability'},{key:'retries',decision:'Cap automatic retries at two',rationale:'Unbounded retries would burn subscription quota'}])});
+ const id=h.store.submit('Harden the queue',h.cwd);await h.coordinator.tick();assert.equal(h.store.get(id)!.status,'COMPLETED');
+ const m=new Memory(h.store);const ds=m.entries(projectKey(h.cwd),{kind:'decision'});assert.equal(ds.length,2);
+ const q=ds.find(d=>d.key==='queue')!;assert.equal(q.content,'Use SQLite as the durable task queue | rationale: It is already a dependency and WAL gives crash-safe durability');
+ assert.equal(q.confidence,'planner-stated (plan output)');assert.equal(q.source_task,id);assert.equal(q.verified,false);assert.equal(q.task_status,'COMPLETED');
+ assert.equal(h.calls.length,3,'planner, node, final only');const payload=JSON.parse(h.store.get(id)!.payload);assert.ok(!payload.memory.coverage.unknown.some((u:string)=>/^decisions/.test(u)));
+ assert.match(m.retrieve(h.cwd,'durable queue retries'),/rationale: It is already a dependency/);
+});
+
+test('F9 no decisions in the plan output means none are recorded and the gap is reported as unknown; a decision without a rationale says so instead of inventing one',async t=>{
+ const none=harness(t,{caps:[codex],cwdSetup:gitProject});const a=none.store.submit('Inspect',none.cwd);await none.coordinator.tick();
+ assert.deepEqual(new Memory(none.store).entries(projectKey(none.cwd),{kind:'decision'}),[]);assert.ok(JSON.parse(none.store.get(a)!.payload).memory.coverage.unknown.includes('decisions (the plan output stated none)'));
+ const partial=harness(t,{caps:[codex],cwdSetup:gitProject,planExtra:decisionPlan([{key:'cache',decision:'Cache provider capability lookups for five minutes'}])});const b=partial.store.submit('Add cache',partial.cwd);await partial.coordinator.tick();
+ const d=new Memory(partial.store).entries(projectKey(partial.cwd),{kind:'decision'})[0]!;assert.match(d.content,/rationale: not stated in the plan output$/);assert.ok(JSON.parse(partial.store.get(b)!.payload).memory.coverage.unknown.includes('decision rationale: cache'));
+ // malformed entries are skipped, never completed by guessing
+ const dir=mkdtempSync(join(tmpdir(),'orchestrator-mem-dec-'));const store=new Store(join(dir,'s.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});const m=new Memory(store);
+ const r=m.recordTaskOutcome('/proj',{id:'t1',prompt:'x'},'COMPLETED',{plan:{decisions:[{key:'only-key'},{decision:'no key'},null,'junk']},result:'ok'});assert.equal(m.entries('/proj',{kind:'decision'}).length,0);assert.ok(r.coverage.unknown.length>0);
+ // decisions of a plan that did not complete were not carried out and are not recorded
+ m.recordTaskOutcome('/proj2',{id:'t2',prompt:'x'},'BLOCKED',{plan:{decisions:[{key:'k',decision:'A decision that was never executed',rationale:'because'}]},error:'boom'});assert.equal(m.entries('/proj2',{kind:'decision'}).length,0);
+});
+
+test('F10 a changed decision supersedes the old one and the history is kept; the same decision again creates no duplicate (through real task runs)',async t=>{
+ const v1=[{key:'storage',decision:'Store results in JSON files',rationale:'Simple and human readable'}];const v2=[{key:'storage',decision:'Store results in SQLite',rationale:'JSON files could not be updated atomically'}];
+ const extra:{decisions:any[]}={decisions:v1};const h=harness(t,{caps:[codex],cwdSetup:gitProject,planExtra:extra});const m=new Memory(h.store);const key=projectKey(h.cwd);
+ const run=async(label:string)=>{const id=h.store.submit(label,h.cwd);await h.coordinator.tick();assert.equal(h.store.get(id)!.status,'COMPLETED');return id;};
+ const a=await run('first');extra.decisions=v2;const b=await run('second');
+ const hist=m.history(key,'decision','storage');assert.deepEqual(hist.map(e=>e.status),['superseded','current']);assert.match(hist[0]!.content,/JSON files .* rationale: Simple/);assert.match(hist[1]!.content,/SQLite .* rationale: JSON files could not be updated atomically/);assert.equal(hist[0]!.source_task,a);assert.equal(hist[1]!.source_task,b);
+ await run('third');await run('fourth');assert.equal(m.history(key,'decision','storage').length,2,'repeating the same decision adds nothing');assert.equal(m.entries(key,{kind:'decision'}).length,1);
+ // reverting to an earlier wording is a NEW change (the previous current entry is superseded), history grows by one
+ extra.decisions=v1;await run('fifth');assert.deepEqual(m.history(key,'decision','storage').map(e=>e.status),['superseded','superseded','current']);
+});
+
+test('F11 sensitive text inside a plan decision is refused with a reason while clean decisions are kept; a memory failure never changes the task result',async t=>{
+ const h=harness(t,{caps:[codex],cwdSetup:gitProject,planExtra:decisionPlan([{key:'contact',decision:'Escalate failures to ops@example.com',rationale:'on-call'},{key:'timeouts',decision:'Use a 30 second provider timeout',rationale:'matches the slowest observed call'}])});
+ const id=h.store.submit('Tune timeouts',h.cwd);await h.coordinator.tick();assert.equal(h.store.get(id)!.status,'COMPLETED');
+ const ds=new Memory(h.store).entries(projectKey(h.cwd),{kind:'decision'});assert.deepEqual(ds.map(d=>d.key),['timeouts']);assert.ok(!JSON.stringify(h.store.db.prepare('SELECT * FROM project_memory').all()).includes('ops@example.com'));
+ assert.ok(JSON.parse(h.store.get(id)!.payload).memory.rejected.some((r:string)=>/^decision:.*e-mail/.test(r)));
+ const f=harness(t,{caps:[codex],cwdSetup:gitProject,planExtra:decisionPlan([{key:'k',decision:'Some decision text',rationale:'some rationale'}])});(f.coordinator as any).memory.recordTaskOutcome=()=>{throw new Error('disk full');};
+ const i2=f.store.submit('Do it',f.cwd);await f.coordinator.tick();assert.equal(f.store.get(i2)!.status,'COMPLETED');assert.equal(JSON.parse(f.store.get(i2)!.payload).result,'DONE');assert.equal(JSON.parse(f.store.get(i2)!.payload).memory.status,'failed');
+});
+
+test('F12 the plan schema carries structured decisions: they are optional, bounded and validated',()=>{
+ const base={nodes:[{key:'a',goal:'Do a',dependsOn:[],scopes:['a']}],checks:[]};
+ assert.deepEqual(parsePlan(JSON.stringify(base)).decisions,[]);
+ assert.deepEqual(parsePlan(JSON.stringify({...base,decisions:[{key:'k',decision:'Use X for Y',rationale:'because Z'}]})).decisions,[{key:'k',decision:'Use X for Y',rationale:'because Z'}]);
+ assert.throws(()=>parsePlan(JSON.stringify({...base,decisions:[{key:'k',decision:'x'.repeat(500)}]})));assert.throws(()=>parsePlan(JSON.stringify({...base,decisions:Array.from({length:6},(_,i)=>({key:'k'+i,decision:'decision number '+i}))})));
+});
+
+// ======================= round 2: special files in snapshots =======================
+import {createServer} from 'node:net';
+const fifo=(p:string)=>execFileSync('mkfifo',[p]);
+
+test('C12 special files (FIFO, socket) are represented as unsupported and out of scope: the snapshot stays usable but the rollback guarantee is PARTIAL and says what was not rolled back',async t=>{
+ const f=rb(t);put(f.project,'a.txt','a0');fifo(join(f.project,'pipe'));
+ const sock=createServer();const sockPath=join(f.project,'agent.sock');await new Promise<void>(res=>sock.listen(sockPath,()=>res()));t.after(()=>{sock.close();});
+ const m=f.mgr();const base=m.scan(true);
+ assert.deepEqual(base.unsupported.map(u=>`${u.path}:${u.type}`).sort(),['agent.sock:socket','pipe:fifo']);assert.ok(base.skipped.some(s=>/^pipe \(unsupported fifo: not snapshotted, not restorable\)$/.test(s)));assert.ok(!('pipe' in base.files)&&!('agent.sock' in base.files));assert.equal(base.complete,true,'scan integrity is unchanged: this is a coverage gap, not a scan failure');
+ put(f.project,'a.txt','a task');const after=m.scan(false);const log:[string,any][]=[];const r=m.rollback(base,after,(type,p)=>log.push([type,p]));
+ assert.equal(r.status,'restored','the meaning of restored/refused/failed is unchanged');assert.equal(readFileSync(join(f.project,'a.txt'),'utf8'),'a0');
+ assert.equal(r.guarantee,'partial');assert.ok(r.outOfScope.some(s=>s.startsWith('pipe (unsupported fifo')));assert.ok(r.outOfScope.some(s=>s.startsWith('agent.sock (unsupported socket')));assert.ok(r.notes.some(n=>/rollback coverage is PARTIAL: 2 path\(s\) are out of scope and were NOT rolled back/.test(n)));
+ assert.equal(lstatSync(join(f.project,'pipe')).isFIFO(),true,'the FIFO is untouched');
+ // a project without special files keeps a full guarantee
+ const g=rb(t);put(g.project,'x.txt','x');const gm=g.mgr();const gb=gm.scan(true);put(g.project,'x.txt','t');const gr=gm.rollback(gb,gm.scan(false));assert.equal(gr.status,'restored');assert.equal(gr.guarantee,'full');assert.deepEqual(gr.outOfScope,[]);
+});
+
+test('C13 with special files present, a failing preflight still changes nothing and the refusal reports the partial coverage',t=>{
+ const f=rb(t);put(f.project,'a.txt','a0');put(f.project,'b.txt','b0');fifo(join(f.project,'pipe'));const m=f.mgr();const base=m.scan(true);
+ put(f.project,'a.txt','a task');put(f.project,'b.txt','b task');const after=m.scan(false);put(f.project,'b.txt','USER EDIT');
+ const r=m.rollback(base,after);assert.equal(r.status,'refused');assert.equal(r.guarantee,'partial');untouched(f.project,{'a.txt':'a task','b.txt':'USER EDIT'});assert.equal(lstatSync(join(f.project,'pipe')).isFIFO(),true);
+ // an incomplete snapshot plus a FIFO: still refused, nothing restored
+ const g=rb(t);put(g.project,'a.txt','a');fifo(join(g.project,'p'));writeFileSync(join(g.project,'big'),Buffer.alloc(3000));const gm=g.mgr({maxFileBytes:1000});const gb=gm.scan(true);put(g.project,'a.txt','task');const gr=gm.rollback(gb,gm.scan(false));assert.equal(gr.status,'refused');untouched(g.project,{'a.txt':'task'});
+});
+
+test('C14 coordinator: a failed task in a project containing a FIFO is rolled back for supported files, and the result states the rollback was PARTIAL',async t=>{
+ const h=harness(t,{caps:[codex],nodes:[{key:'w',goal:'Write files',scopes:['*'],readOnly:false}],checks:[{cmd:process.execPath,args:['-e','process.exit(1)']}],cwdSetup:cwd=>{fifo(join(cwd,'pipe'));}});
+ h.after.node=(_p,cwd)=>{writeFileSync(join(cwd,'input.txt'),'MODIFIED BY TASK\n');};
+ const id=h.store.submit('Write the files',h.cwd);for(let i=0;i<6;i++){await h.coordinator.tick();if(!['READY','RUNNING'].includes(h.store.get(id)!.status))break;}
+ const task=h.store.get(id)!;const payload=JSON.parse(task.payload);assert.equal(task.status,'FAILED');assert.equal(payload.rollback.files,'restored');assert.equal(payload.rollback.guarantee,'partial');assert.match(payload.error,/rollback coverage is PARTIAL: 1 excluded, over-limit, credential-like or unsupported special-file path\(s\) were NOT rolled back/);
+ assert.equal(readFileSync(join(h.cwd,'input.txt'),'utf8'),'data\n');const result=ev(h,id,'rollback_result')[0];assert.equal(result.files.guarantee,'partial');assert.ok(result.files.outOfScope.some((s:string)=>s.startsWith('pipe (unsupported fifo')));
 });

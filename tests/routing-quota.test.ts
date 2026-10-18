@@ -374,14 +374,14 @@ test('tool installer: npm candidates use the official registry only, record lice
   if(c.cmd==='npm'&&c.args[0]==='view')return {code:0,stdout:manifest};
   if(c.cmd==='npm'&&c.args[0]==='install'){done=true;return {code:0};}
   if(c.cmd.endsWith('.bin/prettier'))return done?{code:0,stdout:'3.3.3'}:{code:127};});
- const out=await ensureTool('prettier',{runner,ledger:ledger(f.store),toolsDir:f.toolsDir});
+ const out=await ensureTool('prettier',{runner,ledger:ledger(f.store),toolsDir:f.toolsDir,catalog:{prettier:{name:'prettier',binary:'prettier',versionArgs:['--version'],versionMatchesPackage:true,candidates:[{method:'npm',pkg:'prettier',trust:{repository:'github.com/prettier/prettier',publisher:'Prettier',version:'3.3.3',integrity:INTEGRITY}}]}},readInstalledIntegrity:async()=>INTEGRITY});
  assert.equal(out.status,'installed');assert.equal(out.method,'npm');assert.equal(out.license,'MIT');assert.equal(out.version,'3.3.3');assert.match(out.source!,/^https:\/\/registry\.npmjs\.org\//);
  const install=calls.find(c=>c.args[0]==='install')!;assert.ok(install.args.includes('--ignore-scripts'));assert.ok(install.args.includes('--registry=https://registry.npmjs.org/'));
  assert.ok(lstatSync(join(f.toolsDir,'bin','prettier')).isSymbolicLink());assert.equal(existsSync(join(f.toolsDir,'npm','receipts')),true);
  const row=f.store.db.prepare("SELECT license,version,status FROM tool_installs WHERE name='prettier'").get() as any;assert.deepEqual({...row},{license:'MIT',version:'3.3.3',status:'installed'});
  // a registry that points elsewhere is refused
  const f2=toolFixture(t);const evil=fakeRunner(c=>{if(c.cmd==='prettier')return {code:127};if(c.args.includes('version'))return {code:0,stdout:'3.3.3'};if(c.cmd==='npm'&&c.args[0]==='view')return {code:0,stdout:manifest.replace('registry.npmjs.org','evil.example')};});
- const bad=await ensureTool('prettier',{runner:evil.runner,ledger:ledger(f2.store),toolsDir:f2.toolsDir});assert.equal(bad.status,'failed');assert.match(bad.attempts[0]!.detail,/official npm registry/);assert.ok(!evil.calls.some(c=>c.args[0]==='install'));
+ const bad=await ensureTool('prettier',{runner:evil.runner,ledger:ledger(f2.store),toolsDir:f2.toolsDir,catalog:{prettier:{name:'prettier',binary:'prettier',versionArgs:['--version'],versionMatchesPackage:true,candidates:[{method:'npm',pkg:'prettier',trust:{repository:'github.com/prettier/prettier',publisher:'Prettier',version:'3.3.3',integrity:INTEGRITY}}]}},readInstalledIntegrity:async()=>INTEGRITY});assert.equal(bad.status,'failed');assert.match(bad.attempts[0]!.detail,/official npm registry/);assert.ok(!evil.calls.some(c=>c.args[0]==='install'));
 });
 
 test('planner integration: nodes that list tools trigger one check/installation per tool; failures become non-blocking notes for the agent',async t=>{

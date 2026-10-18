@@ -11,16 +11,27 @@ import {redact} from '../security.js';
  * no unverified downloads, never runs inside the task directory.
  */
 /** `trust` pins WHO publishes a package: the normalised source repository the registry metadata must name. Without it an npm package is never installed automatically. */
-export type Candidate={method:'npm'|'apt'|'vendor'|string;pkg:string;version?:string;url?:string;sha256?:string;trust?:{repository:string;publisher:string}};
+/**
+ * npm candidates are installable only with a PINNED identity: package name, EXACT version, the expected SHA-512 tarball integrity and the
+ * allowed source repository. The registry's answer must match the pin exactly; the version is never chosen dynamically. A registry-reported
+ * repository alone proves nothing about the publisher, so it is only one of several checks (and an entry can be `disabled` until its pin is
+ * grounded in an independent record).
+ */
+export type NpmPin={repository:string;publisher:string;version:string;integrity:string;disabled?:string};
+export type Candidate={method:'npm'|'apt'|'vendor'|string;pkg:string;version?:string;url?:string;sha256?:string;trust?:NpmPin};
 export type ToolSpec={name:string;binary:string;/** the tool's --version output equals the package version (checked after install) */versionMatchesPackage?:boolean;versionArgs?:string[];candidates:Candidate[];functional?:{args:string[];expect:RegExp};vendorHosts?:string[]};
 const apt=(name:string,pkg=name,binary=name,versionArgs=['--version']):ToolSpec=>({name,binary,versionArgs,candidates:[{method:'apt',pkg}]});
-const npm=(name:string,pkg:string,binary:string,repository:string,publisher:string):ToolSpec=>({name,binary,versionArgs:['--version'],versionMatchesPackage:true,candidates:[{method:'npm',pkg,trust:{repository,publisher}}]});
+const npm=(name:string,pkg:string,binary:string,pin:NpmPin):ToolSpec=>({name,binary,versionArgs:['--version'],versionMatchesPackage:true,candidates:[{method:'npm',pkg,trust:pin}]});
+/** typescript 5.9.3: version + integrity equal the entry recorded in this project's package-lock.json (an independent, earlier record). */
+const TYPESCRIPT:NpmPin={repository:'github.com/microsoft/typescript',publisher:'Microsoft',version:'5.9.3',integrity:'sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=='};
+const UNGROUNDED='disabled: no independently grounded exact version + SHA-512 integrity is recorded for this package yet';
 /** Curated names agents/planner commonly need. Anything else is DISCOVERED (official Ubuntu archive, then official npm with evidence) — never guessed blindly. */
 export const CATALOG:Record<string,ToolSpec>={
  jq:{...apt('jq'),functional:{args:['-n','1+1'],expect:/^2$/m}},ripgrep:apt('ripgrep','ripgrep','rg'),rg:apt('rg','ripgrep','rg'),fd:apt('fd','fd-find','fdfind'),sqlite3:apt('sqlite3','sqlite3','sqlite3'),
  pandoc:apt('pandoc'),ffmpeg:apt('ffmpeg','ffmpeg','ffmpeg',['-version']),imagemagick:apt('imagemagick','imagemagick','convert'),tree:apt('tree','tree','tree'),curl:apt('curl'),wget:apt('wget'),unzip:apt('unzip','unzip','unzip',['-v']),zip:apt('zip','zip','zip',['-v']),
  shellcheck:apt('shellcheck'),pdftotext:apt('pdftotext','poppler-utils','pdftotext',['-v']),tesseract:apt('tesseract','tesseract-ocr','tesseract',['--version']),pip3:apt('pip3','python3-pip','pip3'),
- typescript:npm('typescript','typescript','tsc','github.com/microsoft/typescript','Microsoft'),tsc:npm('tsc','typescript','tsc','github.com/microsoft/typescript','Microsoft'),prettier:npm('prettier','prettier','prettier','github.com/prettier/prettier','Prettier'),eslint:npm('eslint','eslint','eslint','github.com/eslint/eslint','ESLint')};
+ typescript:npm('typescript','typescript','tsc',TYPESCRIPT),tsc:npm('tsc','typescript','tsc',TYPESCRIPT),
+ prettier:npm('prettier','prettier','prettier',{repository:'github.com/prettier/prettier',publisher:'Prettier',version:'',integrity:'',disabled:UNGROUNDED}),eslint:npm('eslint','eslint','eslint',{repository:'github.com/eslint/eslint',publisher:'ESLint',version:'',integrity:'',disabled:UNGROUNDED})};
 export const NAME=/^[a-z0-9][a-z0-9+._-]{0,60}$/;
 const OFFICIAL_UBUNTU=/^https?:\/\/(?:[a-z0-9-]+\.)*(?:archive|security|ports)\.ubuntu\.com\//i;
 
@@ -29,7 +40,7 @@ export type ToolLedger={toolFailures:(name:string,method:string,pkg:string,since
 export type ToolReceipt={name:string;method:string;pkg:string;version:string|null;license:string|null;licenseStatus?:string;source:string|null;status:string;smokeExit:number|null;detail:string};
 export type Attempt={method:string;pkg:string;status:'installed'|'failed'|'rejected'|'skipped'|'smoke_failed';detail:string};
 export type ToolOutcome={tool:string;status:'present'|'installed'|'failed'|'rejected'|'unknown';version:string|null;method:string|null;license:string|null;licenseStatus:'declared-unverified'|'unknown'|'n/a';source:string|null;capabilityVerified:boolean;attempts:Attempt[];discovered:string[];note?:string};
-export type EnsureDeps={runner?:CommandRunner;ledger?:ToolLedger;toolsDir:string;now?:()=>number;catalog?:Record<string,ToolSpec>;maxAttemptsPer24h?:number;sudo?:string[];fetchBinary?:(url:string)=>Promise<Buffer>;/** reject installs whose licence is missing or not in allowedLicenses (a declared licence is still only a declaration) */requireLicense?:boolean;allowedLicenses?:string[]};
+export type EnsureDeps={runner?:CommandRunner;ledger?:ToolLedger;toolsDir:string;now?:()=>number;catalog?:Record<string,ToolSpec>;maxAttemptsPer24h?:number;sudo?:string[];fetchBinary?:(url:string)=>Promise<Buffer>;/** reject installs whose licence is missing or not in allowedLicenses (a declared licence is still only a declaration) */requireLicense?:boolean;allowedLicenses?:string[];/** integrity npm recorded for the INSTALLED package (default: read from the private prefix's hidden lockfile) */readInstalledIntegrity?:(prefix:string,pkg:string)=>Promise<string|null>};
 const version=(out:string)=>out.match(/(?<![\d.])\d+(?:\.\d+){1,3}(?:[-+~][0-9A-Za-z.]+)?/)?.[0]??null;
 /** github.com/owner/repo, lower-case, without protocol/.git/git+ prefix. */
 const normalizeRepo=(u?:string)=>typeof u==='string'?u.trim().toLowerCase().replace(/^git\+/,'').replace(/^(?:https?|ssh|git):\/\//,'').replace(/^git@/,'').replace(':','/').replace(/\/+$/,'').replace(/\.git$/,''):'';
@@ -92,28 +103,37 @@ export async function ensureTool(request:ToolRequest,deps:EnsureDeps):Promise<To
     return blank('installed',attempts,{version:version(smoke.stdout)??c.version??null,method:'vendor',licenseStatus:'unknown',source:url.href,discovered});
    }
    if(c.method==='npm'){
-    // Publisher trust: only catalog entries that pin the publisher's source repository are installable. Popularity, a licence field or a matching
-    // executable name prove nothing about WHO published a package, so unknown npm packages are refused outright.
-    if(!c.trust){attempts.push({method:'npm',pkg:c.pkg,status:'rejected',detail:'publisher cannot be verified: unknown npm packages are never installed automatically (add the tool to the verified catalog with its pinned source repository)'});record({status:'rejected',detail:'no pinned publisher'});continue;}
-    const view=await runner('npm',['view',c.pkg,'--json','--registry=https://registry.npmjs.org/'],30_000);
+    const reject=(detail:string)=>{attempts.push({method:'npm',pkg:c.pkg,status:'rejected',detail});record({status:'rejected',detail});};
+    // Unknown packages and catalog entries without a pin are never installed automatically (popularity, a licence field or a matching
+    // executable name prove nothing about who published a package).
+    if(!c.trust){reject('unknown npm package: only catalog entries with a pinned exact version and SHA-512 integrity are installed automatically');continue;}
+    if(c.trust.disabled){reject(`catalog entry ${c.trust.disabled}`);continue;}
+    if(!/^\d+\.\d+\.\d+$/.test(c.trust.version)||!/^sha512-[A-Za-z0-9+/]{86}==$/.test(c.trust.integrity)){reject('catalog entry is not pinned: an exact version and a SHA-512 integrity value are required (dynamic version selection is not allowed)');continue;}
+    if(c.version!==undefined&&c.version!==c.trust.version){reject(`requested version ${c.version} differs from the pinned version ${c.trust.version}`);continue;}
+    const pinned=c.trust.version;
+    const view=await runner('npm',['view',`${c.pkg}@${pinned}`,'--json','--registry=https://registry.npmjs.org/'],30_000);
     let meta:any;try{meta=JSON.parse(view.stdout);}catch{throw new Error('official npm metadata lookup failed');}
-    const v=c.version??String(meta.version??'');
     const bins=typeof meta.bin==='string'?[String(meta.name).split('/').at(-1)]:Object.keys(meta.bin||{});
     const repo=normalizeRepo(typeof meta.repository==='string'?meta.repository:meta.repository?.url);
-    const reject=(detail:string)=>{attempts.push({method:'npm',pkg:c.pkg,status:'rejected',detail});record({status:'rejected',detail});};
-    if(view.code!==0||!/^\d+\.\d+\.\d+$/.test(v)){reject('official npm version lookup failed');continue;}
+    if(view.code!==0){reject('official npm metadata lookup failed');continue;}
     if(meta.name!==c.pkg){reject(`registry package name "${meta.name}" does not match the requested package "${c.pkg}"`);continue;}
+    if(meta.version!==pinned){reject(`registry returned version ${meta.version} for the pinned version ${pinned}`);continue;}
     if(!bins.includes(spec.binary)){reject(`package does not provide the expected executable "${spec.binary}"`);continue;}
-    if(repo!==c.trust.repository){reject(`publisher verification failed: registry names source repository "${repo||'none'}", expected "${c.trust.repository}" (${c.trust.publisher})`);continue;}
-    if(!/^sha512-[A-Za-z0-9+/]{86}==$/.test(String(meta.dist?.integrity??''))){reject('registry metadata carries no valid SHA-512 integrity value for the tarball');continue;}
+    if(repo!==c.trust.repository){reject(`source verification failed: registry names source repository "${repo||'none'}", expected "${c.trust.repository}" (${c.trust.publisher})`);continue;}
+    if(meta.dist?.integrity!==c.trust.integrity){reject('integrity differs from the pinned SHA-512 value: the package content is not the one that was pinned');continue;}
     const declared=typeof meta.license==='string'&&meta.license.trim()?meta.license.trim():null;
     if(deps.requireLicense&&!declared){reject('licence is not declared in the registry metadata (policy requires one); it cannot be verified');continue;}
     if(deps.allowedLicenses&&declared&&!deps.allowedLicenses.includes(declared)){reject(`declared licence ${declared} is not in the allowed list`);continue;}
-    const receipt=await installNpmPackage({name:c.pkg,version:v,prefix:join(deps.toolsDir,'npm'),smokeArgs:versionArgs,runner});
-    await linkBin(deps.toolsDir,join(deps.toolsDir,'npm','node_modules','.bin'),spec.binary);
-    if(spec.versionMatchesPackage){const out=await runner(join(deps.toolsDir,'npm','node_modules','.bin',spec.binary),versionArgs,15_000);if(out.code!==0||version(out.stdout)!==receipt.version){attempts.push({method:'npm',pkg:c.pkg,status:'smoke_failed',detail:`installed executable reports ${version(out.stdout)??'no version'}, expected ${receipt.version}`});record({status:'smoke_failed',version:receipt.version,license:receipt.license,licenseStatus:'declared-unverified',source:receipt.source,smokeExit:out.code,detail:'version mismatch'});continue;}}
-    record({status:'installed',version:receipt.version,license:receipt.license,licenseStatus:'declared-unverified',source:receipt.source,smokeExit:receipt.smoke.exitCode,detail:`publisher ${c.trust.publisher} (${c.trust.repository}); integrity ${String(meta.dist.integrity).slice(0,18)}…`});
-    attempts.push({method:'npm',pkg:c.pkg,status:'installed',detail:`${c.pkg}@${receipt.version} ${receipt.license} (publisher ${c.trust.publisher})`});
+    const prefix=join(deps.toolsDir,'npm');
+    const receipt=await installNpmPackage({name:c.pkg,version:pinned,prefix,smokeArgs:versionArgs,runner});
+    // npm verified the tarball against the registry's integrity; the pin must equal what npm recorded for the INSTALLED package.
+    const installed=await (deps.readInstalledIntegrity??readInstalledIntegrity)(prefix,c.pkg);
+    if(installed!==c.trust.integrity){attempts.push({method:'npm',pkg:c.pkg,status:'smoke_failed',detail:`installed package integrity ${installed??'unknown'} does not equal the pin`});record({status:'smoke_failed',version:receipt.version,license:receipt.license,licenseStatus:'declared-unverified',source:receipt.source,smokeExit:receipt.smoke.exitCode,detail:'installed integrity differs from pin'});continue;}
+    await linkBin(deps.toolsDir,join(prefix,'node_modules','.bin'),spec.binary);
+    if(spec.versionMatchesPackage){const out=await runner(join(prefix,'node_modules','.bin',spec.binary),versionArgs,15_000);if(out.code!==0||version(out.stdout)!==receipt.version){attempts.push({method:'npm',pkg:c.pkg,status:'smoke_failed',detail:`installed executable reports ${version(out.stdout)??'no version'}, expected ${receipt.version}`});record({status:'smoke_failed',version:receipt.version,license:receipt.license,licenseStatus:'declared-unverified',source:receipt.source,smokeExit:out.code,detail:'version mismatch'});continue;}}
+    const signed=Array.isArray(meta.dist?.signatures)&&meta.dist.signatures.length>0;
+    record({status:'installed',version:receipt.version,license:receipt.license,licenseStatus:'declared-unverified',source:receipt.source,smokeExit:receipt.smoke.exitCode,detail:`pinned ${c.pkg}@${pinned}; SHA-512 integrity equals the pin (registry and installed package); registry-reported source ${c.trust.repository}; registry signatures ${signed?'present':'absent'} (not independently verified); this is NOT an independent publisher proof`});
+    attempts.push({method:'npm',pkg:c.pkg,status:'installed',detail:`${c.pkg}@${receipt.version} ${receipt.license} (pinned version + integrity)`});
     return blank('installed',attempts,{version:receipt.version,method:'npm',license:receipt.license,licenseStatus:'declared-unverified',source:receipt.source,discovered});
    }
    // apt: official Ubuntu archive only
@@ -160,4 +180,5 @@ function aptInstall(deps:EnsureDeps,pkg:string,upgradeOnly:boolean):[string,stri
 async function readLicense(pkg:string){try{const t=await readFile(`/usr/share/doc/${pkg}/copyright`,'utf8');const fields=[...new Set([...t.matchAll(/^License:\s*(.+)$/gm)].map(m=>m[1]!.trim().split(/\s+/)[0]!))].slice(0,6);if(fields.length)return fields.join(', ');
   const known:[RegExp,string][]=[[/GNU Lesser General Public/i,'LGPL'],[/GNU General Public License/i,'GPL'],[/Apache License/i,'Apache-2.0'],[/Permission is hereby granted, free of charge/i,'MIT'],[/Redistribution and use in source and binary forms/i,'BSD'],[/public domain/i,'public-domain']];
   const hit=known.filter(([re])=>re.test(t)).map(([,n])=>n);return hit.length?hit.join(', ')+' (from copyright text)':`unrecognized (see /usr/share/doc/${pkg}/copyright)`;}catch{return null;}}
+async function readInstalledIntegrity(prefix:string,pkg:string):Promise<string|null>{try{const lock=JSON.parse(await readFile(join(prefix,'node_modules','.package-lock.json'),'utf8'));const v=lock?.packages?.[`node_modules/${pkg}`]?.integrity;return typeof v==='string'?v:null;}catch{return null;}}
 async function linkBin(toolsDir:string,from:string,binary:string){const dir=join(toolsDir,'bin');await mkdir(dir,{recursive:true,mode:0o700});const target=join(dir,binary);await rm(target,{force:true});await symlink(join(from,binary),target);}

@@ -19,7 +19,7 @@ test('native agy quota rejects inference envelopes, errors and wrong native comm
 test('native agy quota keeps missing, invalid and unsupported windows unknown without guessing',()=>{
  for(const fraction of [undefined,null,'1',-1,1.1,NaN]){
   const result=parseAgyQuota(sample([{id:'gemini-weekly',window:'weekly',remaining_fraction:fraction,reset_time:'invalid'}]));
-  assert.ok(result.every(item=>item.remaining===null&&item.freshness==='unknown'));assert.ok(result.some(item=>item.window==='five_hour'));assert.equal(result[0]?.resetsAt,null);
+  assert.ok(result.every(item=>item.remaining===null&&item.freshness==='unknown'));assert.ok(result.some(item=>item.window==='gemini:five_hour'&&item.remaining===null&&item.freshness==='unknown'),'the missing 5h window of the reporting group is an explicit unknown row');assert.equal(result[0]?.resetsAt,null);
  }
  assert.ok(parseAgyQuota(sample([{id:'gemini-other',window:'daily',remaining_fraction:1}])).every(item=>item.remaining===null));
 });
