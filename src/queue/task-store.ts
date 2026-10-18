@@ -33,12 +33,27 @@ export class Store {
   this.addColumn('tool_installs','license_status','TEXT');this.addColumn('usage_events','call_id','TEXT');this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS usage_call_source ON usage_events(call_id,source) WHERE call_id IS NOT NULL');
   for(const [c,d] of [['kind',"TEXT DEFAULT 'note'"],['mem_key','TEXT'],['status',"TEXT DEFAULT 'current'"],['superseded_by','INTEGER'],['confidence','TEXT'],['task_status','TEXT']] as const)this.addColumn('project_memory',c,d);
   for(const [c,d] of [['source','TEXT'],['context','TEXT'],['status',"TEXT DEFAULT 'current'"],['confidence','TEXT'],['origin_project','TEXT'],['evidence','TEXT'],['verified_at','INTEGER'],['superseded_by','INTEGER']] as const)this.addColumn('global_memory',c,d);
+  this.addColumn('quota_reservations','ended_at','INTEGER');
   this.db.exec('CREATE INDEX IF NOT EXISTS project_memory_project ON project_memory(project,status)');
  }
  reservationOpen(r:{instance:string;taskId?:string;provider:string;scope:string;five:number;weekly:number}){return Number(this.db.prepare("INSERT INTO quota_reservations(instance,task_id,provider,scope,five,weekly,status,created_at) VALUES(?,?,?,?,?,?,'active',?)").run(r.instance,r.taskId??null,r.provider,r.scope,r.five,r.weekly,Date.now()).lastInsertRowid);}
- reservationClose(id:number,status:string){this.db.prepare("UPDATE quota_reservations SET status=?,closed_at=? WHERE id=? AND status IN ('active','completed','failed')").run(status,Date.now(),id);}
- /** After a crash/restart, reservations of a previous process instance can never be released by their owner: mark them orphaned. */
- reconcileReservations(currentInstance:string){const rows=this.db.prepare("SELECT id,task_id,provider,scope FROM quota_reservations WHERE status='active' AND instance<>?").all(currentInstance) as any[];for(const r of rows){this.db.prepare("UPDATE quota_reservations SET status='orphaned',closed_at=? WHERE id=?").run(Date.now(),r.id);if(r.task_id)this.event(r.task_id,'reservation_orphaned',{provider:r.provider,scope:r.scope});}return rows.length;}
+ /** States: active (call running) -> completed|failed (call ended, estimate still unsettled) -> settled (a later observation of the same provider covers it) | expired; cancelled (never ran); orphaned (owner process died while active). */
+ reservationClose(id:number,status:string,endedAt?:number){this.db.prepare("UPDATE quota_reservations SET status=?,closed_at=?,ended_at=COALESCE(?,ended_at) WHERE id=? AND status IN ('active','completed','failed','orphaned')").run(status,Date.now(),endedAt??null,id);}
+ /**
+  * After a restart: previous-instance reservations whose owner can no longer settle them. Running ones become 'orphaned' (the call may
+  * have consumed quota; it is counted as ending now); finished-but-unsettled ones keep their end time. All are returned so the in-memory
+  * guard can keep counting them until an observation covers them. Rows of the current instance are never returned.
+  */
+ reconcileReservations(currentInstance:string):{id:number;provider:string;scope:string;five:number;weekly:number;endedAt:number;taskId:string|null;wasActive:boolean}[]{
+  const now=Date.now();
+  return this.db.transaction(()=>{
+   const rows=this.db.prepare("SELECT id,task_id,provider,scope,five,weekly,status,ended_at,closed_at FROM quota_reservations WHERE instance<>? AND status IN ('active','completed','failed','orphaned')").all(currentInstance) as any[];
+   return rows.map(r=>{const wasActive=r.status==='active';
+    if(wasActive){this.db.prepare("UPDATE quota_reservations SET status='orphaned',ended_at=?,closed_at=? WHERE id=?").run(now,now,r.id);if(r.task_id)this.event(r.task_id,'reservation_orphaned',{provider:r.provider,scope:r.scope,countedAsConsumed:true});}
+    return {id:r.id as number,provider:r.provider as string,scope:r.scope as string,five:r.five as number,weekly:r.weekly as number,endedAt:(wasActive?now:(r.ended_at??r.closed_at??now)) as number,taskId:r.task_id as string|null,wasActive};});
+  })();
+ }
+ reservationCounts(){return Object.fromEntries((this.db.prepare('SELECT status,COUNT(*) n FROM quota_reservations GROUP BY status').all() as any[]).map(r=>[r.status,r.n]));}
  submit(prompt:string,cwd:string,priority=0){const id=randomUUID();const now=Date.now();this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,now,now);this.event(id,'submitted',{cwd});return id;}
  get(id:string){return this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Task|undefined;}
  tasks(){return this.db.prepare('SELECT * FROM tasks ORDER BY priority DESC,created_at').all() as Task[];}

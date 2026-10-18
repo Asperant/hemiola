@@ -21,14 +21,47 @@ export function usageRecords(callId:string,provider:Provider,promptLength:number
  return records;
 }
 
-/** Idempotent insert: the same (call, kind) is stored once. Returns true when a new row was written. */
+/**
+ * Idempotent write per (call, kind). Estimates and local counters are insert-once. A provider REPORT is merged (see mergeReported): later,
+ * more complete reports fill in missing fields; fields that already hold provider data are never replaced, and estimates never touch them.
+ * Returns the number of rows created or completed.
+ */
 export function recordUsage(db:Database.Database,taskId:string|undefined,records:UsageRecord[]):number{
  const stmt=db.prepare('INSERT OR IGNORE INTO usage_events(task_id,provider,source,payload,created_at,call_id) VALUES(?,?,?,?,?,?)');let n=0;
- for(const r of records)n+=stmt.run(taskId??null,r.provider,r.source,JSON.stringify(r),Date.now(),r.callId).changes;return n;
+ for(const r of records){
+  if(r.source==='reported'){const m=mergeReported(db,taskId,r.callId,r.provider,r);if(m.action==='inserted'||m.action==='completed')n++;continue;}
+  n+=stmt.run(taskId??null,r.provider,r.source,JSON.stringify(r),Date.now(),r.callId).changes;}
+ return n;
 }
-/** Provider usage that arrives after the fact supersedes the estimate for that call (no double counting). */
+export type MergeResult={action:'inserted'|'completed'|'noop'|'conflict';added:string[];conflicts:{field:string;kept:number|null;ignored:number|null}[]};
+const FIELDS=['input','output','requests','costUsd'] as const;
+/**
+ * Deterministic reconciliation of provider reports for one call, serialised by an IMMEDIATE transaction (concurrent reports cannot interleave):
+ *  - no report yet            -> inserted
+ *  - new non-null field       -> filled in ('completed'); already-present provider values are kept
+ *  - same field, other value  -> the EXISTING (first reported) value is kept, the disagreement is recorded in `reconciliation` ('conflict')
+ *  - identical / nothing new  -> noop
+ * Numbers that are null/absent never overwrite anything, and no estimate is ever written into a reported record.
+ */
+export function mergeReported(db:Database.Database,taskId:string|undefined,callId:string,provider:Provider,report:{input?:number|null;output?:number|null;requests?:number|null;costUsd?:number|null;method?:string}):MergeResult{
+ const incoming={input:num(report.input),output:num(report.output),requests:num(report.requests),costUsd:num(report.costUsd)};
+ return db.transaction(():MergeResult=>{
+  const row=db.prepare("SELECT id,payload FROM usage_events WHERE call_id=? AND source='reported'").get(callId) as {id:number;payload:string}|undefined;
+  if(!row){if(FIELDS.every(f=>incoming[f]===null))return {action:'noop',added:[],conflicts:[]};
+   db.prepare('INSERT INTO usage_events(task_id,provider,source,payload,created_at,call_id) VALUES(?,?,?,?,?,?)').run(taskId??null,provider,'reported',JSON.stringify({callId,provider,source:'reported',...incoming,method:report.method??'provider-reported'}),Date.now(),callId);
+   return {action:'inserted',added:FIELDS.filter(f=>incoming[f]!==null),conflicts:[]};}
+  const cur=JSON.parse(row.payload);const added:string[]=[],conflicts:MergeResult['conflicts']=[];const next={...cur};
+  for(const f of FIELDS){const have=num(cur[f]),inc=incoming[f];if(inc===null)continue;
+   if(have===null){next[f]=inc;added.push(f);}else if(have!==inc)conflicts.push({field:f,kept:have,ignored:inc});}
+  if(!added.length&&!conflicts.length)return {action:'noop',added,conflicts};
+  next.reconciliation=[...(Array.isArray(cur.reconciliation)?cur.reconciliation:[]),{at:Date.now(),filled:added,conflicts}].slice(-10);
+  db.prepare('UPDATE usage_events SET payload=? WHERE id=?').run(JSON.stringify(next),row.id);
+  return {action:added.length?'completed':'conflict',added,conflicts};
+ }).immediate();
+}
+/** Provider usage that arrives after the fact completes/supersedes the estimate for that call (no double counting). Returns rows created or completed (0 or 1). */
 export function reconcileReported(db:Database.Database,taskId:string|undefined,callId:string,provider:Provider,usage:{input?:number|null;output?:number|null;requests?:number|null;costUsd?:number|null}){
- return recordUsage(db,taskId,[{callId,provider,source:'reported',input:num(usage.input),output:num(usage.output),requests:num(usage.requests),costUsd:num(usage.costUsd),method:'provider-reported (late)'}]);
+ const m=mergeReported(db,taskId,callId,provider,{...usage,method:'provider-reported (late)'});return m.action==='inserted'||m.action==='completed'?1:0;
 }
 
 export type UsageTotals={reported:{input:number|null;output:number|null;calls:number;costUsd:number|null};estimated:{input:number|null;output:number|null;calls:number;label:'estimate — not provider-reported'};localRequests:number;supersededEstimates:number;legacyRowsIgnored:number;costNote:string};

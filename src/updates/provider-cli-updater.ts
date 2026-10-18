@@ -133,14 +133,14 @@ export async function updateProviderCli(options:{provider:NativeProvider;stateDi
       const receipt=JSON.parse(await readFile(join(destination,'receipt.json'),'utf8'));
       const checksum=createHash('sha256').update(await readFile(join(destination,provider==='codex'?'package/bin/codex':'native'))).digest('hex');
       if(receipt.nativeSha256!==checksum||receipt.version!==release.version||receipt.vendorChecksum!==release.checksum)throw new Error('Active provider integrity changed');
-      if(provider==='codex'&&receipt.packageSha256!==await packageHash(join(destination,'package')))throw new Error('Codex resource integrity changed');
+      if(provider==='codex')await verifyPackage(join(destination,'package'),receipt);
       if(await realpath(command)!==join(await realpath(destination),'command'))throw new Error('Active provider command points outside its release');
       phase='existing_health';
       if(!await options.health(command))return {provider,status:'blocked',command,version:release.version,previous,error:'Existing provider health validation failed; active installation preserved'};
       return {provider,status:'up_to_date',command,version:release.version,previous,integrity:integrity(provider)};
     }
     // The rollback target must be verifiably intact BEFORE anything is activated; otherwise activation is withheld.
-    if(previous){const priorReceipt=JSON.parse(await readFile(join(root,previous,'receipt.json'),'utf8'));const priorHash=createHash('sha256').update(await readFile(join(root,previous,provider==='codex'?'package/bin/codex':'native'))).digest('hex');if(priorReceipt.nativeSha256!==priorHash)throw new Error('Rollback target integrity cannot be verified');}
+    if(previous){const priorReceipt=JSON.parse(await readFile(join(root,previous,'receipt.json'),'utf8'));const priorHash=createHash('sha256').update(await readFile(join(root,previous,provider==='codex'?'package/bin/codex':'native'))).digest('hex');if(priorReceipt.nativeSha256!==priorHash)throw new Error('Rollback target integrity cannot be verified');if(provider==='codex')await verifyPackage(join(root,previous,'package'),priorReceipt);}
     if(previous){const prior=JSON.parse(await readFile(join(root,previous,'receipt.json'),'utf8'));if(VERSION.test(prior.version)&&release.version.split('.').map(Number).reduce((difference,value,index)=>difference||value-Number(prior.version.split('.')[index]),0)<0)throw new Error('Automatic provider downgrade refused');}
     await mkdir(staging,{mode:0o700});
     phase='integrity';
@@ -179,7 +179,7 @@ export async function updateProviderCli(options:{provider:NativeProvider;stateDi
     const version=await run(candidate,['--version'],staging,15_000), help=await run(candidate,['--help'],staging,15_000);
     if(version.code!==0||version.stdout.match(/\b\d+\.\d+\.\d+\b/)?.[0]!==release.version||help.code!==0||(provider==='codex'?(!help.stdout.includes('--sandbox')||!help.stdout.includes('--ask-for-approval')):(!help.stdout.includes('--print')||!help.stdout.includes('--dangerously-skip-permissions'))))throw new Error('Provider CLI version/help contract failed');
     if(!await options.health(candidate))throw new Error('Provider health validation failed');
-    await writeFile(join(staging,'receipt.json'),JSON.stringify({provider,version:release.version,manifestUrl:release.manifestUrl,artifactUrl:release.artifactUrl,vendorChecksum:release.checksum,algorithm:release.algorithm,nativeSha256:createHash('sha256').update(await readFile(native)).digest('hex'),...(provider==='codex'?{packageSha256:await packageHash(join(staging,'package'))}:{}),integrity:integrity(provider),healthVerified:true,checkedAt:new Date().toISOString()},null,2),{mode:0o400});
+    await writeFile(join(staging,'receipt.json'),JSON.stringify({provider,version:release.version,manifestUrl:release.manifestUrl,artifactUrl:release.artifactUrl,vendorChecksum:release.checksum,algorithm:release.algorithm,nativeSha256:createHash('sha256').update(await readFile(native)).digest('hex'),...(provider==='codex'?await codexPackageReceipt(join(staging,'package')):{}),integrity:integrity(provider),healthVerified:true,checkedAt:new Date().toISOString()},null,2),{mode:0o400});
     await chmod(staging,0o500);
     // Never overwrite an existing release. Retained immutable files may still be running.
     try{await access(destination);const suffix=randomUUID();destination+=`-${suffix}`;target+=`-${suffix}`;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
@@ -231,6 +231,34 @@ async function makeWritable(path:string):Promise<void>{
   const stat=await lstat(path);if(!stat.isDirectory())return;
   await chmod(path,0o700);
   for(const item of await readdir(path,{withFileTypes:true}))if(item.isDirectory())await makeWritable(join(path,item.name));
+}
+/**
+ * Package manifest scope (deterministic, code-point order): EVERY entry under the Codex package directory — each directory (path) and each
+ * regular file (path, SHA-256 of content, executable bit). Symlinks and special files are not allowed and make the package unverifiable.
+ */
+export type PackageEntry={path:string;type:'dir'|'file';sha256?:string;exec?:boolean};
+export async function packageManifest(root:string):Promise<PackageEntry[]>{
+  const out:PackageEntry[]=[];
+  const walk=async(directory:string)=>{for(const item of (await readdir(directory,{withFileTypes:true})).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
+    const entry=join(directory,item.name);const rel=entry.slice(root.length);
+    if(item.isSymbolicLink()||(!item.isDirectory()&&!item.isFile()))throw new Error('Unexpected package entry');
+    if(item.isDirectory()){out.push({path:rel,type:'dir'});await walk(entry);}
+    else out.push({path:rel,type:'file',sha256:createHash('sha256').update(await readFile(entry)).digest('hex'),exec:((await lstat(entry)).mode&0o111)!==0});
+  }};
+  await walk(root);return out;
+}
+const manifestDigest=(entries:PackageEntry[])=>createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+async function codexPackageReceipt(path:string){const entries=await packageManifest(path);return {packageSha256:await packageHash(path),packageManifest:entries,packageManifestSha256:manifestDigest(entries)};}
+/** Whole-package verification against the receipt: manifest self-consistency, then every file (missing / modified / unexpected / mode). Legacy receipts (no manifest) use the legacy full-package hash. */
+export async function verifyPackage(path:string,receipt:{packageSha256?:string;packageManifest?:PackageEntry[];packageManifestSha256?:string}):Promise<void>{
+  if(receipt.packageManifest){
+    if(!Array.isArray(receipt.packageManifest)||receipt.packageManifestSha256!==manifestDigest(receipt.packageManifest))throw new Error('Codex package manifest is corrupt');
+    const now=await packageManifest(path);const have=new Map(now.map(e=>[e.path,e]));const want=new Map(receipt.packageManifest.map(e=>[e.path,e]));
+    const missing=[...want.keys()].filter(k=>!have.has(k)),extra=[...have.keys()].filter(k=>!want.has(k)),changed=[...want.keys()].filter(k=>have.has(k)&&JSON.stringify(have.get(k))!==JSON.stringify(want.get(k)));
+    if(missing.length||extra.length||changed.length)throw new Error(`Codex package integrity changed (missing ${missing.length}, unexpected ${extra.length}, modified ${changed.length})`);
+    return;
+  }
+  if(receipt.packageSha256!==await packageHash(path))throw new Error('Codex resource integrity changed');
 }
 async function packageHash(path:string):Promise<string>{
   const hash=createHash('sha256');

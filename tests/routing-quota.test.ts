@@ -367,7 +367,7 @@ test('tool installer: install failure and smoke failure are recorded, alternativ
 
 test('tool installer: npm candidates use the official registry only, record license/version and link the binary privately',async t=>{
  const f=toolFixture(t);let done=false;
- const manifest=JSON.stringify({name:'prettier',version:'3.3.3',license:'MIT',engines:{node:'>=14'},bin:{prettier:'bin/prettier.cjs'},dist:{tarball:'https://registry.npmjs.org/prettier/-/prettier-3.3.3.tgz'}});
+ const INTEGRITY='sha512-'+'A'.repeat(86)+'==';const manifest=JSON.stringify({name:'prettier',version:'3.3.3',license:'MIT',engines:{node:'>=14'},bin:{prettier:'bin/prettier.cjs'},repository:{url:'git+https://github.com/prettier/prettier.git'},dist:{tarball:'https://registry.npmjs.org/prettier/-/prettier-3.3.3.tgz',integrity:INTEGRITY}});
  const {runner,calls}=fakeRunner(c=>{
   if(c.cmd==='prettier')return {code:127};
   if(c.cmd==='npm'&&c.args[0]==='view'&&c.args.includes('version'))return {code:0,stdout:'3.3.3\n'};

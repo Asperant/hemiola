@@ -56,19 +56,25 @@ test('a failed read keeps the last good observation with its ORIGINAL time stamp
 });
 
 // ======================= reservations =======================
-test('reservation lifecycle: success/failure settle until a newer observation, cancelled calls vanish, expired ones are dropped, hooks record every state',()=>{
+test('reservation lifecycle: finished calls stay reserved until a COMPLETE observation of the SAME provider taken after the call; hooks record every state',()=>{
  const log:string[]=[];let n=0;const guard=new QuotaGuard(POLICY,{open:()=>{n++;log.push('open'+n);return n;},close:(id,s)=>log.push(`close${id}:${s}`)});
- const now=Date.now();const snaps=pq('claude',{now,five:90,week:50});
- const a=guard.reserve('claude',snaps,now)!,b=guard.reserve('claude',snaps,now)!,c=guard.reserve('claude',snaps,now)!;assert.equal(guard.activeCount(),3);
- guard.release(a.id,'cancelled');assert.equal(guard.activeCount(),2);
- guard.finish(b.id,now+10,'completed');assert.equal(guard.activeCount(),1);assert.equal(guard.settlingCount(),1);assert.ok(guard.reservedFor('claude',undefined,now+20).five>0,'finished call still counts until a newer read proves it');
- guard.finish(c.id,now+20,'failed');assert.equal(guard.settlingCount(),2);
- guard.noteObservation(now+15);assert.equal(guard.settlingCount(),1,'only the call that ended before the read started is already included in it');
- guard.noteObservation(now+25);assert.equal(guard.settlingCount(),0);assert.equal(guard.reservedFor('claude',undefined,now+30).five,0);
- assert.ok(log.includes('close1:cancelled')&&log.includes('close2:completed')&&log.includes('close2:settled')&&log.includes('close3:failed')&&log.includes('close3:settled'),log.join(','));
- const g3=new QuotaGuard(POLICY,{open:()=>9,close:(id,s)=>log.push(`g3 close${id}:${s}`)});const d=g3.reserve('claude',snaps,now)!;g3.finish(d.id,now+1,'completed');assert.ok(g3.reservedFor('claude',undefined,now+10).five>0);assert.equal(g3.reservedFor('claude',undefined,now+POLICY.staleMs+10).five,0,'settling entries expire');assert.ok(log.includes('g3 close9:expired'),log.join(','));
- // a read that started after the call ended makes finish() settle immediately: nothing is counted twice
- const g2=new QuotaGuard(POLICY);g2.noteObservation(now+100);const e=g2.reserve('claude',snaps,now)!;g2.finish(e.id,now+50,'completed');assert.equal(g2.settlingCount(),0);
+ const now=Date.now();const cs=pq('claude',{now,five:90,week:50}),xs=pq('codex',{now,five:90,week:50});
+ const a=guard.reserve('claude',cs,now)!,b=guard.reserve('claude',cs,now)!,c=guard.reserve('claude',cs,now)!,x=guard.reserve('codex',xs,now)!;assert.equal(guard.activeCount(),4);
+ guard.release(a.id,'cancelled');assert.equal(guard.activeCount(),3);
+ guard.finish(b.id,now+10,'completed');guard.finish(c.id,now+20,'failed');guard.finish(x.id,now+15,'completed');assert.equal(guard.activeCount(),0);assert.equal(guard.settlingCount(),3);
+ assert.ok(guard.reservedFor('claude',undefined,now+30).five>0,'a finished call still counts until a newer observation covers it');
+ // a successful CODEX read releases only codex's reservation
+ assert.equal(guard.reconcile('codex',pq('codex',{now:now+30}),now+30,now+30),1);assert.equal(guard.settlingCount(),2);assert.equal(guard.reservedFor('codex',undefined,now+30).five,0);assert.ok(guard.reservedFor('claude',undefined,now+30).five>0,"another provider's read must not settle claude's reservations");
+ // unusable claude reads release nothing: weekly unknown, error, stale, predating its reset, unreported window, read older than the call
+ const bad:[string,ReturnType<typeof pq>][]=[['weekly unknown',pq('claude',{now:now+40,week:null})],['error',pq('claude',{now:now+40,five:null,week:null,fiveFresh:'error',weekFresh:'error'})],['stale',pq('claude',{now:now+40,fiveAge:900000})],['predates reset',pq('claude',{now:now+40,five:2,fiveAge:10000,fiveReset:now+40-5000})],['window missing',pq('claude',{now:now+40,week:undefined})]];
+ for(const [label,snaps] of bad)assert.equal(guard.reconcile('claude',snaps,now+40,now+40),0,label);
+ assert.equal(guard.reconcile('claude',pq('claude',{now:now+5}),now+40,now+5),0,'a read that started before the calls ended covers none of them');assert.equal(guard.settlingCount(),2);
+ // a complete read started after b ended but before c ended covers only b
+ assert.equal(guard.reconcile('claude',pq('claude',{now:now+12}),now+40,now+12),1);assert.equal(guard.settlingCount(),1);
+ assert.equal(guard.reconcile('claude',pq('claude',{now:now+25}),now+40,now+25),1);assert.equal(guard.settlingCount(),0);assert.equal(guard.reconcile('claude',pq('claude',{now:now+25}),now+40,now+25),0,'repeating the reconciliation releases nothing twice');
+ assert.ok(['close1:cancelled','close2:completed','close2:settled','close3:failed','close3:settled','close4:completed','close4:settled'].every(l=>log.includes(l)),log.join(','));
+ // settling entries expire after staleMs, and the hook says so
+ const g3=new QuotaGuard(POLICY,{open:()=>9,close:(id,st)=>log.push(`g3 close${id}:${st}`)});const d=g3.reserve('claude',cs,now)!;g3.finish(d.id,now+1,'completed');assert.ok(g3.reservedFor('claude',undefined,now+10).five>0);assert.equal(g3.reservedFor('claude',undefined,now+POLICY.staleMs+10).five,0,'settling entries expire');assert.ok(log.includes('g3 close9:expired'),log.join(','));
 });
 
 test('settling reservations prevent under-counting between reads, and a newer read removes them (no double counting)',async t=>{
@@ -79,7 +85,7 @@ test('settling reservations prevent under-counting between reads, and a newer re
  const dec=ev(h,id,'parallelism_decision')[0];assert.equal(dec.slots,0);assert.equal(dec.limiting,'quota');const prov=dec.measurements.providers.find((p:any)=>p.provider==='claude');assert.equal(prov.state,'would_cross');assert.match(prov.reason,/reserved/);
  const guard=(h.coordinator as any).guard as QuotaGuard;assert.equal(guard.settlingCount(),1);
  // a genuine newer read arrives: the settled call is already in the observation and is released, not counted twice
- (h.coordinator as any).config.quotaMinReadMs=0;(h.coordinator as any).lastRead=0;await h.coordinator.refreshQuota(true);assert.equal(guard.settlingCount(),0);
+ (h.coordinator as any).config.quotaMinReadMs=0;h.coordinator.invalidateQuota();await h.coordinator.refreshQuota(true);assert.equal(guard.settlingCount(),0);
  const rows=h.store.db.prepare('SELECT status,COUNT(*) n FROM quota_reservations GROUP BY status').all() as any[];assert.deepEqual(rows.map(r=>r.status),['settled']);
 });
 

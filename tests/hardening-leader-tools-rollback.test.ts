@@ -42,7 +42,7 @@ test('the final call uses a model of the leader\'s provider whose capability is 
 
 test('if the leader cannot run at final time the switch to another provider is allowed but explicitly recorded with the reason',async t=>{
  const h=harness(t,{caps:[claude,codex]});
- h.after.planner=()=>{const leader=h.calls[0]!.provider;h.state.quota=()=>[...pq('claude',{five:leader==='claude'?3:90}),...pq('codex',{five:leader==='codex'?3:90})];(h.coordinator as any).quotaAt=0;};
+ h.after.planner=()=>{const leader=h.calls[0]!.provider;h.state.quota=()=>[...pq('claude',{five:leader==='claude'?3:90}),...pq('codex',{five:leader==='codex'?3:90})];h.coordinator.invalidateQuota();};
  const id=h.store.submit('Inspect the project. Return DONE.',h.cwd);await h.coordinator.tick();
  const task=h.store.get(id)!;
  // the leader's 5h quota fell to 3% after planning: nodes and the final output move to the other provider; every switch is recorded
@@ -105,24 +105,13 @@ test('unknown tools: alternative official package names are discovered and verif
   if(c.cmd==='foo')return installed?{code:0,stdout:'foo 3.1.4\n'}:{code:127};
   if(c.cmd==='apt-cache'&&c.args[0]==='search')return {code:0,stdout:'foo-cli - command line interface for foo\nfoo-doc - docs\n'};
   if(c.cmd==='apt-cache'&&c.args[0]==='policy')return c.args[1]==='foo'?{code:0,stdout:'foo:\n  Installed: (none)\n  Candidate: (none)\n'}:c.args[1]==='foo-cli'?{code:0,stdout:OFFICIAL('foo-cli','3.1.4')}:{code:0,stdout:'x:\n  Candidate: (none)\n'};
-  if(c.cmd==='dpkg-query')return {code:1};
+  if(c.cmd==='which')return {code:0,stdout:'/usr/bin/foo\n'};if(c.cmd==='readlink')return {code:0,stdout:'/usr/bin/foo\n'};
+  if(c.cmd==='dpkg-query'&&c.args[0]==='-S')return {code:0,stdout:'foo-cli: /usr/bin/foo\n'};if(c.cmd==='dpkg-query')return {code:1};
   if(c.args.includes('apt-get')){installed=true;return {code:0};}});
- const out=await ensureTool('foo',{runner,ledger:f.store,toolsDir:f.toolsDir,sudo:[],npmWeeklyDownloads:async()=>null});
+ const out=await ensureTool('foo',{runner,ledger:f.store,toolsDir:f.toolsDir,sudo:[]});
  assert.equal(out.status,'installed');assert.deepEqual(out.discovered,['foo-cli','foo-doc']);assert.equal(out.attempts[0]!.status,'failed');assert.equal(out.attempts.find(a=>a.status==='installed')!.pkg,'foo-cli');
  assert.ok(calls.some(c=>c.args.includes('apt-get')&&c.args.includes('foo-cli')));
  const rows=f.store.db.prepare("SELECT pkg,status,license_status FROM tool_installs ORDER BY id").all() as any[];assert.ok(rows.some(r=>r.pkg==='foo-cli'&&r.status==='installed'));
-});
-
-test('unknown npm packages are installed only with evidence: matching executable, declared licence and wide use; known catalog npm tools need none',async t=>{
- const meta=(over:any={})=>JSON.stringify({name:'zed-tool',version:'2.0.1',license:'MIT',bin:{'zed-tool':'bin.js'},dist:{tarball:'https://registry.npmjs.org/zed-tool/-/zed-tool-2.0.1.tgz'},engines:{node:'>=18'},...over});
- const script=(m:string,done:{v:boolean})=>(c:Call)=>{if(c.cmd==='zed-tool'||c.cmd.endsWith('.bin/zed-tool'))return done.v?{code:0,stdout:'2.0.1'}:{code:127};if(c.cmd==='apt-cache')return {code:0,stdout:'zed-tool:\n  Candidate: (none)\n'};
-  if(c.cmd==='npm'&&c.args[0]==='view'&&c.args.includes('--json')&&!c.args.some(a=>a.includes('@')))return {code:0,stdout:m};if(c.cmd==='npm'&&c.args[0]==='view')return {code:0,stdout:m};if(c.cmd==='npm'&&c.args[0]==='install'){done.v=true;return {code:0};}};
- const f1=toolFixture(t);const a=fake(script(meta(),{v:false}));
- const ok=await ensureTool('zed-tool',{runner:a.runner,ledger:f1.store,toolsDir:f1.toolsDir,npmWeeklyDownloads:async()=>500000,sudo:[]});assert.equal(ok.status,'installed');assert.equal(ok.method,'npm');assert.equal(ok.licenseStatus,'declared-unverified');assert.equal(ok.license,'MIT');
- const f2=toolFixture(t);const b=fake(script(meta(),{v:false}));
- const unpopular=await ensureTool('zed-tool',{runner:b.runner,toolsDir:f2.toolsDir,npmWeeklyDownloads:async()=>120,sudo:[]});assert.notEqual(unpopular.status,'installed');assert.match(JSON.stringify(unpopular.attempts),/weekly downloads/);assert.ok(!b.calls.some(c=>c.args[0]==='install'));
- const noEvidence=await ensureTool('zed-tool',{runner:fake(script(meta(),{v:false})).runner,toolsDir:f2.toolsDir,npmWeeklyDownloads:async()=>null,sudo:[]});assert.match(JSON.stringify(noEvidence.attempts),/popularity evidence unavailable/);
- const wrongBin=await ensureTool('zed-tool',{runner:fake(script(meta({bin:{other:'x.js'}}),{v:false})).runner,toolsDir:f2.toolsDir,npmWeeklyDownloads:async()=>900000,sudo:[]});assert.match(JSON.stringify(wrongBin.attempts),/does not provide this executable/);
 });
 
 test('official vendor channel: HTTPS allow-listed host + pinned SHA-256 verified BEFORE the file is placed or run; anything else is rejected',async t=>{

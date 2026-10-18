@@ -1,6 +1,6 @@
 import {join,relative} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {realpathSync} from 'node:fs';
+import {realpathSync,rmSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import type {Config} from '../config/schema.js';
 import {Store,type Task} from './queue/task-store.js';
@@ -29,44 +29,66 @@ export class ControlStop extends Deferred{}
 function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());}catch{return realpathSync(cwd);}}
 function projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd));}
 export class Coordinator {
- private locks:FileLocks;private memory:Memory;private quota:Snapshot[]=[];private quotaAt=0;private providerActive=new Map<Provider,number>();private guard:QuotaGuard;readonly instance=randomUUID();private quotaError:string|null=null;private readBlockedUntil=0;private lastRead=0;private errorStreak=0;private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
- constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent},{open:r=>this.store.reservationOpen({instance:this.instance,...r}),close:(id,status)=>this.store.reservationClose(id,status)});}
+ private locks:FileLocks;private memory:Memory;private quota:Snapshot[]=[];private providerActive=new Map<Provider,number>();private guard:QuotaGuard;readonly instance=randomUUID();private quotaErrors=new Map<Provider,string>();private readState=new Map<Provider,{lastRead:number;blockedUntil:number;errorStreak:number;quotaAt:number;inflight:Promise<'ok'|'error'>|null}>();private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
+ constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader:(providers:Provider[])=>Promise<Snapshot[]>=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent},{open:r=>this.store.reservationOpen({instance:this.instance,...r}),close:(id,status)=>this.store.reservationClose(id,status)});}
  private overrides():Record<string,ModelOverride>{return {...Object.fromEntries(Object.entries(this.config.modelTiers).map(([m,tier])=>[m,{tier}])),...this.config.modelCapabilities};}
- /** Reads quota (zero inference). Concurrent callers share ONE in-flight read; forced reads are throttled; errors back off; the last good observation is kept (with its original time stamp, so it ages honestly). */
- readerCalls=0;coalescedReads=0;private inflight:Promise<'ok'|'error'>|null=null;
- async refreshQuota(force=false):Promise<'ok'|'cached'|'throttled'|'backoff'|'error'|'coalesced'>{
-  if(this.inflight){this.coalescedReads++;await this.inflight.catch(()=>undefined);return 'coalesced';}
-  const now=Date.now();if(!force&&now-this.quotaAt<this.config.quotaTtlMs)return 'cached';
-  if(now<this.readBlockedUntil)return 'backoff';
-  if(force&&now-this.lastRead<this.config.quotaMinReadMs)return 'throttled';
-  this.lastRead=now;
-  const run=async():Promise<'ok'|'error'>=>{
-   this.readerCalls++;
-   try{
-    const fresh=await this.quotaReader();const stamp=Date.now();const keep:Snapshot[]=[];const fail:string[]=[];
-    for(const p of new Set(fresh.map(x=>x.provider))){
-     const rows=fresh.filter(x=>x.provider===p);
-     if(rows.every(x=>x.remaining===null)){const prev=this.quota.filter(x=>x.provider===p&&x.remaining!==null&&x.freshness==='fresh'&&stamp-x.fetchedAt<=this.config.quotaStaleMs);
-      if(prev.length&&rows.some(x=>x.freshness==='error'||x.freshness==='unknown')){keep.push(...prev);fail.push(p);continue;}
-      if(rows.some(x=>x.freshness==='error'))fail.push(p);}
-     keep.push(...rows);
-     for(const q of rows)this.store.receipt('quota_snapshots',q);
+ private get quotaError(){return this.quotaErrors.size?[...this.quotaErrors.values()].join('; '):null;}
+ private rs(p:Provider){let st=this.readState.get(p);if(!st){st={lastRead:0,blockedUntil:0,errorStreak:0,quotaAt:0,inflight:null};this.readState.set(p,st);}return st;}
+ /** Forces the next read of every provider (cache, throttle and backoff windows are cleared). */
+ invalidateQuota(){for(const st of this.readState.values()){st.quotaAt=0;st.lastRead=0;st.blockedUntil=0;}}
+ /**
+  * Reads quota (zero inference), PER PROVIDER: in-flight reads are shared only between callers asking for the same provider; throttle, error
+  * backoff, retained last-good observation and reservation reconciliation are all tracked per provider, so one provider's failure (e.g. HTTP 429)
+  * neither blocks, nor releases reservations of, any other provider. Retained observations keep their original time stamp and age honestly.
+  */
+ readerCalls=0;coalescedReads=0;
+ async refreshQuota(force=false,providers:Provider[]=this.caps.map(c=>c.provider)):Promise<'ok'|'cached'|'throttled'|'backoff'|'error'|'coalesced'>{
+  const now=Date.now();const statuses:string[]=[];const toRead:Provider[]=[];const waits:Promise<unknown>[]=[];
+  for(const p of providers){const st=this.rs(p);
+   if(st.inflight){waits.push(st.inflight.catch(()=>undefined));statuses.push('coalesced');continue;}
+   if(!force&&now-st.quotaAt<this.config.quotaTtlMs){statuses.push('cached');continue;}
+   if(now<st.blockedUntil){statuses.push('backoff');continue;}
+   if(force&&now-st.lastRead<this.config.quotaMinReadMs){statuses.push('throttled');continue;}
+   toRead.push(p);}
+  let readResult:'ok'|'error'|null=null;
+  if(toRead.length){
+   const run=this.readProviders(toRead,now);
+   for(const p of toRead)this.rs(p).inflight=run.then(r=>r[p]!);
+   try{const r=await run;readResult=toRead.some(p=>r[p]==='error')?'error':'ok';}finally{for(const p of toRead)this.rs(p).inflight=null;}
+  }
+  if(waits.length)this.coalescedReads++;await Promise.all(waits);
+  if(readResult)return readResult;
+  for(const k of ['coalesced','backoff','throttled'] as const)if(statuses.includes(k))return k;
+  return 'cached';
+ }
+ private async readProviders(toRead:Provider[],startedAt:number):Promise<Record<string,'ok'|'error'>>{
+  this.readerCalls++;for(const p of toRead)this.rs(p).lastRead=startedAt;const result:Record<string,'ok'|'error'>={};
+  const fail=(p:Provider,message:string)=>{const st=this.rs(p);st.errorStreak++;st.blockedUntil=Date.now()+Math.min(600000,30000*2**(st.errorStreak-1));st.quotaAt=Date.now()-this.config.quotaTtlMs+5000;this.quotaErrors.set(p,`${p}: ${message}; last good observation kept until it goes stale`);result[p]='error';};
+  try{
+   const fresh=(await this.quotaReader(toRead)).filter(x=>toRead.includes(x.provider));const stamp=Date.now();
+   for(const p of toRead){
+    const rows=fresh.filter(x=>x.provider===p);const st=this.rs(p);
+    if(!rows.length){fail(p,'quota reader returned nothing for this provider');continue;}
+    const previous=this.quota.filter(x=>x.provider===p);
+    if(rows.every(x=>x.remaining===null)){
+     const prev=previous.filter(x=>x.remaining!==null&&x.freshness==='fresh'&&stamp-x.fetchedAt<=this.config.quotaStaleMs);
+     if(prev.length&&rows.some(x=>x.freshness==='error'||x.freshness==='unknown')){fail(p,'quota reader error');continue;}
+     if(rows.some(x=>x.freshness==='error')){this.quota=[...this.quota.filter(x=>x.provider!==p),...rows];for(const q of rows)this.store.receipt('quota_snapshots',q);fail(p,'quota reader error');continue;}
     }
-    this.quota=keep;this.quotaAt=stamp;this.quotaError=fail.length?`quota reader error for ${fail.join(', ')}; last good observation kept until it goes stale`:null;
-    this.errorStreak=fail.length?this.errorStreak+1:0;this.readBlockedUntil=fail.length?stamp+Math.min(600000,30000*2**(this.errorStreak-1)):0;
-    this.guard.noteObservation(now);// calls that finished before this read started are already reflected in it
-    return fail.length?'error':'ok';
-   }catch(e:any){
-    this.quotaError=redact(String(e?.message||e)).slice(0,200);this.errorStreak++;this.readBlockedUntil=Date.now()+Math.min(600000,30000*2**(this.errorStreak-1));this.quotaAt=Date.now()-this.config.quotaTtlMs+5000;return 'error';
+    this.quota=[...this.quota.filter(x=>x.provider!==p),...rows];for(const q of rows)this.store.receipt('quota_snapshots',q);
+    st.quotaAt=stamp;st.errorStreak=0;st.blockedUntil=0;this.quotaErrors.delete(p);result[p]='ok';
+    // Only THIS provider's reservations can be settled by THIS provider's complete, post-call observation.
+    this.guard.reconcile(p,this.quota,stamp,startedAt);
    }
-  };
-  this.inflight=run();try{return await this.inflight;}finally{this.inflight=null;}
+  }catch(e:any){for(const p of toRead)fail(p,redact(String(e?.message||e)).slice(0,160));}
+  return result;
  }
  /** Non-Git projects and Git-ignored files get their own snapshot/rollback path (GitManager covers tracked/untracked files). */
  private fileSnapshot(task:Task,git:GitManager|undefined):FileSnapshotManager|null{
   try{
    const root=projectRoot(task.cwd);const dir=join(this.data,'checkpoints',task.id,'files');
-   const ignored=()=>{try{return execFileSync('git',['ls-files','--others','--ignored','--exclude-standard','-z'],{cwd:root,encoding:'utf8',maxBuffer:64*1024*1024,stdio:['ignore','pipe','ignore']}).split('\0').filter(Boolean);}catch{return [] as string[];}};
+   // A failing listing is NOT an empty list: it makes the snapshot incomplete (the scan reports it) instead of silently covering nothing.
+   const ignored=()=>execFileSync('git',['ls-files','--others','--ignored','--exclude-standard','-z'],{cwd:root,encoding:'utf8',maxBuffer:64*1024*1024,stdio:['ignore','pipe','pipe']}).split('\0').filter(Boolean);
    return new FileSnapshotManager(root,dir,git?{scope:ignored}:{});
   }catch{return null;}
  }
@@ -77,7 +99,9 @@ export class Coordinator {
   catch(e:any){this.store.event(task.id,'file_snapshot_unavailable',{reason:redact(String(e?.message||e)).slice(0,200)});return {available:false,reason:'snapshot failed'};}
  }
  private observeFiles(task:Task,git:GitManager|undefined,info:any){
-  if(!info?.available)return;const mgr=this.fileSnapshot(task,git);if(!mgr)return;try{saveManifest(join(mgr.backupDir,'after.json'),mgr.scan(false));}catch{}
+  if(!info?.available)return;const mgr=this.fileSnapshot(task,git);if(!mgr)return;
+  try{const m=mgr.scan(false);saveManifest(join(mgr.backupDir,'after.json'),m);if(!m.complete)this.store.event(task.id,'file_snapshot_after_incomplete',{reason:m.reason,errors:m.errors.slice(0,10)});}
+  catch(e:any){try{rmSync(join(mgr.backupDir,'after.json'),{force:true});}catch{/* nothing */}this.store.event(task.id,'file_snapshot_after_failed',{error:redact(String(e?.message||e)).slice(0,200)});}
  }
  private rollbackFiles(task:Task,git:GitManager|undefined,info:any):RollbackResult|{status:'unavailable';reason:string}{
   if(!info?.available)return {status:'unavailable',reason:info?.reason||'no file snapshot was taken'};
@@ -90,7 +114,7 @@ export class Coordinator {
   try{
    let files:string[]=[];if(payload.commit&&typeof payload.commit==='string'){try{files=execFileSync('git',['show','--name-only','--format=','--no-renames',payload.commit],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).split('\n').filter(Boolean);}catch{}}
    const r=this.memory.recordTaskOutcome(task.cwd,task,status,payload,files);
-   this.store.mergePayload(task.id,{memory:{status:'recorded',entries:r.written,rejected:r.rejected}});if(r.rejected.length)this.store.event(task.id,'memory_entry_rejected',{rejected:r.rejected});
+   this.store.mergePayload(task.id,{memory:{status:'recorded',entries:r.written,rejected:r.rejected,coverage:r.coverage}});if(r.rejected.length)this.store.event(task.id,'memory_entry_rejected',{rejected:r.rejected});
   }catch(e:any){const msg=redact(String(e?.message||e)).slice(0,300);this.store.event(task.id,'memory_update_failed',{error:msg});try{this.store.mergePayload(task.id,{memory:{status:'failed',error:msg}});}catch{}}
  }
  /** Applies a pending pause/cancel request at an atomic boundary (never between a model call and its result). */
@@ -109,7 +133,8 @@ export class Coordinator {
   await this.refreshQuota();if(!this.config.requireKnownQuota)return;
   for(let attempt=0;attempt<this.config.quotaRetries;attempt++){
    const now=Date.now();if(!this.caps.some(c=>['unknown','stale','error'].includes(this.guard.verdict(c.provider,this.quota,now).state)))return;
-   const first=await this.refreshQuota(true);if(first==='backoff'||first==='throttled')return;// cannot get a fresher reading right now: let the gate decide
+   const uncertainProviders=this.caps.map(c=>c.provider).filter(p=>['unknown','stale','error'].includes(this.guard.verdict(p,this.quota,now).state));
+   const first=await this.refreshQuota(true,uncertainProviders);if(first==='backoff'||first==='throttled')return;// cannot get a fresher reading right now: let the gate decide
    await new Promise(r=>setTimeout(r,Math.min(2000,300*2**attempt)));
   }
  }
@@ -118,7 +143,7 @@ export class Coordinator {
   try{
    // Only a genuine re-read after the call counts as an observation; a throttled/cached value is not "after" evidence.
    if(Date.now()-(this.lastPostRead.get(provider)||0)<this.config.quotaPostCallMinMs)return;this.lastPostRead.set(provider,Date.now());
-   if(await this.refreshQuota(true)!=='ok')return;
+   if(await this.refreshQuota(true,[provider])!=='ok')return;
    const after=this.guard.remaining(provider,this.quota,Date.now(),scope);const drop=this.guard.observe(provider,scope,before,after);
    if(after.five!==null||after.weekly!==null){this.store.receipt('usage_events',{provider,source:'quota_observed',scope:scope.key,five_hour:{before:before.five,after:after.five,drop:drop.five},seven_day:{before:before.weekly,after:after.weekly,drop:drop.weekly},window:'five_hour',before:before.five,after:after.five,drop:drop.five},task.id);
     if(after.five!==null&&after.five<=this.config.quotaStopPercent)this.store.event(task.id,'quota_stop_reached',{provider,window:'five_hour',remaining:after.five,stopPercent:this.config.quotaStopPercent});
@@ -139,7 +164,8 @@ export class Coordinator {
   for(const name of node.tools||[]){
    let outcome=this.toolCache.get(name);
    if(!outcome||(outcome.status!=='present'&&outcome.status!=='installed'&&Date.now()-(this.toolCacheAt.get(name)||0)>600000)){outcome=await this.ensure(name,{ledger:this.store,toolsDir:join(this.data,'tools')});this.toolCache.set(name,outcome);this.toolCacheAt.set(name,Date.now());
-    this.store.event(task.id,'tool_check',{tool:outcome.tool,status:outcome.status,version:outcome.version,method:outcome.method,license:outcome.license,attempts:outcome.attempts});}
+    this.store.event(task.id,'tool_check',{tool:outcome.tool,status:outcome.status,version:outcome.version,method:outcome.method,license:outcome.license,licenseStatus:outcome.licenseStatus,attempts:outcome.attempts});
+    if(outcome.status==='rejected'||outcome.status==='failed')this.store.event(task.id,outcome.status==='rejected'?'tool_install_rejected':'tool_install_failed',{tool:outcome.tool,reasons:outcome.attempts.map(a=>({method:a.method,pkg:a.pkg,status:a.status,detail:a.detail}))});}
    if(outcome.status==='failed'||outcome.status==='rejected'||outcome.status==='unknown')notes+=`\nRequired tool "${outcome.tool}" could not be provided automatically (${outcome.status}: ${outcome.attempts.map(a=>a.detail).join('; ')||'no official source'}). Find a safe alternative or report the limitation.`;
   }
   return notes;
@@ -178,16 +204,17 @@ export class Coordinator {
      chosen:{provider:call.provider,model:call.model||null,tier:sel.option.tier,tierConfidence:sel.option.capability.tier.confidence,tierSource:sel.option.capability.tier.source,effort:sel.option.effort,effortSource:sel.option.capability.efforts.source,sentEffort:call.effort||null,relativeCost:sel.option.cost,costUnit:'relative score (NOT money; no billed amount is known for subscriptions)',costSource:sel.option.capability.cost.source,meetsRequirement:sel.option.meetsRequirement,manual:sel.manual||null},
      reason:sel.reason,uncertainty:sel.uncertainty,alternatives:sel.alternatives,providersRejected:rejected,leader:leaderNote??null,
      quota:{provider:call.provider,scope:{key:chosen.scope.key,group:chosen.scope.group,verified:chosen.scope.verified,reason:chosen.scope.reason},source:chosen.verdict.source,observedRemainingPercent:chosen.verdict.remaining,fetchedAt:chosen.verdict.fetchedAt,ageMs:chosen.verdict.ageMs,localEstimatePercent:chosen.verdict.estimate,localReservedPercent:chosen.verdict.reserved,projectedPercent:chosen.verdict.projected,stopPercent:this.config.quotaStopPercent,weeklyStopPercent:this.config.quotaWeeklyStopPercent,windows:{five_hour:win(before.five_hour),seven_day:win(before.seven_day)}}});
-   const invocationStarted=Date.now();const callId=`${task.id}:${node?.key||'leader'}:${randomUUID()}`;let outcome:'completed'|'failed'|'cancelled'='cancelled';let endedAt=0;
+   const invocationStarted=Date.now();const callId=`${task.id}:${node?.key||'leader'}:${randomUUID()}`;let finished=false;const finishCall=(status:'completed'|'failed')=>{if(finished)return;finished=true;this.guard.finish(reservation!.id,Date.now(),status);};
    try {
     const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt,model:call.model,effort:call.effort,timeout:this.config.providerTimeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined});
+    finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
     recordUsage(this.store.db,task.id,usageRecords(callId,chosen.provider,prompt.length,result.text.length,result.usage));
-    outcome='completed';endedAt=Date.now();await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
+    await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
     result.routed={provider:call.provider,model:call.model,effort:call.effort};if(node)node.sessionId=result.sessionId;return result;
    }catch(e:any){
     if(node&&e.sessionId){node.sessionId=e.sessionId;this.store.saveNode(task.id,node);}
-    outcome='failed';endedAt=Date.now();const error=redact(e.message);const kind=classifyError(error);const payload=JSON.parse(this.store.get(task.id)!.payload);
+    finishCall('failed');const error=redact(e.message);const kind=classifyError(error);const payload=JSON.parse(this.store.get(task.id)!.payload);
     this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error});
     // The CLI told us this model takes no --effort: remember it and retry the same provider once without the flag.
     if(call.effort&&/--effort.{0,40}not supported/i.test(error)){const cur=this.state(chosen.provider);this.store.setProvider(chosen.provider,{...cur,noEffort:{...(cur.noEffort||{}),[call.model||'']:true}});exclude.splice(exclude.indexOf(chosen.provider),1);i--;continue;}
@@ -199,7 +226,7 @@ export class Coordinator {
     this.store.receipt('handoffs',{...handoff,from:chosen.provider,to:null},task.id);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase,sessionId:node?.sessionId||null,handoff});
     prompt+='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
-   }finally{if(outcome==='cancelled')this.guard.release(reservation!.id,'cancelled');else this.guard.finish(reservation!.id,endedAt||Date.now(),outcome);this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));}
+   }finally{if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));}
   }
   if(transientError)throw new Error(transientError);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider');
  }
@@ -254,11 +281,19 @@ export class Coordinator {
       git?.diff();
       // Two independent rollback paths, each refusing instead of overwriting: Git (tracked/untracked) and file snapshot (non-Git projects, Git-ignored files).
       let gitRoll:{status:string;error?:string}|null=null;if(git&&baseline){try{git.rollback(baseline);gitRoll={status:'restored'};}catch(e:any){gitRoll={status:'refused',error:redact(String(e?.message||e)).slice(0,300)};}}
-      const fileRoll=this.rollbackFiles(task,git,payload.fileSnapshot);const refused=gitRoll?.status==='refused'||fileRoll.status==='refused';
-      const noGuarantee=!git&&fileRoll.status==='unavailable';
-      this.store.event(task.id,'rollback_result',{git:gitRoll,files:{status:fileRoll.status,restored:'restored' in fileRoll?fileRoll.restored.length:0,deleted:'deleted' in fileRoll?fileRoll.deleted.length:0,conflicts:'conflicts' in fileRoll?fileRoll.conflicts:[],reason:'reason' in fileRoll?fileRoll.reason:undefined}});
-      const error=refused?'Verification failed; rollback REFUSED because of conflicts (external edits or missing backups); the project was not restored: reconcile manually (see rollback_result event)':noGuarantee?`Verification failed; no rollback guarantee exists for this project (${(fileRoll as any).reason}); files were NOT restored`:'Verification failed; task changes rolled back where safe';
-      const failed={...payload,error,rollback:{git:gitRoll?.status??'not a repository',files:fileRoll.status}};this.store.patch(task.id,refused||noGuarantee?'BLOCKED':'FAILED',failed);this.rememberOutcome(task,refused||noGuarantee?'BLOCKED':'FAILED',failed);return;}
+      const fileRoll=this.rollbackFiles(task,git,payload.fileSnapshot);
+      const fileOk=fileRoll.status==='restored'||fileRoll.status==='nothing_to_do';
+      const parts:string[]=[];
+      if(gitRoll?.status==='refused')parts.push('Git rollback refused (HEAD/index/working-tree changed)');
+      if(fileRoll.status==='refused')parts.push('file rollback REFUSED (external edits, missing/corrupt backups or an incomplete snapshot): nothing was restored');
+      if(fileRoll.status==='failed')parts.push(`file rollback FAILED part-way (reverted ${fileRoll.failure?.reverted.length??0}, NOT reverted ${fileRoll.failure?.notReverted.length??0}; see rollback_result)`);
+      if(fileRoll.status==='unavailable')parts.push(`no file snapshot guarantee exists (${fileRoll.reason}); files were NOT restored`);
+      const blockedState=parts.length>0;
+      const oos='outOfScope' in fileRoll?fileRoll.outOfScope:[];
+      this.store.event(task.id,'rollback_result',{git:gitRoll,files:{status:fileRoll.status,restored:'restored' in fileRoll?fileRoll.restored.length:0,deleted:'deleted' in fileRoll?fileRoll.deleted.length:0,conflicts:'conflicts' in fileRoll?fileRoll.conflicts:[],failure:'failure' in fileRoll?fileRoll.failure:undefined,reason:'reason' in fileRoll?fileRoll.reason:undefined,outOfScopeCount:oos.length,outOfScope:oos.slice(0,30)}});
+      const error=blockedState?`Verification failed; ${parts.join('; ')}; the project may NOT be fully restored: reconcile manually (see rollback_result event)`:'Verification failed; task changes rolled back where safe'+(oos.length?` (${oos.length} excluded/over-limit/credential-like path(s) are not covered by rollback; see rollback_result)`:'');
+      const refused=blockedState,noGuarantee=false;void fileOk;
+      const failed={...payload,error,rollback:{git:gitRoll?.status??'not a repository',files:fileRoll.status,outOfScopeCount:oos.length}};this.store.patch(task.id,refused||noGuarantee?'BLOCKED':'FAILED',failed);this.rememberOutcome(task,refused||noGuarantee?'BLOCKED':'FAILED',failed);return;}
      const repair={key:'repair-'+attempts,id:task.id+':repair-'+attempts,goal:'Fix failing verification. '+JSON.stringify(check.results),dependsOn:[],scopes:['*'],priority:100,kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0};this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:'execution'});return;}
     // Tests are a prerequisite for automatic commit, never accept a model's claim.
     let commit=null;if(git&&baseline&&check.validated)commit=git.commit(baseline,'orchestrator: '+task.id);
@@ -281,6 +316,6 @@ export class Coordinator {
   }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);this.store.checkpoint(task.id,{fingerprint:projectFingerprint(task.cwd),phase:payload.phase});}else{this.store.patch(task.id,'BLOCKED',{...payload,error:redact(e.message||String(e))});this.rememberOutcome(task,'BLOCKED',{...payload,error:redact(e.message||String(e))});}}
   finally{release();}
  }
- recover(){this.store.reconcileReservations(this.instance);for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==projectFingerprint(task.cwd)){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Crash checkpoint differs from current files; ambiguous effects require reconciliation. No automatic replay.'});continue;}const nodes=this.store.nodes(task.id);for(const node of nodes.filter(n=>n.status==='RUNNING')){node.status='READY';this.store.saveNode(task.id,node);}this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}
+ recover(){const orphans=this.store.reconcileReservations(this.instance);this.guard.restore(orphans.map(o=>({id:o.id,provider:o.provider as Provider,scope:o.scope,five:o.five,weekly:o.weekly,endedAt:o.endedAt})));for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==projectFingerprint(task.cwd)){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:'Crash checkpoint differs from current files; ambiguous effects require reconciliation. No automatic replay.'});continue;}const nodes=this.store.nodes(task.id);for(const node of nodes.filter(n=>n.status==='RUNNING')){node.status='READY';this.store.saveNode(task.id,node);}this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}
  async tick(){for(const listed of this.store.tasks().filter(t=>['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(t.status)&&t.next_at<=Date.now())){const task=this.store.get(listed.id);if(task&&['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(task.status))await this.run(task);}}
 }

@@ -14,7 +14,7 @@ export type QuotaPolicy={
 };
 export type WindowKind='five_hour'|'seven_day';
 export type QuotaState='ok'|'blocked'|'would_cross'|'stale'|'unknown'|'error';
-export type WindowVerdict={kind:WindowKind;allowed:boolean;state:QuotaState;reason:string;remaining:number|null;projected:number|null;estimate:number;reserved:number;fetchedAt:number|null;ageMs:number|null;resetsAt:number|null;source:'observed'|'none';reader:string;rows:number};
+export type WindowVerdict={kind:WindowKind;allowed:boolean;state:QuotaState;reason:string;remaining:number|null;projected:number|null;estimate:number;reserved:number;fetchedAt:number|null;ageMs:number|null;resetsAt:number|null;source:'observed'|'none';reader:string;rows:number;/** every row of the window was usable (known, fresh, not predating its reset) */complete:boolean};
 /** Which quota pool a call draws from. '*' = every window of the provider (conservative); a group id = verified model->group match. */
 export type QuotaScope={key:string;group:string|null;verified:boolean;reason:string};
 export const ALL_SCOPE:QuotaScope={key:'*',group:null,verified:false,reason:'no verified model-to-quota-group mapping: all groups must be usable'};
@@ -32,7 +32,7 @@ function evalWindow(provider:Provider,snaps:Snapshot[],kind:WindowKind,policy:Qu
  const stop=kind==='five_hour'?policy.stopPercent:policy.weeklyStopPercent??0;
  const tolerated=!policy.requireKnown||(kind==='seven_day'&&policy.requireWeekly===false);
  const rows=rowsFor(snaps,provider,kind,scope);
- const base={kind,estimate,reserved,projected:null as number|null,remaining:null as number|null,fetchedAt:null as number|null,ageMs:null as number|null,resetsAt:null as number|null,source:'none' as 'observed'|'none',reader:readerFor(provider),rows:rows.length};
+ const base={kind,estimate,reserved,projected:null as number|null,remaining:null as number|null,fetchedAt:null as number|null,ageMs:null as number|null,resetsAt:null as number|null,source:'none' as 'observed'|'none',reader:readerFor(provider),rows:rows.length,complete:false};
  const label=kind==='five_hour'?'5h':'weekly';
  if(!rows.length)return {...base,allowed:tolerated,state:'unknown',reason:`${label} quota not reported${scope.group?` for group ${scope.group}`:''}${tolerated?' (policy: tolerated)':''}`};
  // An observation made BEFORE its own reset time has passed describes a window that no longer exists: not usable (tested separately from age).
@@ -43,7 +43,7 @@ function evalWindow(provider:Provider,snaps:Snapshot[],kind:WindowKind,policy:Qu
  if(good.length){
   const lowest=good.reduce((a,b)=>b.remaining!<a.remaining!?b:a);const fetchedAt=Math.min(...good.map(s=>s.fetchedAt));
   observed={remaining:lowest.remaining!,fetchedAt,ageMs:now-fetchedAt,resetsAt:lowest.resetsAt,source:'observed'};
-  const v={...base,...observed};
+  const v={...base,...observed,complete:bad.length===0};
   // A known exhausted/limit-crossing row blocks even if other rows of the window are unknown.
   if(lowest.remaining!<=stop)return {...v,allowed:false,state:'blocked',reason:kind==='five_hour'?`5h remaining ${fmt(lowest.remaining!)}% is at or below the ${stop}% stop limit`:`weekly quota exhausted (remaining ${fmt(lowest.remaining!)}%)`};
   const projected=lowest.remaining!-reserved-estimate;
@@ -71,7 +71,7 @@ export function evaluateQuota(provider:Provider,snaps:Snapshot[],policy:QuotaPol
 
 type Reservation={provider:Provider;scope:string;five:number;weekly:number;state:'active'|'settling';endedAt?:number;dbId?:number|null;taskId?:string};
 const overlaps=(a:string,b:string)=>a==='*'||b==='*'||a===b;
-export type ReservationHooks={open?:(r:{provider:Provider;scope:string;five:number;weekly:number;taskId?:string})=>number|null;close?:(dbId:number,status:'completed'|'failed'|'cancelled'|'settled'|'expired')=>void};
+export type ReservationHooks={open?:(r:{provider:Provider;scope:string;five:number;weekly:number;taskId?:string})=>number|null;close?:(dbId:number,status:'completed'|'failed'|'cancelled'|'settled'|'expired'|'orphaned',endedAt?:number)=>void};
 /** Local, in-memory pool of reserved/settling consumption. Estimates only; never merged into observed values. */
 export class QuotaGuard{
  private reservations=new Map<number,Reservation>();private seq=0;
@@ -101,14 +101,31 @@ export class QuotaGuard{
  }
  /** Cancelled before the provider was contacted: the reservation disappears. */
  release(id:number|null,status:'cancelled'|'failed'|'completed'='cancelled'){if(id===null)return;const r=this.reservations.get(id);this.reservations.delete(id);if(r?.dbId)this.hooks.close?.(r.dbId,status);}
- /** The call ran (successfully or not): keep its estimate as "settling" until an observation newer than the call is available, then drop it so it is never counted twice. */
- finish(id:number|null,endedAt:number,status:'completed'|'failed'){if(id===null)return;const r=this.reservations.get(id);if(!r)return;
-  // A read that started after the call ended already contains its consumption: nothing left to settle.
-  if(endedAt<=this.lastObservationAt){this.reservations.delete(id);if(r.dbId)this.hooks.close?.(r.dbId,'settled');return;}
-  r.state='settling';r.endedAt=endedAt;if(r.dbId)this.hooks.close?.(r.dbId,status);}
- /** A successful provider read that STARTED at `readStartedAt` already contains the consumption of calls finished before it. */
- lastObservationAt=0;
- noteObservation(readStartedAt:number){this.lastObservationAt=Math.max(this.lastObservationAt,readStartedAt);for(const [id,r] of this.reservations)if(r.state==='settling'&&(r.endedAt??0)<=readStartedAt){this.reservations.delete(id);if(r.dbId)this.hooks.close?.(r.dbId,'settled');}}
+ /** The call ran (successfully or not): its estimate stays reserved ("settling") until an observation of THE SAME PROVIDER (and quota scope) taken after the call covers it. */
+ finish(id:number|null,endedAt:number,status:'completed'|'failed'){if(id===null)return;const r=this.reservations.get(id);if(!r)return;r.state='settling';r.endedAt=endedAt;if(r.dbId)this.hooks.close?.(r.dbId,status,endedAt);}
+ /**
+  * Called with the result of a quota read for ONE provider. A settling reservation of that provider is released only when the read
+  * covers its quota scope with complete, usable rows (both required windows known, fresh, not predating their reset) that were
+  * obtained after the call ended. Failed/429/stale/unknown/reset-passed reads, and reads of other providers, release nothing.
+  */
+ reconcile(provider:Provider,snaps:Snapshot[],now:number,readStartedAt:number,sourceAgeSlackMs=10_000){
+  let released=0;
+  for(const [id,r] of this.reservations){
+   if(r.provider!==provider||r.state!=='settling'||(r.endedAt??0)>readStartedAt)continue;
+   const scope:QuotaScope=r.scope==='*'?ALL_SCOPE:{key:r.scope,group:r.scope,verified:true,reason:'reservation scope'};
+   const v=evaluateQuota(provider,snaps,{...this.policy,requireKnown:true,requireWeekly:true},now,{scope});
+   const covers=(w:WindowVerdict)=>w.complete&&w.fetchedAt!==null&&w.fetchedAt>=readStartedAt-sourceAgeSlackMs;
+   const weeklyNeeded=this.policy.requireWeekly!==false;
+   if(covers(v.windows.five_hour)&&(!weeklyNeeded||covers(v.windows.seven_day))){this.reservations.delete(id);released++;if(r.dbId)this.hooks.close?.(r.dbId,'settled');}
+  }
+  return released;
+ }
+ /** After a restart: unsettled reservations of the previous process are re-counted (never double: each persisted row is loaded once). */
+ restore(rows:{id:number;provider:Provider;scope:string;five:number;weekly:number;endedAt:number}[]){
+  const known=new Set([...this.reservations.values()].map(r=>r.dbId).filter(Boolean));let n=0;
+  for(const row of rows){if(known.has(row.id))continue;this.reservations.set(++this.seq,{provider:row.provider,scope:row.scope,five:row.five,weekly:row.weekly,state:'settling',endedAt:row.endedAt,dbId:row.id});n++;}
+  return n;
+ }
  /** Record real observed drops caused by a call. Only raises estimates; never treats an estimate as an observation. */
  observe(provider:Provider,scope:QuotaScope,before:{five:number|null;weekly:number|null},after:{five:number|null;weekly:number|null}){
   const k=this.key(provider,scope);const out:{five:number|null;weekly:number|null}={five:null,weekly:null};

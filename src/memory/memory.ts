@@ -1,7 +1,8 @@
 import {execFileSync} from 'node:child_process';
-import {realpathSync} from 'node:fs';
-import {basename,resolve} from 'node:path';
+import {lstatSync,readFileSync,readdirSync,realpathSync} from 'node:fs';
+import {basename,join,resolve} from 'node:path';
 import type {Store} from '../queue/task-store.js';
+import {createHash} from 'node:crypto';
 import {redact} from '../security.js';
 
 /**
@@ -9,7 +10,7 @@ import {redact} from '../security.js';
  * Entries are curated, kind-tagged, source-linked and versioned: a newer fact with the same key supersedes the old one
  * but the old row stays as history. Retrieval is deterministic keyword scoring (idf-weighted overlap + kind weight + recency).
  */
-export const PROJECT_KINDS=['purpose','architecture','decision','technology','completed','open_task','known_issue','test_result','important_file','next_step','task_result','note'] as const;
+export const PROJECT_KINDS=['purpose','architecture','decision','technology','constraint','completed','open_task','known_issue','test_result','important_file','next_step','task_result','note'] as const;
 export type ProjectKind=typeof PROJECT_KINDS[number];
 export type ProjectEntry={id:number;kind:ProjectKind;key:string;topic:string;content:string;source_task:string|null;verified:boolean;confidence:string|null;status:string;created_at:number;task_status:string|null};
 export type GlobalEntry={id:number;topic:string;content:string;source:string|null;context:string|null;origin_project:string|null;verified:boolean;confidence:string|null;evidence:string|null;status:string;created_at:number;verified_at:number|null};
@@ -44,10 +45,49 @@ export function screenText(text:string,opts:{general?:boolean;originProject?:str
 
 const STOP=new Set(['the','and','for','with','that','this','from','are','was','not','you','your','can','will','has','have','into','about','then','than','when','what','which','use','using','used','task','file','files','please','return','only']);
 const tokens=(t:string)=>[...new Set(t.toLowerCase().split(/[^a-z0-9_]+/).filter(x=>x.length>=3&&!STOP.has(x)))];
-const KIND_WEIGHT:Record<ProjectKind,number>={purpose:3,architecture:3,open_task:3,decision:2,known_issue:1.5,technology:1.5,next_step:1.5,test_result:1,important_file:.8,completed:.5,task_result:.3,note:.5};
-const MANDATORY:ProjectKind[]=['purpose','architecture','open_task'];
+const KIND_WEIGHT:Record<ProjectKind,number>={purpose:3,architecture:3,open_task:3,constraint:2.5,decision:2,known_issue:1.5,technology:1.5,next_step:1.5,test_result:1,important_file:.8,completed:.5,task_result:.3,note:.5};
+const MANDATORY:ProjectKind[]=['purpose','architecture','open_task','constraint'];
 const slug=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,80)||'entry';
 const clip=(s:string,n:number)=>s.length>n?s.slice(0,n-1)+'…':s;
+
+// ---------------- deterministic facts (no model call) ----------------
+const SKIP_DIRS=new Set(['.git','node_modules','dist','build','coverage','.cache','.venv','venv','__pycache__','target','.next','.idea','.vscode']);
+function readSmall(root:string,rel:string,max=65536):string|null{try{const full=join(root,rel);const st=lstatSync(full);if(!st.isFile())return null;return readFileSync(full,'utf8').slice(0,max);}catch{return null;}}
+const clean=(t:string,n:number)=>t.replace(/\s+/g,' ').trim().slice(0,n);
+export type DerivedFact={kind:ProjectKind;key:string;topic:string;content:string;source:string};
+/**
+ * Facts that can be read reliably and deterministically from the project's own files at the repository root: purpose (package/pyproject/Cargo
+ * description, else the first README paragraph), technology (manifests), layout (top-level entries). Anything not present is simply absent —
+ * nothing is inferred or invented. The result also says which facts are unknown.
+ */
+export function deriveProjectFacts(root:string):{facts:DerivedFact[];unknown:string[]}{
+ const facts:DerivedFact[]=[];const unknown:string[]=[];
+ const pkgText=readSmall(root,'package.json');let pkg:any=null;if(pkgText){try{pkg=JSON.parse(pkgText);}catch{pkg=null;}}
+ const pyproject=readSmall(root,'pyproject.toml'),cargo=readSmall(root,'Cargo.toml'),gomod=readSmall(root,'go.mod'),req=readSmall(root,'requirements.txt');
+ // purpose
+ let purpose:{text:string;source:string}|null=null;
+ if(pkg&&typeof pkg.description==='string'&&pkg.description.trim())purpose={text:pkg.description,source:'package.json description'};
+ else{const d=/^\s*description\s*=\s*"([^"]{5,300})"/m.exec(pyproject??'')||/^\s*description\s*=\s*"([^"]{5,300})"/m.exec(cargo??'');if(d)purpose={text:d[1]!,source:pyproject&&/description/.test(pyproject)?'pyproject.toml description':'Cargo.toml description'};}
+ if(!purpose){const readme=readSmall(root,'README.md')??readSmall(root,'README');if(readme){const para=readme.split(/\n\s*\n/).map(x=>x.trim()).find(x=>x&&!/^#/.test(x)&&!/^(\[!\[|!\[|<)/.test(x)&&x.length>=20);if(para)purpose={text:para,source:'README first paragraph'};}}
+ if(purpose)facts.push({kind:'purpose',key:'purpose',topic:'project purpose',content:clean(purpose.text,300),source:purpose.source});else unknown.push('purpose');
+ // technology
+ const tech:string[]=[];
+ if(pkg){const deps=Object.keys(pkg.dependencies||{}).slice(0,12),dev=Object.keys(pkg.devDependencies||{}).slice(0,12);tech.push(`Node.js project${pkg.engines?.node?` (engines.node ${pkg.engines.node})`:''}${deps.length?`; dependencies: ${deps.join(', ')}`:''}${dev.length?`; devDependencies: ${dev.join(', ')}`:''}${pkg.scripts?.test?`; test script: ${clean(String(pkg.scripts.test),80)}`:''}`);}
+ if(readSmall(root,'tsconfig.json')!==null)tech.push('TypeScript (tsconfig.json present)');
+ if(pyproject||req){const names=(req??'').split('\n').map(l=>/^([A-Za-z0-9_.-]+)/.exec(l.trim())?.[1]).filter(Boolean).slice(0,15);tech.push(`Python project${names.length?`; requirements: ${names.join(', ')}`:''}`);}
+ if(cargo){const names=[...(/\[dependencies\]([\s\S]*?)(?:\n\[|$)/.exec(cargo)?.[1]??'').matchAll(/^([A-Za-z0-9_-]+)\s*=/gm)].map(m=>m[1]).slice(0,12);tech.push(`Rust (Cargo)${names.length?`; dependencies: ${names.join(', ')}`:''}`);}
+ if(gomod){const mod=/^module\s+(\S+)/m.exec(gomod)?.[1],gv=/^go\s+(\S+)/m.exec(gomod)?.[1];tech.push(`Go module${mod?` ${mod}`:''}${gv?` (go ${gv})`:''}`);}
+ if(tech.length)facts.push({kind:'technology',key:'stack',topic:'technology stack',content:clean(tech.join(' | '),780),source:'project manifest files'});else unknown.push('technology');
+ // layout (observed structure, not a claim about design intent)
+ try{const names=readdirSync(root,{withFileTypes:true}).filter(d=>!SKIP_DIRS.has(d.name)&&!d.name.startsWith('.')).map(d=>d.isDirectory()?d.name+'/':d.name).sort();
+  if(names.length)facts.push({kind:'architecture',key:'layout',topic:'top-level layout',content:clean(`Observed top-level layout: ${names.slice(0,40).join(', ')}`,780),source:'directory listing'});else unknown.push('architecture');}catch{unknown.push('architecture');}
+ return {facts,unknown};
+}
+const CONSTRAINT=/\b(must not|must|never|do not|don't|only|without|always|at least|at most|no more than|zorunlu|asla|yalnızca|sadece|olmamalı|etme|yapma|kullanma|şart)\b/i;
+/** Constraints the USER stated in the request: sentences carrying an explicit constraint marker (verbatim, capped). Nothing is paraphrased or invented. */
+export function extractConstraints(prompt:string):string[]{
+ return [...new Set(prompt.split(/(?<=[.!?\n])\s+/).map(x=>x.replace(/\s+/g,' ').trim()).filter(x=>x.length>=12&&x.length<=240&&CONSTRAINT.test(x)))].slice(0,3);
+}
 
 export class Memory {
  constructor(private store:Store){}
@@ -88,7 +128,7 @@ export class Memory {
   const scored=docs.map(({e,t})=>{let overlap=0;for(const w of q)if(t.has(w))overlap+=Math.log(1+docs.length/(df.get(w)||1));
    const age=(now-e.created_at)/86400000;return {e,score:overlap*2+KIND_WEIGHT[e.kind]+(e.verified?.5:0)+.5*Math.exp(-age/30),overlap};});
   const picked=new Map<number,ProjectEntry>();
-  for(const kind of MANDATORY)for(const s of scored.filter(x=>x.e.kind===kind).sort((a,b)=>b.score-a.score||b.e.id-a.e.id).slice(0,kind==='open_task'?4:2))picked.set(s.e.id,s.e);
+  for(const kind of MANDATORY)for(const s of scored.filter(x=>x.e.kind===kind).sort((a,b)=>b.score-a.score||b.e.id-a.e.id).slice(0,kind==='open_task'?4:kind==='constraint'?6:2))picked.set(s.e.id,s.e);
   let chars=[...picked.values()].reduce((n,e)=>n+e.content.length,0);
   const rest=scored.filter(x=>!picked.has(x.e.id)).sort((a,b)=>b.score-a.score||b.e.id-a.e.id);
   const relevant=rest.filter(x=>x.overlap>0||KIND_WEIGHT[x.e.kind]>=1.5);
@@ -105,13 +145,17 @@ export class Memory {
  }
 
  /** Curated end-of-task write. Never dumps history; failures are reported to the caller, never swallowed here. */
- recordTaskOutcome(cwd:string,task:{id:string;prompt:string},status:string,payload:any,changedFiles:string[]=[]):{written:number;rejected:string[]}{
-  const project=projectKey(cwd);let written=0;const rejected:string[]=[];
+ recordTaskOutcome(cwd:string,task:{id:string;prompt:string},status:string,payload:any,changedFiles:string[]=[]):{written:number;rejected:string[];coverage:{derived:string[];unknown:string[]}}{
+  const project=projectKey(cwd);let written=0;const rejected:string[]=[];const coverage:{derived:string[];unknown:string[]}={derived:[],unknown:[]};
   const put=(e:Parameters<Memory['remember']>[1])=>{const r=this.remember(project,{source_task:task.id,task_status:status,...e});if(r.rejected)rejected.push(`${e.kind}:${r.rejected}`);else if(r.id!==null)written++;};
   const goal=clip(task.prompt.replace(/\s+/g,' '),240);
   const checks:any[]=Array.isArray(payload?.checksResult)?payload.checksResult:[];const allPass=checks.length>0&&checks.every(c=>c.ok);
   if(status==='COMPLETED'){
    put({kind:'task_result',key:task.id,topic:'task result',content:`Goal: ${goal} | Result: ${clip(String(payload?.result??'').replace(/\s+/g,' '),400)} | independent checks: ${payload?.validated?(allPass?'passed':'FAILED'):'none (unvalidated)'}${payload?.commit?` | commit ${String(payload.commit).slice(0,12)}`:''}`,verified:!!payload?.validated&&allPass});
+   // Deterministic, non-invented project facts from the repository's own files and the user's stated constraints.
+   const derived=deriveProjectFacts(project);coverage.derived=derived.facts.map(f=>f.kind);coverage.unknown=derived.unknown;
+   for(const f of derived.facts)put({kind:f.kind,key:f.key,topic:f.topic,content:`${f.content} [derived from: ${f.source}]`,verified:false,confidence:'derived-from-project-files'});
+   for(const c of extractConstraints(task.prompt))put({kind:'constraint',key:'c-'+createHash('sha1').update(c).digest('hex').slice(0,10),topic:'user constraint',content:`User stated: ${c}`,verified:false,confidence:'user-stated'});
    put({kind:'completed',key:slug(goal),topic:'completed work',content:`${goal}${payload?.commit?` (commit ${String(payload.commit).slice(0,12)})`:''}`,verified:!!payload?.validated&&allPass});
    if(checks.length)put({kind:'test_result',key:'latest',topic:'latest verification',content:`${new Date().toISOString().slice(0,10)}: ${checks.map(c=>`${[c.cmd,...(c.args||[])].join(' ').slice(0,80)} ${c.ok?'passed':'FAILED'}`).join('; ')}`,verified:true});
    for(const f of changedFiles.slice(0,15))put({kind:'important_file',key:f,topic:'changed file',content:`${f} changed by task ${task.id.slice(0,8)}: ${goal.slice(0,120)}`});
@@ -123,8 +167,8 @@ export class Memory {
   }
   // The planner may propose durable facts; each is validated, screened and capped.
   const proposals=Array.isArray(payload?.plan?.memory)?payload.plan.memory.slice(0,5):[];
-  for(const p of proposals)if(p&&['purpose','architecture','decision','technology','known_issue','next_step'].includes(p.kind)&&typeof p.content==='string')put({kind:p.kind,key:typeof p.key==='string'?p.key:p.kind,topic:p.kind,content:p.content,verified:false,confidence:'planner-proposed',task_status:status});
-  return {written,rejected};
+  for(const p of proposals)if(p&&['purpose','architecture','decision','technology','known_issue','next_step'].includes(p.kind)&&typeof p.content==='string')put({kind:p.kind,key:typeof p.key==='string'?p.key:p.kind,topic:p.kind,content:p.content+(typeof p.rationale==='string'&&p.rationale.trim()?` | rationale: ${clip(p.rationale,300)}`:''),verified:false,confidence:'planner-proposed',task_status:status});
+  return {written,rejected,coverage};
  }
 
  // ---------------- general (cross-project) technical memory ----------------

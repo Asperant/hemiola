@@ -27,7 +27,7 @@ await recoverInterruptedUpdate(dataDir);
 const heartbeat=()=>writeFileSync(join(dataDir,'heartbeat.json'),JSON.stringify({pid:process.pid,at:Date.now(),integrity:store.db.pragma('quick_check',{simple:true})}),{mode:0o600});heartbeat();const heartbeatTimer=setInterval(heartbeat,2000);
 const caps=await Promise.all(config.providers.map(provider=>discover(provider)));const base=resolve(fileURLToPath(new URL('../..',import.meta.url)),'..');
 const quotaBin=resolve(fileURLToPath(new URL('../../node_modules/.bin/cclimits',import.meta.url)));
-const coordinator=new Coordinator(store,config,caps,dataDir,undefined,()=>readQuotas(quotaBin,providerCommand('antigravity')));
+const coordinator=new Coordinator(store,config,caps,dataDir,undefined,(providers)=>readQuotas(quotaBin,providerCommand('antigravity'),providers));
 coordinator.recover();let stopping=false;let lastBackup=0;let lastCapabilities=Date.now();let lastUpdateCheck=Date.now();try{lastUpdateCheck=Number(readFileSync(join(dataDir,'last-update-check'),'utf8'));}catch{writeFileSync(join(dataDir,'last-update-check'),String(lastUpdateCheck),{mode:0o600});}
 // Zero-inference quota observations for the panel/router, independent of long-running task ticks.
 const pollQuota=()=>coordinator.refreshQuota(true).catch((e:any)=>logger.error({quotaPollError:redact(String(e?.message||e))}));void pollQuota();const quotaTimer=setInterval(pollQuota,120000);

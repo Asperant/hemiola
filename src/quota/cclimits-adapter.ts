@@ -125,13 +125,13 @@ export function parseQuota(input: unknown, now = Date.now(), ttlMs = 60_000): Sn
 }
 
 /** Command is an executable path, never a shell expression. No raw output is persisted. */
-export async function readQuota(command: string, now = Date.now()): Promise<Snapshot[]> {
+export async function readQuota(command: string, now = Date.now(), wanted: Provider[] = providers): Promise<Snapshot[]> {
   try {
-    const { stdout } = await execute(command, ['--json', '--claude', '--codex', '--antigravity', '--no-cache-write', '--no-stale-fallback'], {
+    const { stdout } = await execute(command, ['--json', ...wanted.map(p => `--${p}`), '--no-cache-write', '--no-stale-fallback'], {
       timeout: 45_000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8', env:subscriptionEnv(), killSignal: 'SIGKILL',
     });
     return parseQuota(JSON.parse(stdout), now);
   } catch {
-    return parseQuota(Object.fromEntries(providers.map(provider => [provider, { error: 'Quota observation unavailable' }])), now);
+    return parseQuota(Object.fromEntries(wanted.map(provider => [provider, { error: 'Quota observation unavailable' }])), now);
   }
 }

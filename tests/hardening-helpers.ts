@@ -17,11 +17,11 @@ export const pq=(provider:Provider,o:W={}):Snapshot[]=>{const now=o.now??Date.no
  return [...row('five_hour','five' in o?o.five:80,o.fiveFresh,o.fiveAge,o.fiveReset),...row('seven_day','week' in o?o.week:80,o.weekFresh,o.weekAge,o.weekReset)];};
 export const plan=(nodes:any[],extra:Record<string,unknown>={})=>JSON.stringify({nodes:nodes.map(n=>({dependsOn:[],priority:10,readOnly:true,...n})),checks:[{cmd:process.execPath,args:['-e','process.exit(0)']}],...extra});
 export type Call={provider:string;prompt:string;model?:string;effort?:string;cwd:string};
-export type H={dir:string;cwd:string;data:string;store:Store;calls:Call[];coordinator:Coordinator;state:{quota:()=>Snapshot[];reads:number};after:{planner?:()=>void;node?:(prompt:string,cwd:string)=>void;final?:()=>void};};
+export type H={dir:string;cwd:string;data:string;store:Store;calls:Call[];coordinator:Coordinator;state:{quota:()=>Snapshot[];reads:number;readArgs:Provider[][]};after:{planner?:()=>void;node?:(prompt:string,cwd:string)=>void;final?:()=>void};};
 export function harness(t:any,o:{caps?:Capability[];quota?:()=>Snapshot[];nodes?:any[];planExtra?:Record<string,unknown>;checks?:any[];config?:Record<string,unknown>;finalText?:(prompt:string)=>string;usage?:(provider:string,prompt:string)=>any;fail?:(provider:string,prompt:string,n:number)=>string|null;delay?:number;cwdSetup?:(cwd:string)=>void;readerDelay?:number}={}):H{
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-hardening-'));const cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'input.txt'),'data\n');o.cwdSetup?.(cwd);
  const data=join(dir,'state');const store=new Store(join(data,'state.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
- const calls:Call[]=[];const nodes=o.nodes??[{key:'a',goal:'Inspect a',scopes:['a'],kind:'research',complexity:3}];const after:H['after']={};const state={quota:o.quota??(()=>[...pq('claude'),...pq('codex'),...pq('antigravity')]),reads:0};
+ const calls:Call[]=[];const nodes=o.nodes??[{key:'a',goal:'Inspect a',scopes:['a'],kind:'research',complexity:3}];const after:H['after']={};const state={quota:o.quota??(()=>[...pq('claude'),...pq('codex'),...pq('antigravity')]),reads:0,readArgs:[] as Provider[][]};
  const executor=async(input:any)=>{calls.push({provider:input.provider,prompt:input.prompt,model:input.model,effort:input.effort,cwd:input.cwd});await new Promise(r=>setTimeout(r,o.delay??2));
   const failure=o.fail?.(input.provider,input.prompt,calls.length);if(failure)throw new Error(failure);
   const isPlan=input.prompt.startsWith('You are the planner.'),isFinal=input.prompt.startsWith('Read-only final response.');
@@ -29,7 +29,7 @@ export function harness(t:any,o:{caps?:Capability[];quota?:()=>Snapshot[];nodes?
   if(isFinal){after.final?.();return {text:o.finalText?o.finalText(input.prompt):'DONE',sessionId:'s',usage:o.usage?.(input.provider,input.prompt)};}
   after.node?.(input.prompt,input.cwd);return {text:'ok',sessionId:'s',usage:o.usage?.(input.provider,input.prompt)};};
  const config=schema.parse({maxAgents:3,maxCpuRatio:.85,minFreeMemoryMb:512,agentMemoryMb:256,quotaTtlMs:1000,maxRetries:1,quotaRetries:1,providerConcurrency:1,quotaPostCallMinMs:0,quotaMinReadMs:0,modelCapabilities:DECLARED,...o.config});
- const coordinator=new Coordinator(store,config,o.caps??[claude,codex,agy],data,executor as any,async()=>{state.reads++;if(o.readerDelay)await new Promise(r=>setTimeout(r,o.readerDelay));return state.quota();},()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}));
+ const coordinator=new Coordinator(store,config,o.caps??[claude,codex,agy],data,executor as any,async(providers:Provider[])=>{state.reads++;state.readArgs.push([...providers]);if(o.readerDelay)await new Promise(r=>setTimeout(r,o.readerDelay));return state.quota();},()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}));
  return {dir,cwd,data,store,calls,coordinator,state,after};
 }
 export const ev=(h:H,id:string,type:string)=>h.store.events(id).filter((e:any)=>e.type===type).map((e:any)=>JSON.parse(e.payload));

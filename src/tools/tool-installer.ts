@@ -10,29 +10,29 @@ import {redact} from '../security.js';
  * pinned vendor binary) -> verify source/licence -> install -> smoke + functional test -> receipt. Bounded retries, no shell,
  * no unverified downloads, never runs inside the task directory.
  */
-export type Candidate={method:'npm'|'apt'|'vendor'|string;pkg:string;version?:string;url?:string;sha256?:string};
-export type ToolSpec={name:string;binary:string;versionArgs?:string[];candidates:Candidate[];functional?:{args:string[];expect:RegExp};vendorHosts?:string[]};
+/** `trust` pins WHO publishes a package: the normalised source repository the registry metadata must name. Without it an npm package is never installed automatically. */
+export type Candidate={method:'npm'|'apt'|'vendor'|string;pkg:string;version?:string;url?:string;sha256?:string;trust?:{repository:string;publisher:string}};
+export type ToolSpec={name:string;binary:string;/** the tool's --version output equals the package version (checked after install) */versionMatchesPackage?:boolean;versionArgs?:string[];candidates:Candidate[];functional?:{args:string[];expect:RegExp};vendorHosts?:string[]};
 const apt=(name:string,pkg=name,binary=name,versionArgs=['--version']):ToolSpec=>({name,binary,versionArgs,candidates:[{method:'apt',pkg}]});
-const npm=(name:string,pkg=name,binary=name):ToolSpec=>({name,binary,versionArgs:['--version'],candidates:[{method:'npm',pkg}]});
+const npm=(name:string,pkg:string,binary:string,repository:string,publisher:string):ToolSpec=>({name,binary,versionArgs:['--version'],versionMatchesPackage:true,candidates:[{method:'npm',pkg,trust:{repository,publisher}}]});
 /** Curated names agents/planner commonly need. Anything else is DISCOVERED (official Ubuntu archive, then official npm with evidence) — never guessed blindly. */
 export const CATALOG:Record<string,ToolSpec>={
  jq:{...apt('jq'),functional:{args:['-n','1+1'],expect:/^2$/m}},ripgrep:apt('ripgrep','ripgrep','rg'),rg:apt('rg','ripgrep','rg'),fd:apt('fd','fd-find','fdfind'),sqlite3:apt('sqlite3','sqlite3','sqlite3'),
  pandoc:apt('pandoc'),ffmpeg:apt('ffmpeg','ffmpeg','ffmpeg',['-version']),imagemagick:apt('imagemagick','imagemagick','convert'),tree:apt('tree','tree','tree'),curl:apt('curl'),wget:apt('wget'),unzip:apt('unzip','unzip','unzip',['-v']),zip:apt('zip','zip','zip',['-v']),
  shellcheck:apt('shellcheck'),pdftotext:apt('pdftotext','poppler-utils','pdftotext',['-v']),tesseract:apt('tesseract','tesseract-ocr','tesseract',['--version']),pip3:apt('pip3','python3-pip','pip3'),
- typescript:npm('typescript','typescript','tsc'),tsc:npm('tsc','typescript','tsc'),prettier:npm('prettier'),eslint:npm('eslint')};
+ typescript:npm('typescript','typescript','tsc','github.com/microsoft/typescript','Microsoft'),tsc:npm('tsc','typescript','tsc','github.com/microsoft/typescript','Microsoft'),prettier:npm('prettier','prettier','prettier','github.com/prettier/prettier','Prettier'),eslint:npm('eslint','eslint','eslint','github.com/eslint/eslint','ESLint')};
 export const NAME=/^[a-z0-9][a-z0-9+._-]{0,60}$/;
 const OFFICIAL_UBUNTU=/^https?:\/\/(?:[a-z0-9-]+\.)*(?:archive|security|ports)\.ubuntu\.com\//i;
-const MIN_NPM_WEEKLY_DOWNLOADS=100_000;
 
 export type ToolRequest=string|{name:string;minVersion?:string};
 export type ToolLedger={toolFailures:(name:string,method:string,pkg:string,since:number)=>number;toolReceipt:(r:ToolReceipt)=>void};
 export type ToolReceipt={name:string;method:string;pkg:string;version:string|null;license:string|null;licenseStatus?:string;source:string|null;status:string;smokeExit:number|null;detail:string};
 export type Attempt={method:string;pkg:string;status:'installed'|'failed'|'rejected'|'skipped'|'smoke_failed';detail:string};
 export type ToolOutcome={tool:string;status:'present'|'installed'|'failed'|'rejected'|'unknown';version:string|null;method:string|null;license:string|null;licenseStatus:'declared-unverified'|'unknown'|'n/a';source:string|null;capabilityVerified:boolean;attempts:Attempt[];discovered:string[];note?:string};
-export type EnsureDeps={runner?:CommandRunner;ledger?:ToolLedger;toolsDir:string;now?:()=>number;catalog?:Record<string,ToolSpec>;maxAttemptsPer24h?:number;sudo?:string[];fetchBinary?:(url:string)=>Promise<Buffer>;npmWeeklyDownloads?:(pkg:string)=>Promise<number|null>;requireLicense?:boolean};
-/** Official npm download statistics (HTTPS, bounded); null when unavailable. */
-export async function npmWeeklyDownloads(pkg:string):Promise<number|null>{try{const r=await fetch(`https://api.npmjs.org/downloads/point/last-week/${encodeURIComponent(pkg)}`,{signal:AbortSignal.timeout(8000)});if(!r.ok)return null;const j=await r.json() as {downloads?:number};return typeof j.downloads==='number'?j.downloads:null;}catch{return null;}}
+export type EnsureDeps={runner?:CommandRunner;ledger?:ToolLedger;toolsDir:string;now?:()=>number;catalog?:Record<string,ToolSpec>;maxAttemptsPer24h?:number;sudo?:string[];fetchBinary?:(url:string)=>Promise<Buffer>;/** reject installs whose licence is missing or not in allowedLicenses (a declared licence is still only a declaration) */requireLicense?:boolean;allowedLicenses?:string[]};
 const version=(out:string)=>out.match(/(?<![\d.])\d+(?:\.\d+){1,3}(?:[-+~][0-9A-Za-z.]+)?/)?.[0]??null;
+/** github.com/owner/repo, lower-case, without protocol/.git/git+ prefix. */
+const normalizeRepo=(u?:string)=>typeof u==='string'?u.trim().toLowerCase().replace(/^git\+/,'').replace(/^(?:https?|ssh|git):\/\//,'').replace(/^git@/,'').replace(':','/').replace(/\/+$/,'').replace(/\.git$/,''):'';
 const nums=(v:string)=>(v.match(/\d+/g)||[]).slice(0,4).map(Number);
 export const versionAtLeast=(have:string|null,min:string)=>{if(!have)return false;const a=nums(have),b=nums(min);for(let i=0;i<Math.max(a.length,b.length);i++){const x=a[i]??0,y=b[i]??0;if(x!==y)return x>y;}return true;};
 
@@ -70,7 +70,6 @@ export async function ensureTool(request:ToolRequest,deps:EnsureDeps):Promise<To
   const direct:Candidate={method:'apt',pkg:name};candidates=[direct];
   const search=await runner('apt-cache',['search','--names-only',`^${name.replace(/[^a-z0-9+.-]/g,'')}(-[a-z0-9+.-]+)?$`],20_000);
   for(const line of search.stdout.split('\n')){const alt=/^(\S+)\s+-\s/.exec(line)?.[1];if(alt&&alt!==name&&NAME.test(alt)&&discovered.length<3){discovered.push(alt);candidates.push({method:'apt',pkg:alt});}}
-  candidates.push({method:'npm',pkg:name});// evidence-gated below
  }
  for(const c of candidates){
   const record=(r:Partial<ToolReceipt>&{status:string})=>deps.ledger?.toolReceipt({name,method:c.method,pkg:c.pkg,version:null,license:null,licenseStatus:'unknown',source:null,smokeExit:null,detail:'',...r});
@@ -93,23 +92,28 @@ export async function ensureTool(request:ToolRequest,deps:EnsureDeps):Promise<To
     return blank('installed',attempts,{version:version(smoke.stdout)??c.version??null,method:'vendor',licenseStatus:'unknown',source:url.href,discovered});
    }
    if(c.method==='npm'){
-    let v=c.version;
-    if(!v){
-     const view=await runner('npm',['view',c.pkg,'--json','--registry=https://registry.npmjs.org/'],30_000);
-     let meta:any;try{meta=JSON.parse(view.stdout);}catch{throw new Error('official npm metadata lookup failed');}
-     v=String(meta.version??'');if(view.code!==0||!/^\d+\.\d+\.\d+$/.test(v))throw new Error('official npm version lookup failed');
-     if(!known){
-      // Unknown tool names get npm only with evidence: the package ships exactly this executable, declares a licence and is widely used (typosquat guard).
-      const bins=typeof meta.bin==='string'?[String(meta.name).split('/').at(-1)]:Object.keys(meta.bin||{});
-      if(meta.name!==c.pkg||!bins.includes(spec.binary)){attempts.push({method:'npm',pkg:c.pkg,status:'rejected',detail:'npm package does not provide this executable'});record({status:'rejected',detail:'no matching bin'});continue;}
-      const dl=await (deps.npmWeeklyDownloads??npmWeeklyDownloads)(c.pkg);
-      if(dl===null||dl<MIN_NPM_WEEKLY_DOWNLOADS){attempts.push({method:'npm',pkg:c.pkg,status:'rejected',detail:dl===null?'popularity evidence unavailable; unknown npm package not installed':`only ${dl} weekly downloads (< ${MIN_NPM_WEEKLY_DOWNLOADS}); not installed`});record({status:'rejected',detail:'insufficient popularity evidence'});continue;}
-     }
-    }
+    // Publisher trust: only catalog entries that pin the publisher's source repository are installable. Popularity, a licence field or a matching
+    // executable name prove nothing about WHO published a package, so unknown npm packages are refused outright.
+    if(!c.trust){attempts.push({method:'npm',pkg:c.pkg,status:'rejected',detail:'publisher cannot be verified: unknown npm packages are never installed automatically (add the tool to the verified catalog with its pinned source repository)'});record({status:'rejected',detail:'no pinned publisher'});continue;}
+    const view=await runner('npm',['view',c.pkg,'--json','--registry=https://registry.npmjs.org/'],30_000);
+    let meta:any;try{meta=JSON.parse(view.stdout);}catch{throw new Error('official npm metadata lookup failed');}
+    const v=c.version??String(meta.version??'');
+    const bins=typeof meta.bin==='string'?[String(meta.name).split('/').at(-1)]:Object.keys(meta.bin||{});
+    const repo=normalizeRepo(typeof meta.repository==='string'?meta.repository:meta.repository?.url);
+    const reject=(detail:string)=>{attempts.push({method:'npm',pkg:c.pkg,status:'rejected',detail});record({status:'rejected',detail});};
+    if(view.code!==0||!/^\d+\.\d+\.\d+$/.test(v)){reject('official npm version lookup failed');continue;}
+    if(meta.name!==c.pkg){reject(`registry package name "${meta.name}" does not match the requested package "${c.pkg}"`);continue;}
+    if(!bins.includes(spec.binary)){reject(`package does not provide the expected executable "${spec.binary}"`);continue;}
+    if(repo!==c.trust.repository){reject(`publisher verification failed: registry names source repository "${repo||'none'}", expected "${c.trust.repository}" (${c.trust.publisher})`);continue;}
+    if(!/^sha512-[A-Za-z0-9+/]{86}==$/.test(String(meta.dist?.integrity??''))){reject('registry metadata carries no valid SHA-512 integrity value for the tarball');continue;}
+    const declared=typeof meta.license==='string'&&meta.license.trim()?meta.license.trim():null;
+    if(deps.requireLicense&&!declared){reject('licence is not declared in the registry metadata (policy requires one); it cannot be verified');continue;}
+    if(deps.allowedLicenses&&declared&&!deps.allowedLicenses.includes(declared)){reject(`declared licence ${declared} is not in the allowed list`);continue;}
     const receipt=await installNpmPackage({name:c.pkg,version:v,prefix:join(deps.toolsDir,'npm'),smokeArgs:versionArgs,runner});
     await linkBin(deps.toolsDir,join(deps.toolsDir,'npm','node_modules','.bin'),spec.binary);
-    record({status:'installed',version:receipt.version,license:receipt.license,licenseStatus:'declared-unverified',source:receipt.source,smokeExit:receipt.smoke.exitCode});
-    attempts.push({method:'npm',pkg:c.pkg,status:'installed',detail:`${c.pkg}@${receipt.version} ${receipt.license}`});
+    if(spec.versionMatchesPackage){const out=await runner(join(deps.toolsDir,'npm','node_modules','.bin',spec.binary),versionArgs,15_000);if(out.code!==0||version(out.stdout)!==receipt.version){attempts.push({method:'npm',pkg:c.pkg,status:'smoke_failed',detail:`installed executable reports ${version(out.stdout)??'no version'}, expected ${receipt.version}`});record({status:'smoke_failed',version:receipt.version,license:receipt.license,licenseStatus:'declared-unverified',source:receipt.source,smokeExit:out.code,detail:'version mismatch'});continue;}}
+    record({status:'installed',version:receipt.version,license:receipt.license,licenseStatus:'declared-unverified',source:receipt.source,smokeExit:receipt.smoke.exitCode,detail:`publisher ${c.trust.publisher} (${c.trust.repository}); integrity ${String(meta.dist.integrity).slice(0,18)}…`});
+    attempts.push({method:'npm',pkg:c.pkg,status:'installed',detail:`${c.pkg}@${receipt.version} ${receipt.license} (publisher ${c.trust.publisher})`});
     return blank('installed',attempts,{version:receipt.version,method:'npm',license:receipt.license,licenseStatus:'declared-unverified',source:receipt.source,discovered});
    }
    // apt: official Ubuntu archive only
@@ -127,6 +131,16 @@ export async function ensureTool(request:ToolRequest,deps:EnsureDeps):Promise<To
    const license=await readLicense(c.pkg);
    if(smoke.code!==0){attempts.push({method:'apt',pkg:c.pkg,status:'smoke_failed',detail:`${spec.binary} ${versionArgs.join(' ')} exited ${smoke.code}`});record({status:'smoke_failed',version:candidate,license,licenseStatus:license?'declared-unverified':'unknown',source:official,smokeExit:smoke.code});continue;}
    if(minVersion&&!versionAtLeast(version(smoke.stdout),minVersion)){attempts.push({method:'apt',pkg:c.pkg,status:'smoke_failed',detail:`installed ${version(smoke.stdout)??'unknown'} still below ${minVersion}`});record({status:'smoke_failed',version:candidate,source:official,smokeExit:0,detail:'version requirement not met after install'});continue;}
+   // For tools that are not pinned in the catalog, the executable that now answers to the requested name must belong to the package we just
+   // installed (dpkg ownership); otherwise a similarly named package must not be trusted, and a package we installed ourselves is removed again.
+   if(!known){
+    const where=(await runner('which',[spec.binary],10_000)).stdout.trim().split('\n')[0]??'';
+    const resolved=where?(await runner('readlink',['-f',where],10_000)).stdout.trim()||where:'';
+    const owner=resolved?/^([^\s:]+)(?::[a-z0-9]+)?:\s/.exec((await runner('dpkg-query',['-S',resolved],10_000)).stdout.trim().split('\n')[0]??'')?.[1]:undefined;
+    if(!owner||owner!==c.pkg){
+     if(!alreadyInstalled)await runner(...aptRemove(deps,c.pkg));
+     attempts.push({method:'apt',pkg:c.pkg,status:'rejected',detail:`executable ${spec.binary} is not owned by package ${c.pkg} (owner: ${owner??'unknown'}); package ${alreadyInstalled?'left untouched':'removed again'}`});record({status:'rejected',version:candidate,source:official,smokeExit:smoke.code,detail:'executable not owned by the installed package'});continue;}
+   }
    let functional=false;
    if(spec.functional){const f=await runner(spec.binary,spec.functional.args,15_000);if(f.code!==0||!spec.functional.expect.test(f.stdout)){attempts.push({method:'apt',pkg:c.pkg,status:'smoke_failed',detail:'functional check failed'});record({status:'smoke_failed',version:candidate,license,source:official,smokeExit:f.code,detail:'functional'});continue;}functional=true;}
    record({status:'installed',version:candidate,license,licenseStatus:license?'declared-unverified':'unknown',source:official,smokeExit:0});
@@ -137,6 +151,7 @@ export async function ensureTool(request:ToolRequest,deps:EnsureDeps):Promise<To
  const rejectedOnly=attempts.length>0&&attempts.every(a=>a.status==='rejected');
  return blank(rejectedOnly?'rejected':attempts.length?'failed':'unknown',attempts,{discovered,note:insufficient??undefined});
 }
+function aptRemove(deps:EnsureDeps,pkg:string):[string,string[],number]{const sudo=deps.sudo??(process.getuid?.()===0?[]:['sudo','-n']);const cmd=[...sudo,'env','DEBIAN_FRONTEND=noninteractive','apt-get','remove','-y','--',pkg];return [cmd[0]!,cmd.slice(1),300_000];}
 function aptInstall(deps:EnsureDeps,pkg:string,upgradeOnly:boolean):[string,string[],number]{
  const sudo=deps.sudo??(process.getuid?.()===0?[]:['sudo','-n']);const args=['env','DEBIAN_FRONTEND=noninteractive','apt-get','install','-y','--no-install-recommends',...(upgradeOnly?['--only-upgrade']:[]),'--',pkg];
  const cmd=[...sudo,...args];return [cmd[0]!,cmd.slice(1),300_000];
