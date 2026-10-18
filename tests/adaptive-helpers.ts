@@ -53,8 +53,8 @@ export function arig(t:any,o:{
   }finally{active--;activeBy[input.provider]!--;gates.delete(goal);}
  };
  const config=schema.parse({schedulerMode:'adaptive',maxAgents:5,providerConcurrency:2,minFreeMemoryMb:512,agentMemoryMb:256,maxCpuRatio:.85,quotaTtlMs:1000,maxRetries:1,quotaRetries:1,quotaPostCallMinMs:0,quotaMinReadMs:0,modelCapabilities:DECLARED,adaptiveStarvationMs:60000,...o.config});
- const state={quota:o.quota??(()=>[...pq('claude'),...pq('codex'),...pq('antigravity')])};
- const make=(cfg=config)=>new Coordinator(store,cfg,o.caps??[claude,codex,agy],data,executor as any,async()=>state.quota(),()=>({...res}));
+ const state:{quota:()=>Snapshot[];hold:Promise<void>|null;reads:number;readAt:number[]}={quota:o.quota??(()=>[...pq('claude'),...pq('codex'),...pq('antigravity')]),hold:null,reads:0,readAt:[]};
+ const make=(cfg=config)=>new Coordinator(store,cfg,o.caps??[claude,codex,agy],data,executor as any,async()=>{state.reads++;state.readAt.push(Date.now());if(state.hold)await state.hold;return state.quota();},()=>({...res}));
  const coordinator=make();
  const self:any={};
  const payload=(id:string)=>JSON.parse(store.get(id)!.payload);

@@ -65,7 +65,7 @@ test('a provider disabled by the operator is never re-enabled automatically — 
 test('resource pressure lowers every provider\'s capacity and releases it when the pressure ends',()=>{
  const m=mk({policy:{claude:{maxConcurrency:4}}});const l={minFreeMemoryMb:512,maxCpuRatio:.85};
  const calm=resourcePressure({cpuRatio:.2,freeMemoryMb:8000,totalMemoryMb:16000,cores:8},l),busyCpu=resourcePressure({cpuRatio:.8,freeMemoryMb:8000,totalMemoryMb:16000,cores:8},l),lowMem=resourcePressure({cpuRatio:.2,freeMemoryMb:600,totalMemoryMb:16000,cores:8},l);
- assert.deepEqual([calm,busyCpu,lowMem],[1,.5,.5]);assert.equal(resourcePressure({cpuRatio:NaN,freeMemoryMb:1,totalMemoryMb:1},l),.5,'unknown measurement => pressure');
+ assert.deepEqual([calm,busyCpu,lowMem],[1,.5,.5]);assert.equal(resourcePressure({cpuRatio:NaN,freeMemoryMb:1,totalMemoryMb:1},l),.5,'unmeasurable RAM => pressure');
  assert.equal(m.cap.limit('claude',calm),4);assert.equal(m.cap.limit('claude',busyCpu),2);assert.equal(m.cap.limit('claude',.5),2);assert.equal(m.cap.limit('antigravity',.5),1,'never below one while the provider is otherwise usable');assert.equal(m.cap.limit('claude',calm),4,'released again');
 });
 

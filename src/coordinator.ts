@@ -27,7 +27,7 @@ import {redact} from './security.js';
 import {AdaptiveRunner,NoCapacity,IncompleteWork,type RNode} from './adaptive/runner.js';
 import {analyzePlan,type PNode} from './adaptive/plan-quality.js';
 import {classifyFailure,nextBoost,NO_BOOST} from './adaptive/escalation.js';
-import {ProviderCapacity,classifyProviderFailure,resourcePressure} from './adaptive/provider-capacity.js';
+import {ProviderCapacity,classifyProviderFailure,explainPressure} from './adaptive/provider-capacity.js';
 import {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord} from './adaptive/violations.js';
 export {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord};
 export class Deferred extends Error{}
@@ -35,7 +35,7 @@ export class ControlStop extends Deferred{}
 function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());}catch{return realpathSync(cwd);}}
 function projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd));}
 export class Coordinator {
- private locks:FileLocks;private pcap:ProviderCapacity;private pressureAt=0;private pressureValue=1;private memory:Memory;private quota:Snapshot[]=[];private providerActive=new Map<Provider,number>();private guard:QuotaGuard;readonly instance=randomUUID();private quotaErrors=new Map<Provider,string>();private readState=new Map<Provider,{lastRead:number;blockedUntil:number;errorStreak:number;quotaAt:number;inflight:Promise<'ok'|'error'>|null}>();private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolInflight=new Map<string,Promise<ToolOutcome>>();private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
+ private locks:FileLocks;private pcap:ProviderCapacity;private snap:{r:Resources;at:number}|null=null;private memory:Memory;private quota:Snapshot[]=[];private providerActive=new Map<Provider,number>();private guard:QuotaGuard;readonly instance=randomUUID();private quotaErrors=new Map<Provider,string>();private readState=new Map<Provider,{lastRead:number;blockedUntil:number;errorStreak:number;quotaAt:number;inflight:Promise<'ok'|'error'>|null}>();private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolInflight=new Map<string,Promise<ToolOutcome>>();private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
  constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader:(providers:Provider[])=>Promise<Snapshot[]>=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.pcap=new ProviderCapacity({now:()=>Date.now(),defaultCeiling:config.providerConcurrency,policy:p=>config.providerPolicy[p as Provider],userDisabled:p=>!!store.provider(p as Provider).disabledByUser,load:p=>store.provider(p as Provider).capacity,save:(p,st)=>{const cur=store.provider(p as Provider);if(JSON.stringify(cur.capacity)!==JSON.stringify(st))store.setProvider(p as Provider,{...cur,capacity:st});},tuning:{cooldownMs:config.adaptiveProviderCooldownMs,recoverAfterMs:config.adaptiveProviderRecoveryMs}});this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent},{open:r=>this.store.reservationOpen({instance:this.instance,...r}),close:(id,status)=>this.store.reservationClose(id,status)});}
  private overrides():Record<string,ModelOverride>{return {...Object.fromEntries(Object.entries(this.config.modelTiers).map(([m,tier])=>[m,{tier}])),...this.config.modelCapabilities};}
  private get quotaError(){return this.quotaErrors.size?[...this.quotaErrors.values()].join('; '):null;}
@@ -51,8 +51,10 @@ export class Coordinator {
  async refreshQuota(force=false,providers:Provider[]=this.caps.map(c=>c.provider)):Promise<'ok'|'cached'|'throttled'|'backoff'|'error'|'coalesced'>{
   const now=Date.now();const statuses:string[]=[];const toRead:Provider[]=[];const waits:Promise<unknown>[]=[];
   for(const p of providers){const st=this.rs(p);
-   if(st.inflight){waits.push(st.inflight.catch(()=>undefined));statuses.push('coalesced');continue;}
+   // Data inside its TTL is used as is: a non-forced caller (the next agent's pre-call gate) must not wait for a read that is still in flight
+   // (e.g. the previous call's slow post-call observation). Stale/unknown data is never served this way — it waits for / triggers a read below.
    if(!force&&now-st.quotaAt<this.config.quotaTtlMs){statuses.push('cached');continue;}
+   if(st.inflight){waits.push(st.inflight.catch(()=>undefined));statuses.push('coalesced');continue;}
    if(now<st.blockedUntil){statuses.push('backoff');continue;}
    if(force&&now-st.lastRead<this.config.quotaMinReadMs){statuses.push('throttled');continue;}
    toRead.push(p);}
@@ -146,6 +148,10 @@ export class Coordinator {
   }
  }
  /** Post-call: re-read quota at bounded cost, learn the real 5h drop, record observation (separate from estimates), flag stop-limit. */
+ private background=new Set<Promise<unknown>>();
+ private observeInBackground(task:Task,provider:Provider,scope:QuotaScope,before:{five:number|null;weekly:number|null}){const p=this.afterCall(task,provider,scope,before).catch(()=>undefined);this.background.add(p);void p.finally(()=>this.background.delete(p));}
+ /** Resolves when every pending post-call quota observation has finished (shutdown, tests). */
+ async settleBackground(){while(this.background.size)await Promise.allSettled([...this.background]);}
  private async afterCall(task:Task,provider:Provider,scope:QuotaScope,before:{five:number|null;weekly:number|null}){
   try{
    // Only a genuine re-read after the call counts as an observation; a throttled/cached value is not "after" evidence.
@@ -182,14 +188,18 @@ export class Coordinator {
  }
  get adaptive(){return this.config.schedulerMode==='adaptive';}
  /** Resource pressure factor (cached ~1s so capacity questions do not re-read /proc every time). */
- private pressure():number{const now=Date.now();if(now-this.pressureAt>1000){this.pressureAt=now;this.pressureValue=resourcePressure(this.sampler(),this.config);}return this.pressureValue;}
+ /** One timestamped resource snapshot per scheduler decision: the capacity calculation, the provider limits and the pressure factor of that decision all read THIS reading, never separate samples. */
+ takeSnapshot():Resources{const r=this.sampler();this.snap={r,at:Date.now()};return r;}
+ private currentSnapshot():Resources{return this.snap&&Date.now()-this.snap.at<=1000?this.snap.r:this.takeSnapshot();}
+ pressureInfo(){return explainPressure(this.currentSnapshot(),this.config);}
+ private pressure():number{return this.pressureInfo().factor;}
  /** Concurrent calls a provider may have now. Batch mode: the global providerConcurrency, exactly as before. Adaptive mode: the provider's own dynamic limit. */
  providerLimit(p:Provider):number{return this.adaptive?this.pcap.limit(p,this.pressure()):this.config.providerConcurrency;}
  providerCapacityReport(){return this.caps.map(c=>this.pcap.describe(c.provider,this.providerActive.get(c.provider)||0,this.pressure()));}
   /** Adaptive execution phase: runs the event-driven agent pool. Returns true when the task must stop here (waiting / paused / cancelled). */
  private async runAdaptive(task:Task):Promise<boolean>{
   const root=projectRoot(task.cwd);
-  const runner=new AdaptiveRunner({store:this.store,config:this.config,task,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:this.sampler,providerLoads:()=>this.providerLoads(),manifest:()=>manifest(root),
+  const runner=new AdaptiveRunner({store:this.store,config:this.config,task,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:()=>this.takeSnapshot(),pressureInfo:()=>this.pressureInfo(),providerLoads:()=>this.providerLoads(),manifest:()=>manifest(root),
    buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted,onReleased,checkEffects,beforeCall)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted,onReleased,checkEffects,beforeCall}),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
    checkpoint:(extra,m)=>this.store.checkpoint(task.id,{fingerprint:m?fingerprintOf(m):projectFingerprint(task.cwd),phase:'execution',...extra}),
    avgLatencyMs:()=>{const v=this.caps.map(c=>this.state(c.provider).avgLatencyMs).filter((x):x is number=>typeof x==='number'&&x>0);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;},
@@ -264,7 +274,9 @@ export class Coordinator {
     if(this.adaptive)this.pcap.onSuccess(chosen.provider);finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
     const recs=usageRecords(callId,chosen.provider,prompt.length,result.text.length,result.usage);recordUsage(this.store.db,task.id,recs);this.modelCallEvent(task,node,role,callId,call,invocationStarted,'completed',recs);
-    await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
+    // Adaptive mode: the post-call quota observation (a slow CLI/endpoint read) runs OFF the critical path — the call is already finished and its
+    // reservation is settling (still counted by the guard), so the provider slot and the pool can move on at once. Batch mode keeps awaiting it.
+    if(this.adaptive)this.observeInBackground(task,chosen.provider,chosen.scope,beforeRem);else await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
     result.routed={provider:call.provider,model:call.model,effort:call.effort};if(node)node.sessionId=result.sessionId;return result;
    }catch(e:any){
     if(e instanceof IncompleteWork)throw e;

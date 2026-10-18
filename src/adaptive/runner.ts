@@ -10,6 +10,7 @@ import {captureProvenance,canonicalClaim,diffManifests,Ledger,type Active,type C
 import {classifyFailure,nextBoost,NO_BOOST,type Boost} from './escalation.js';
 import {extractExpansion,expansionSchema,validateExpansion,MAX_DEPTH,type ExistingNode} from './expansion.js';
 import {scopeViolationRecord} from './violations.js';
+import {buildCapacityFactors,type CapacityFactors,type ProviderCapacityRow} from './capacity-report.js';
 
 /** Thrown (before any provider call) when no provider/model can take a node right now: the node stays READY and is not retried until another agent finishes. */
 export class NoCapacity extends Error{constructor(message:string,public rejected:{provider:string;state:string;reason:string}[]=[],public uncertain=false){super(message);}}
@@ -25,7 +26,7 @@ export interface RunnerEnv{
  store:Store;config:Config;task:Task;
  /** project root (Git top-level or cwd) and the cwd's position inside it, so node scopes (relative to cwd) map onto root-relative paths */
  root:string;scopePrefix:string;
- now():number;sampler():Resources;providerLoads():ProviderLoad[];
+ now():number;/** takes a NEW resource snapshot; providerLoads()/pressureInfo() called right after read that same snapshot */sampler():Resources;pressureInfo?():{factor:number;reason:string};providerLoads():ProviderLoad[];
  manifest():Manifest;
  buildPrompt(node:RNode,nodes:RNode[],toolNotes:string):string;
  prepareTools(node:RNode):Promise<string>;
@@ -47,7 +48,7 @@ export class AdaptiveRunner{
  private ledger!:Ledger;private reported=new Set<string>();private tainted=new Set<string>();
  private lastPlan:ReturnType<typeof adaptiveCapacity>|null=null;private lastPublished='';private history:[number,number][]=[];private peak=0;private gate=new Map<string,string>();
  private unrouted=new Set<string>();
- private budgetStop:string|null=null;private lastDecision='';
+ private budgetStop:string|null=null;private lastDecision='';private lastFactors:CapacityFactors|null=null;
  constructor(private env:RunnerEnv){}
 
  private payload(){return JSON.parse(this.env.store.get(this.env.task.id)!.payload);}
@@ -111,9 +112,10 @@ export class AdaptiveRunner{
  private capacity(a:{active:number;young:number;ready:number}):Capacity{
   const e=this.env,c=e.config;
   const stop=this.budget();if(stop){this.budgetStop=stop;return {newSlots:0,limiting:'budget',reason:'task budget: '+stop};}
-  const plan=adaptiveCapacity({resources:e.sampler(),active:a.active,young:a.young,unrouted:this.unrouted.size,ready:a.ready,providers:e.providerLoads(),stopPercent:c.quotaStopPercent,limits:{minFreeMemoryMb:c.minFreeMemoryMb,maxCpuRatio:c.maxCpuRatio,agentMemoryMb:c.agentMemoryMb,agentCpuCores:c.adaptiveAgentCpuCores,hardCap:c.adaptiveMaxAgents}});
-  this.lastPlan=plan;const key=`${plan.newSlots}|${plan.limiting}|${a.active}`;
-  if(key!==this.lastDecision&&(plan.newSlots>0||a.ready>0)){this.lastDecision=key;e.store.event(e.task.id,'parallelism_decision',{mode:'adaptive',slots:plan.newSlots,running:a.active,limiting:plan.limiting,reason:plan.reason,memorySlots:plan.memorySlots,cpuSlots:plan.cpuSlots,quotaSlots:plan.quotaSlots,providerSlots:plan.providerSlots,measurements:{...plan.measurements,providers:plan.measurements.providers.map(p=>({provider:p.provider,eligible:p.eligible,state:p.state,remaining:p.remaining,inFlight:p.inFlight,concurrency:p.concurrency}))}});}
+  const resources=e.sampler();// ONE snapshot for this decision: providerLoads()/pressureInfo() below read the same measurement
+  const plan=adaptiveCapacity({resources,active:a.active,young:a.young,unrouted:this.unrouted.size,ready:a.ready,providers:e.providerLoads(),stopPercent:c.quotaStopPercent,limits:{minFreeMemoryMb:c.minFreeMemoryMb,maxCpuRatio:c.maxCpuRatio,agentMemoryMb:c.agentMemoryMb,agentCpuCores:c.adaptiveAgentCpuCores,hardCap:c.adaptiveMaxAgents}});
+  this.lastPlan=plan;const factors=buildCapacityFactors({plan,resources,config:c,pressure:e.pressureInfo?.()??null,providerCapacity:(e.providerCapacity?.()??[]) as ProviderCapacityRow[]});this.lastFactors=factors;const key=`${plan.newSlots}|${plan.limiting}|${a.active}`;
+  if(key!==this.lastDecision&&(plan.newSlots>0||a.ready>0)){this.lastDecision=key;e.store.event(e.task.id,'parallelism_decision',{mode:'adaptive',factors,slots:plan.newSlots,running:a.active,limiting:plan.limiting,reason:plan.reason,memorySlots:plan.memorySlots,cpuSlots:plan.cpuSlots,quotaSlots:plan.quotaSlots,providerSlots:plan.providerSlots,measurements:{...plan.measurements,providers:plan.measurements.providers.map(p=>({provider:p.provider,eligible:p.eligible,state:p.state,remaining:p.remaining,inFlight:p.inFlight,concurrency:p.concurrency}))}});}
   return {newSlots:plan.newSlots,limiting:plan.limiting,reason:plan.reason};
  }
 
@@ -251,7 +253,7 @@ export class AdaptiveRunner{
   const waiting={files:cnt('files'),resources:cnt('resources'),quota:cnt('quota')+s.heldByProvider.length,capacity:cnt('capacity')+cnt('budget'),starvationGuard:cnt('starvation-guard'),dependencies:s.blockedByDependencies};
   const pool={mode:'adaptive',active:s.active.map(a=>{const n=by.get(a.key);return {node:a.key,provider:n?.provider??null,model:n?.model??null,effort:n?.routing?.effort??null,startedAt:a.startedAt,write:a.write};}),
    ready:s.ready.length,waiting,waitingDetail:s.waiting.slice(0,20),completed:s.completed,total:s.total,dynamicNodes:nodes.filter(n=>n.dynamic).length,peakActive:Math.max(this.peak,s.peakActive),
-   capacity:this.lastPlan?{newSlots:this.lastPlan.newSlots,limiting:this.lastPlan.limiting,reason:this.lastPlan.reason,memorySlots:this.lastPlan.memorySlots,cpuSlots:this.lastPlan.cpuSlots,quotaSlots:this.lastPlan.quotaSlots}:null,
+   capacity:this.lastPlan?{factors:this.lastFactors,newSlots:this.lastPlan.newSlots,limiting:this.lastPlan.limiting,reason:this.lastPlan.reason,memorySlots:this.lastPlan.memorySlots,cpuSlots:this.lastPlan.cpuSlots,quotaSlots:this.lastPlan.quotaSlots}:null,
    providers:Object.fromEntries(e.providerLoads().map(p=>[p.provider,{active:p.inFlight,concurrency:p.concurrency,eligible:p.eligible,state:p.state}])),providerCapacity:e.providerCapacity?.()??[],
    held:[...this.gate.entries()].slice(0,10).map(([k,v])=>({node:k,reason:v.slice(0,200)})),history:this.history.slice(-100),budgetStop:this.budgetStop};
   const sig=JSON.stringify({...pool,history:pool.history.length});if(sig===this.lastPublished)return;this.lastPublished=sig;

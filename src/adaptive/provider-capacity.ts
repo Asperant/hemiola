@@ -28,11 +28,20 @@ export function classifyProviderFailure(error:string):FailureKind{
  if(TRANSIENT.test(error))return 'transient';
  return 'permanent';
 }
-/** 0.5 when the machine is close to its configured RAM/CPU limits, otherwise 1. */
-export function resourcePressure(r:Resources,l:{minFreeMemoryMb:number;maxCpuRatio:number}):number{
- if(![r.cpuRatio,r.freeMemoryMb].every(Number.isFinite))return 0.5;
- return r.cpuRatio>=0.9*l.maxCpuRatio||r.freeMemoryMb<=1.25*l.minFreeMemoryMb?0.5:1;
+/**
+ * Resource-pressure factor applied to every provider's concurrency (0.5 near the configured RAM/CPU limits, otherwise 1) with its reason.
+ * Only a VALID measurement can create pressure: a CPU figure that is "unavailable" (no valid /proc window) is unknown, not busy — the
+ * capacity calculation already refuses to start new agents on unknown resources, so provider limits are left alone.
+ */
+export function explainPressure(r:Resources,l:{minFreeMemoryMb:number;maxCpuRatio:number}):{factor:number;reason:string}{
+ if(!Number.isFinite(r.freeMemoryMb))return {factor:0.5,reason:'free RAM could not be measured'};
+ if(r.freeMemoryMb<=1.25*l.minFreeMemoryMb)return {factor:0.5,reason:`free RAM ${Math.round(r.freeMemoryMb)} MB is within 25% of the ${l.minFreeMemoryMb} MB reserve`};
+ if(r.cpuState==='unavailable'||!Number.isFinite(r.cpuRatio))return {factor:1,reason:'CPU unknown (no valid measurement): not treated as pressure'};
+ if(r.cpuRatio>=0.9*l.maxCpuRatio)return {factor:0.5,reason:`CPU ${(r.cpuRatio*100).toFixed(0)}% is above 90% of the ${(l.maxCpuRatio*100).toFixed(0)}% ceiling (${r.cpuState??'measured'}, window ${r.cpuWindowMs??'?'} ms)`};
+ return {factor:1,reason:'no resource pressure'};
 }
+/** 0.5 when the machine is close to its configured RAM/CPU limits, otherwise 1. */
+export const resourcePressure=(r:Resources,l:{minFreeMemoryMb:number;maxCpuRatio:number}):number=>explainPressure(r,l).factor;
 export type Tuning={cooldownMs:number;recoverAfterMs:number;stepMs:number;successesToGrow:number;authRetryMs:number;noSubscriptionMs:number;exhaustedMs:number};
 export const DEFAULT_TUNING:Tuning={cooldownMs:60_000,recoverAfterMs:120_000,stepMs:60_000,successesToGrow:2,authRetryMs:300_000,noSubscriptionMs:6*3600_000,exhaustedMs:900_000};
 
