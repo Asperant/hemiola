@@ -23,7 +23,7 @@ export function controlTask(store:Store,id:string,action:string){
  const s=task.status;
  if(action==='pause'){
   if(NOT_EXECUTING.includes(s)){if(!store.transition(id,NOT_EXECUTING,'PAUSED'))throw new ControlError('Görev durumu değişti; yenileyin.');return {status:'PAUSED',applied:true};}
-  if(EXECUTING.includes(s)){store.requestControl(id,'pause');return {status:s,applied:false,message:'Durdurma isteği kaydedildi; çalışan model çağrısı bittikten sonra güvenli noktada uygulanacak.'};}
+  if(EXECUTING.includes(s)){store.requestControl(id,'pause');return {status:s,applied:false,message:'Durdurma isteği kaydedildi (henüz uygulanmadı). İşçi çalışan sağlayıcı çağrısını denetimli biçimde sonlandırır ve yeni çağrı başlatmaz; görev ancak işçi onayladıktan sonra duraklatılmış görünür. Adımlar "Canlı durum" kartında.'};}
   throw new ControlError('Bu durumdaki görev durdurulamaz: '+s);
  }
  if(action==='resume'){
@@ -36,7 +36,7 @@ export function controlTask(store:Store,id:string,action:string){
  }
  if(action==='cancel'){
   if([...NOT_EXECUTING,'PAUSED','BLOCKED'].includes(s)){if(!store.transition(id,[...NOT_EXECUTING,'PAUSED','BLOCKED'],'CANCELLED'))throw new ControlError('Görev durumu değişti; yenileyin.');return {status:'CANCELLED',applied:true};}
-  if(EXECUTING.includes(s)){store.requestControl(id,'cancel');return {status:s,applied:false,message:'İptal isteği kaydedildi; güvenli noktada uygulanacak. Dosyalar silinmez veya geri alınmaz.'};}
+  if(EXECUTING.includes(s)){store.requestControl(id,'cancel');return {status:s,applied:false,message:'İptal isteği kaydedildi (henüz uygulanmadı). İşçi çalışan sağlayıcı çağrısını sonlandırır ve yeni çağrı başlatmaz; görev ancak işçi onayladıktan sonra iptal edilmiş görünür. Dosyalar silinmez veya geri alınmaz.'};}
   throw new ControlError('Bu durumdaki görev iptal edilemez: '+s);
  }
  throw new ControlError('Bilinmeyen işlem.',400);

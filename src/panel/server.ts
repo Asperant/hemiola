@@ -7,11 +7,12 @@ import type {Config} from '../../config/schema.js';
 import type {Capability} from '../claw/capability-check.js';
 import {redact} from '../security.js';
 import * as q from './queries.js';
+import * as L from './live.js';
 import {configPath} from '../config.js';
 import {ControlError,controlTask,createTask} from './control.js';
 import {createSchedulerAdmin,type AdminDeps} from './scheduler-admin.js';
 
-export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:number;token:string;config:Config;resources:()=>unknown;sessionFile?:string;capabilities:()=>Promise<Capability[]>;now?:()=>number;/** scheduler management; production uses systemctl --user + the maintenance lock, tests inject fakes */scheduler?:Partial<Pick<AdminDeps,'configPath'|'restartWorker'|'lock'|'sleep'|'verifyTimeoutMs'>>};
+export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:number;token:string;config:Config;resources:()=>unknown;sessionFile?:string;capabilities:()=>Promise<Capability[]>;now?:()=>number;/** scheduler management; production uses systemctl --user + the maintenance lock, tests inject fakes */isAlive?:(pid:number)=>boolean;scheduler?:Partial<Pick<AdminDeps,'configPath'|'restartWorker'|'lock'|'sleep'|'verifyTimeoutMs'>>};
 const TYPES:Record<string,string>={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'};
 const SESSION_MS=12*3600*1000;
 
@@ -34,6 +35,7 @@ export function createPanel(opts:PanelOptions){
  const caps=async()=>{if(!capsCache||now()-capsCache.at>120000)capsCache={at:now(),value:await opts.capabilities()};return capsCache.value;};
  const policy=():import('../quota/quota-guard.js').QuotaPolicy=>({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent});
  const heartbeat=()=>{try{return JSON.parse(readFileSync(join(opts.dataDir,'heartbeat.json'),'utf8'));}catch{return null;}};
+ const workerH=()=>L.workerHealth(heartbeat(),now(),opts.isAlive);
  const admin=createSchedulerAdmin({configPath:opts.scheduler?.configPath??configPath,dataDir:opts.dataDir,store,quotaRows:()=>q.quotaStatus(store,policy(),now()) as any,now,...opts.scheduler});
 
  const headers={'Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'};
@@ -44,13 +46,13 @@ export function createPanel(opts:PanelOptions){
  const body=(req:IncomingMessage)=>new Promise<any>((resolve,reject)=>{let size=0;const chunks:Buffer[]=[];req.on('data',c=>{size+=c.length;if(size>65536){reject(new ControlError('İstek çok büyük.',413));req.destroy();}else chunks.push(c);});req.on('end',()=>{try{resolve(chunks.length?JSON.parse(Buffer.concat(chunks).toString('utf8')):{});}catch{reject(new ControlError('Geçersiz JSON.',400));}});req.on('error',reject);});
 
  const health=async()=>{const c=await caps();return {capabilities:c.map(x=>({provider:x.provider,available:x.available,version:x.version,health:x.health,models:x.models,efforts:x.efforts,fullAccess:x.fullAccess})),state:q.overview(store,heartbeat(),opts.resources(),now(),policy()).providers,checkedAt:capsCache?.at??null};};
- const revision=()=>{const r=store.db.prepare("SELECT (SELECT COALESCE(MAX(id),0) FROM events) e,(SELECT COALESCE(MAX(updated_at),0) FROM tasks) t,(SELECT COALESCE(MAX(id),0) FROM quota_snapshots) q,(SELECT COALESCE(MAX(id),0) FROM updates) u,(SELECT COUNT(*) FROM task_controls) c").get() as any;return `${r.e}.${r.t}.${r.q}.${r.u}.${r.c}`;};
+ const revision=()=>{const r=store.db.prepare("SELECT (SELECT COALESCE(MAX(id),0) FROM events) e,(SELECT COALESCE(MAX(updated_at),0) FROM tasks) t,(SELECT COALESCE(MAX(id),0) FROM quota_snapshots) q,(SELECT COALESCE(MAX(id),0) FROM updates) u,(SELECT COUNT(*) FROM task_controls) c").get() as any;const hb=heartbeat();const calls=Array.isArray(hb?.activity?.calls)?hb.activity.calls:[];return `${r.e}.${r.t}.${r.q}.${r.u}.${r.c}.${L.workerHealth(hb,now(),opts.isAlive).state}.${calls.map((c:any)=>`${c.callId?.slice(-6)}${c.stop?.termination??''}`).join(',')}`;};
 
  async function api(req:IncomingMessage,res:ServerResponse,url:URL,s:{csrf:string}){
   const path=url.pathname;const method=req.method||'GET';
   if(method==='GET'){
    if(path==='/api/session')return send(res,200,{csrf:s.csrf,port});
-   if(path==='/api/overview')return send(res,200,q.overview(store,heartbeat(),opts.resources(),now(),policy()));
+   if(path==='/api/overview'){const ov:any=q.overview(store,heartbeat(),opts.resources(),now(),policy());ov.service.worker=workerH();return send(res,200,ov);}
    if(path==='/api/tasks')return send(res,200,q.taskList(store,{status:url.searchParams.get('status')||undefined,q:url.searchParams.get('q')||undefined,limit:Number(url.searchParams.get('limit'))||50,offset:Number(url.searchParams.get('offset'))||0}));
    const m=/^\/api\/tasks\/([0-9a-f-]{36})$/.exec(path);if(m){const d=q.taskDetail(store,m[1]!,now());return d?send(res,200,d):fail(res,404,'Görev bulunamadı.');}
    if(path==='/api/agents')return send(res,200,q.agents(store,now()));
@@ -62,6 +64,8 @@ export function createPanel(opts:PanelOptions){
    if(path==='/api/memory')return send(res,200,q.memoryOverview(store));
    if(path==='/api/config')return send(res,200,{config:{...config,...admin.fileConfig(),models:config.models},panel:{host:'127.0.0.1',port},dataDir:opts.dataDir,note:'Parolalar, OAuth tokenları ve sağlayıcı kimlik bilgileri bu panelde hiçbir zaman gösterilmez.'});
    if(path==='/api/scheduler')return send(res,200,admin.state());
+   if(path==='/api/worker'){const hb=heartbeat();return send(res,200,{health:workerH(),activity:{at:hb?.activity?.at??null,calls:(Array.isArray(hb?.activity?.calls)?hb.activity.calls:[]).slice(0,16).map((c:any)=>({taskId:c.taskId,node:c.node,role:c.role,provider:c.provider,model:c.model,effort:c.effort,attempt:c.attempt,startedAt:c.startedAt,deadlineAt:c.deadlineAt,stop:c.stop?{action:c.stop.action,termination:c.stop.termination}:null}))},providers:L.providerTelemetry(store,hb,q.quotaStatus(store,policy(),now()),now()),note:'Read from the worker heartbeat and the database; no provider or quota query is made by the panel.'});}
+   const lv=/^\/api\/tasks\/([0-9a-f-]{36})\/live$/.exec(path);if(lv){const d=L.taskLive(store,lv[1]!,heartbeat(),now(),{after:Number(url.searchParams.get('after'))||0,isAlive:opts.isAlive});return d?send(res,200,d):fail(res,404,'Görev bulunamadı.');}
    if(path==='/api/stream')return stream(req,res);
   }
   if(method==='POST'){
@@ -80,7 +84,7 @@ export function createPanel(opts:PanelOptions){
  }
  let tick=0;
  const timer=setInterval(()=>{if(!streams.size)return;tick++;try{const rev=revision();if(rev!==lastRev){lastRev=rev;for(const r of streams)r.write(`event: rev\ndata: ${JSON.stringify({rev})}\n\n`);}
-  if(tick%2===0){const data=JSON.stringify({resources:opts.resources(),heartbeat:heartbeat()?.at??null,now:now()});for(const r of streams)r.write(`event: res\ndata: ${data}\n\n`);}else for(const r of streams)r.write(': keepalive\n\n');}catch{}},1500);
+  if(tick%2===0){const w=workerH();const data=JSON.stringify({resources:opts.resources(),heartbeat:heartbeat()?.at??null,now:now(),worker:{state:w.state,label:w.label,detail:w.detail,activeCalls:w.activeCalls,canProgress:w.canProgress}});for(const r of streams)r.write(`event: res\ndata: ${data}\n\n`);}else for(const r of streams)r.write(': keepalive\n\n');}catch{}},1500);
  timer.unref();
 
  const server:Server=createServer(async(req,res)=>{

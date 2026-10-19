@@ -44,3 +44,5 @@ a{color:var(--accent)}nav a{color:var(--text)}nav a.active{color:var(--accent-in
 .row .bar{flex:1;min-width:140px}
 
 .chk{display:flex;gap:8px;align-items:flex-start;font-weight:normal;margin:10px 0}.chk input{width:auto;margin-top:3px}.fld{display:block;margin:10px 0}.sm{font-size:12px;margin:8px 0}.actions{margin-top:12px}
+
+.card.inner{margin-top:10px;background:transparent}.steps{list-style:none;padding:0;margin:8px 0}.step{margin:6px 0}.step .ico{display:inline-block;width:1.4em}.step.done .ico{color:var(--ok)}.step.failed .ico{color:var(--bad)}.step.pending .ico{color:var(--warn)}#worker-state{display:inline-block;margin:6px 12px}

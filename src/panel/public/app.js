@@ -54,16 +54,103 @@ const tokenText=t=>{if(!t)return '—';const r=t.reported,parts=[];const semText
  parts.push(`gerçek sağlayıcı çağrısı: ${t.localRequests??0}`);if(r?.engineTurns!=null)parts.push(`motor tur sayacı: ${r.engineTurns} (motora özgü, istek sayısı değildir)`);
  parts.push(`parasal maliyet: ${r?.costUsd!=null?'$'+r.costUsd:'raporlanmadı (abonelik)'}`);return parts.join(' · ');};
 
+// ---- canlı durum (worker gerçek durumu) ----
+const WSTATE={healthy:['Sağlıklı','ok'],busy:['Meşgul','run'],stopping:['Kapanıyor','warn'],offline:['Çevrimdışı','bad'],stale:['Nabız eski','bad'],recovering:['Toparlanıyor','warn']};
+const workerPill=w=>{const [t,c]=WSTATE[w?.state]||['Bilinmiyor','unk'];return h('span',{class:'pill '+c,title:w?.detail||''},'İşçi: '+t);};
+const fmtDur=ms=>{if(ms==null||!isFinite(ms))return '—';const s=Math.max(0,Math.floor(ms/1000));return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;};
+const EFF={
+  completed:['Tamamlandı','Görev tamamlandı.'],failed:['Başarısız',''],cancelled:['İptal edildi','Görev iptal edildi (kalıcı durum).'],blocked:['Engellendi',''],
+  stop_requested:['Durdurma istendi','İstek kaydedildi; işçi henüz sinyal göndermedi.'],stopping:['Durduruluyor','Sağlayıcı çağrısı sonlandırılıyor; onay bekleniyor. Görev henüz DURDU sayılmaz.'],
+  cancel_requested:['İptal istendi','İstek kaydedildi; işçi henüz sinyal göndermedi.'],cancelling:['İptal ediliyor','Sağlayıcı çağrısı sonlandırılıyor; onay bekleniyor.'],
+  stop_pending_offline:['Durdurma bekliyor — işçi çevrimdışı','İşçi çalışmıyor: istek, işçi başlayınca HİÇBİR sağlayıcı çağrısı yapılmadan önce uygulanır.'],cancel_pending_offline:['İptal bekliyor — işçi çevrimdışı','İşçi çalışmıyor: istek, işçi başlayınca hiçbir sağlayıcı çağrısı yapılmadan önce uygulanır.'],
+  paused:['Durduruldu (duraklatıldı)','Güvenli noktada duraklatıldı; "Devam ettir" ile sürdürülebilir.'],worker_unavailable:['İşçi çalışmıyor — görev ilerleyemez','Kalıcı durum RUNNING görünse de bu bir CANLI durum değildir.'],
+  planning_call:['Planlama — sağlayıcı çağrısı sürüyor',''],final_call:['Nihai yanıt — sağlayıcı çağrısı sürüyor',''],executing_call:['Yürütme — sağlayıcı çağrısı sürüyor',''],verifying:['Doğrulanıyor',''],
+  planning:['Planlama (çağrılar arasında)',''],executing:['Yürütülüyor',''],final:['Nihai çıktı hazırlanıyor',''],provider_timeout:['Sağlayıcı zaman aşımı','Yedek sağlayıcı/yeniden deneme belirleniyor.'],
+  retrying:['Yeniden deneniyor',''],scheduled:['Zamanlandı',''],waiting:['Sırada (bekliyor)',''],waiting_quota:['Kota/sağlayıcı bekleniyor',''],waiting_resources:['Kaynak bekleniyor',''],unknown:['Bilinmiyor','']};
+const SEVCLS={ok:'ok',info:'run',warn:'warn',bad:'bad'};
+const TRANS={provider_timeout:'zaman aşımı',provider_fallback:'sağlayıcı değişimi',provider_error:'sağlayıcı hatası',task_retry_scheduled:'yeniden deneme planlandı',planning_circuit_breaker:'planlama devre kesici',recovery_paused:'kurtarma: duraklatıldı',node_interrupted:'ajan kesildi'};
+const STAGEICON={done:'✔',pending:'⏳',failed:'✖','n/a':'–'};
+const OUTCOME={completed:'tamam',timeout:'zaman aşımı',failed:'hata',stopped:'durduruldu',interrupted:'kesintiye uğradı',aborted:'durduruldu'};
+let liveCtx=null;
+function effText(d){const e=d.effective;const [label,det]=EFF[e.code]||[e.code,''];let more=det;
+  if(e.code==='failed'||e.code==='blocked')more=e.params.error||'';
+  if(e.code==='retrying')more=`Deneme ${e.params.attempt}; ${fmtTime(e.params.nextAt)} civarında`;
+  if(e.code==='waiting_quota'||e.code==='waiting_resources')more=(e.params.reason||'')+(e.params.nextAt?` · sonraki kontrol ${fmtTime(e.params.nextAt)}`:'');
+  if(e.code==='worker_unavailable')more=`İşçi ${e.params.worker}. Kalıcı durum ${e.params.persisted} (canlı değil).`;
+  if(e.code==='provider_timeout')more=`${pname(e.params.provider)}/${e.params.model||'varsayılan'}: ${det}`;
+  if(e.code==='paused'&&e.params.recovery)more=e.params.recovery;
+  return [label,more];}
+function renderLive(d){
+  const skew=d.now-Date.now();liveCtx.skew=skew;
+  const [label,more]=effText(d);const w=d.worker;const cc=d.currentCall;const st=d.stop;
+  const kids=[h('div',{class:'row'},h('h2',{},'Canlı durum'),h('span',{class:'sp'}),workerPill(w)),
+    h('div',{class:'row'},h('span',{class:'pill '+(SEVCLS[d.effective.severity]||'unk'),id:'eff-state'},label),h('span',{class:'muted'},more),h('span',{class:'sp'}),h('small',{class:'muted'},'Kalıcı görev durumu: '+d.task.status))];
+  if(!w.canProgress)kids.push(h('p',{class:'error'},w.detail));
+  if(cc){
+    const dl=cc.deadlineAt;
+    kids.push(h('div',{class:'card inner'},h('h3',{},cc.source==='worker'?'Şu an sağlayıcı çağrısı':'Son kaydedilen çağrı (canlı değil)'),
+      kv([['Sağlayıcı / model / effort',`${pname(cc.provider)} · ${cc.model||'varsayılan'} · ${cc.effort||'sağlayıcı varsayılanı'}`],['İşlem',cc.role==='plan'?'Planlama':cc.role==='final'?'Nihai yanıt':'Ajan düğümü: '+cc.node],['Deneme',`#${cc.attempt}${cc.staged?' · aşamalı (sınırlı ilk faz) planlama':''}`],['Başlangıç',fmtTime(cc.startedAt)],
+        cc.source==='worker'?['Geçen süre',h('b',{class:'mono','data-start':cc.startedAt},fmtDur(Date.now()+skew-cc.startedAt))]:null,
+        ['Yapılandırılmış sınır',`${fmtDur(cc.timeoutMs)} (bitiş ${fmtTime(dl)})`+(cc.source==='worker'?'':'')],
+        cc.source==='worker'?['İlerleme',cc.progress+' — sağlayıcı CLI\'ı ara ilerleme bildirmiyor; gösterilen yalnızca gerçek geçen süredir']:['Not',cc.note],
+        cc.pid?['İşlem (PID)',String(cc.pid)]:null].filter(Boolean))));
+  }
+  if(st.requested){
+    kids.push(h('div',{class:'card inner'},h('h3',{},(st.action==='cancel'?'İptal':'Durdurma')+' isteği — adımlar'),
+      h('ol',{class:'steps'},st.stages.map(x=>h('li',{class:'step '+x.state},h('span',{class:'ico'},STAGEICON[x.state]||'?'),' ',h('b',{},{received:'İstek alındı',signal:'İptal sinyali gönderildi',terminated:'Sağlayıcı süreci sonlandı (onaylı)',applied:st.action==='cancel'?'Görev güvenle iptal edildi':'Görev güvenle duraklatıldı'}[x.key]),' ',h('span',{class:'muted'},x.at?fmtTime(x.at)+' · ':''),h('span',{class:'muted'},x.detail)))),
+      st.warning?h('p',{class:'error'},'⚠ '+st.warning):null,h('small',{class:'muted'},'"Durdu/İptal edildi" yalnızca işçi onayladığında ve kalıcı görev durumu '+(st.action==='cancel'?'CANCELLED':'PAUSED')+' olduğunda gösterilir. Şu anki kalıcı durum: '+st.finalState+'.')));
+  }
+  if(d.transitions.length)kids.push(h('div',{class:'card inner'},h('h3',{},'Zaman aşımı, yedek sağlayıcı ve yeniden deneme geçmişi'),table(['Zaman','Olay','Ayrıntı'],d.transitions.slice().reverse().map(x=>({cells:[fmtTime(x.at),TRANS[x.type]||x.type,h('span',{class:'mono'},x.detail)]})))));
+  const pl=d.planning;
+  const planKids=[h('h2',{},'Planlama'),kv([['Aşama',pl.phase||'—'],['Aşamalı planlama',pl.staged?'AÇIK — '+(pl.stagedReason||''):'kapalı'],['Planlama denemesi',String(pl.attempts.length)],['Yürütme DAG\'ı',pl.dag.produced?`üretildi (${pl.dag.total} düğüm)`:'Henüz üretilmedi — planlama denemeleri tamamlanmış mühendislik işi DEĞİLDİR'],['Korunan kalan iş',pl.remainingWork?h('span',{class:'mono'},pl.remainingWork):'yok'],['Kullanılan faz',String(pl.phases.used)]]),
+    pl.breaker?h('p',{class:'error'},'Planlama engellendi (devre kesici): '+pl.breaker.why):null,pl.recovery?h('p',{class:'pill warn'},'Kurtarma: '+pl.recovery.reason):null,
+    pl.attempts.length?table(['#','Sağlayıcı / model / effort','Aşamalı','Sonuç','Süre'],pl.attempts.map(a=>({cells:[a.n,`${pname(a.provider)} · ${a.model||'varsayılan'} · ${a.effort||'—'}`,a.staged?'evet':'hayır',OUTCOME[a.outcome]||a.outcome,a.durationMs!=null?fmtDur(a.durationMs):'—']}))):null,
+    pl.dag.produced?table(['Düğüm','Durum','Sağlayıcı / model'],pl.dag.nodes.map(n=>({cells:[h('span',{class:'mono'},n.key),pill(n.status==='COMPLETED'?'COMPLETED':n.status==='RUNNING'?'RUNNING':'READY',n.status),n.provider?`${pname(n.provider)} · ${n.model||''}`:'—']}))):null];
+  kids.push(h('div',{class:'card inner'},planKids));
+  if(d.calls.length)kids.push(h('div',{class:'card inner'},h('h3',{},'Son model çağrıları ve token verisi'),table(['Zaman','Sağlayıcı / model','Sonuç','Süre','Sağlayıcı token verisi'],d.calls.slice().reverse().map(c=>({cells:[fmtTime(c.at),`${pname(c.provider)} · ${c.model||'varsayılan'} · ${c.effort||'—'}`,(OUTCOME[c.outcome]||c.outcome)+(c.errorClass?' ('+c.errorClass+')':''),fmtDur(c.durationMs),c.usage.reportedKnown?`girdi ${c.usage.reported.input??'?'} / çıktı ${c.usage.reported.output??'?'}${c.usage.partial?' (kısmi: çağrı tamamlanmadı)':''}`:h('span',{class:'muted'},'BİLİNMİYOR — sağlayıcı bildirmedi; sıfır değildir, kota tüketilmediği anlamına da gelmez')]})))));
+  const root=$('#live-root');if(root){root.replaceChildren(h('div',{class:'card'},kids));}
+}
+function appendTimeline(events){
+  const tl=$('#tl');if(!tl||!liveCtx)return;
+  for(const e of events){if(liveCtx.seen.has(e.id))continue;liveCtx.seen.add(e.id);tl.append(h('div',{'data-eid':e.id},h('b',{},e.type),' ',h('span',{class:'muted'},fmtTime(e.at)),' ',h('span',{class:'mono muted'},short(e.detail,140))));}
+  if(liveCtx.seen.size>400){/* bounded: the DOM keeps the newest 300 */while(tl.children.length>300)tl.firstChild.remove();}
+}
+async function refreshLive(){
+  if(!liveCtx||current.route!=='task'||current.id!==liveCtx.id)return;
+  const ctx=liveCtx;const seq=++ctx.seq;
+  let d;try{d=await api(`/api/tasks/${ctx.id}/live?after=${ctx.cursor}`);}catch(e){if(e.message!=='auth'&&$('#live-root'))$('#live-root').replaceChildren(h('div',{class:'card'},h('p',{class:'error'},'Canlı durum alınamadı: '+e.message+' (bağlantı yeniden denenecek)')));return;}
+  if(liveCtx!==ctx||seq<ctx.applied||d.cursor<ctx.cursor)return;// out-of-order or stale answers never overwrite newer state
+  ctx.applied=seq;ctx.cursor=Math.max(ctx.cursor,d.cursor);renderLive(d);appendTimeline(d.events);
+  const status=d.task.status;const changed=ctx.status!==null&&ctx.status!==status;ctx.status=status;
+  const structural=d.events.some(e=>['node_accepted','plan_expanded','verification','final_prepared','node_started'].includes(e.type));
+  if(changed||(structural&&Date.now()-ctx.lastFull>8000)){ctx.lastFull=Date.now();await views.task(ctx.id,true);}
+  if(d.more)setTimeout(refreshLive,50);
+}
+function startTicker(){clearInterval(startTicker.t);startTicker.t=setInterval(()=>{if(!liveCtx)return;document.querySelectorAll('[data-start]').forEach(el=>{el.textContent=fmtDur(Date.now()+(liveCtx.skew||0)-Number(el.dataset.start));});},1000);}
+
+function teleCard(tele){
+  const t=(ms)=>ms?fmtTime(ms):'—';
+  return h('div',{class:'card'},h('div',{class:'row'},h('h2',{},'Sağlayıcı etkinliği, kota ve kullanım'),h('span',{class:'sp'}),workerPill(tele.health)),
+    h('p',{class:'sub'},tele.note+' Sayfayı açmak/yenilemek sağlayıcıya veya kota uç noktasına sorgu göndermez.'),
+    table(['Sağlayıcı','Kota durumu','Son kota güncellemesi','Kullanılabilirlik','Aktif çağrı','Bekleme (cooldown)','Bilinen kullanım (24 sa)'],tele.providers.map(p=>({cells:[pname(p.provider),
+      h('span',{title:p.quota.reason},`${QST[p.quota.state]||p.quota.state}${p.quota.windows[0]?` · 5 sa: ${p.quota.windows[0].five==null?'BİLİNMİYOR':'%'+Math.round(p.quota.windows[0].five)} / hafta: ${p.quota.windows[0].weekly==null?'BİLİNMİYOR':'%'+Math.round(p.quota.windows[0].weekly)}`:''}`),
+      t(p.quota.lastUpdate),
+      p.availability?(p.availability.userDisabled?'kullanıcı kapattı':p.availability.available?(p.capacity?.status||'hazır'):'yok'):'bilinmiyor (işçi bildirmiyor)',
+      String(p.activeInvocations),p.cooldown?`${until(p.cooldown.until)} sonra (${p.cooldown.reason||'—'})`:'yok',
+      h('span',{},`${p.usage24h.localInvocations} çağrı · raporlu girdi ${p.usage24h.reportedInput??'BİLİNMİYOR'} / çıktı ${p.usage24h.reportedOutput??'BİLİNMİYOR'}`,p.usage24h.note?h('div',{class:'muted sm'},p.usage24h.note):null)]}))));
+}
+const QST={unknown:'bilinmiyor',ok:'yeterli',stale:'eski veri',blocked:'sınırda/tükendi',would_cross:'sınır aşılabilir',error:'okuma hatası'};
+
 // ---- ekranlar ----
 const views={};
 views.home=async()=>{
   const o=await api('/api/overview');const c=o.counts;const up=o.service.state==='healthy';
-  $('#svc-dot').className='dot '+(up?'ok':'bad');
+  $('#svc-dot').className='dot '+((o.service.worker?['healthy','busy'].includes(o.service.worker.state):up)?'ok':'bad');
   const stat=(n,l,cls)=>h('div',{class:'card stat'},h('b',{class:cls},n),h('span',{},l));
   const byProv={};for(const q of o.quota)(byProv[q.provider]??=[]).push(q);
   const caps={};try{(await api('/api/health')).capabilities.forEach(x=>caps[x.provider]=x);}catch{}
   const root=h('div',{},
-    h('h1',{},'Ana ekran'),h('p',{class:'sub'},up?`Servis çalışıyor (PID ${o.service.pid}, son nabız ${Math.round(o.service.heartbeatAgeMs/1000)} sn önce)`:'Servis yanıt vermiyor — systemctl --user status ai-orchestrator.service'),
+    h('h1',{},'Ana ekran'),h('p',{class:'sub'},o.service.worker?`İşçi: ${(WSTATE[o.service.worker.state]||['bilinmiyor'])[0]} — ${o.service.worker.detail}${up?` (PID ${o.service.pid}, son nabız ${Math.round(o.service.heartbeatAgeMs/1000)} sn önce)`:''}`:(up?`Servis çalışıyor (PID ${o.service.pid})`:'Servis yanıt vermiyor — systemctl --user status ai-orchestrator.service')),
     h('div',{class:'grid g4'},stat(c.active,'Aktif görev'),stat(c.waiting+c.paused,'Bekleyen / durdurulmuş'),stat(c.completed,'Tamamlanan','ok'),stat(c.failed,'Başarısız / engelli'),stat(o.activeAgents,'Aktif ajan')),
     h('h3',{},'Sağlayıcılar ve kota'),
     h('div',{class:'grid g3'},['claude','codex','antigravity'].map(p=>{const rows=(byProv[p]||[]).sort((a,b)=>a.window.localeCompare(b.window));const st=o.providers.find(x=>x.provider===p);const cp=caps[p];
@@ -89,13 +176,13 @@ views.tasks=async()=>{
 };
 
 function actions(t){
-  const b=(label,action,cls,confirmMsg)=>h('button',{class:cls||'',onclick:async()=>{if(confirmMsg&&!confirm(confirmMsg))return;try{const r=await post(`/api/tasks/${t.id}/${action}`);toast(r.message||'İşlem uygulandı: '+(STATUS[r.status]?.[0]||r.status));reload();}catch(e){toast(e.message);}}},label);
+  const b=(label,action,cls,confirmMsg)=>h('button',{class:cls||'',onclick:async(ev)=>{if(confirmMsg&&!confirm(confirmMsg))return;const btn=ev.currentTarget;btn.disabled=true;try{const r=await post(`/api/tasks/${t.id}/${action}`);toast(r.message||'İşlem isteği kaydedildi (henüz uygulanmadı olabilir): '+(STATUS[r.status]?.[0]||r.status));if(liveCtx)liveCtx.cursor=0;await refreshLive();if(!r.applied&&['pause','cancel'].includes(action)){/* keep the button disabled: a duplicate request adds nothing */}else await reload();}catch(e){btn.disabled=false;toast(e.message);}}},label);
   const s=t.status;const out=[];
   if(['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES','RUNNING','RECOVERING'].includes(s)&&!t.pendingControl)out.push(b('Durdur','pause'));
   if(s==='PAUSED')out.push(b('Devam ettir','resume','primary'));
   if(['BLOCKED','FAILED'].includes(s))out.push(b('Yeniden dene','retry','primary','Görev, dosya durumu uzlaştırıldı varsayılarak yeniden denenecek. Devam edilsin mi?'));
   if(['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES','RUNNING','RECOVERING','PAUSED','BLOCKED'].includes(s)&&t.pendingControl!=='cancel')out.push(b('İptal et','cancel','danger','Görev iptal edilsin mi? Yapılmış dosya değişiklikleri silinmez veya geri alınmaz.'));
-  return h('div',{class:'row'},out,t.pendingControl?h('span',{class:'pill warn'},t.pendingControl==='pause'?'Durdurma isteği bekliyor (güvenli noktada uygulanır)':'İptal isteği bekliyor (güvenli noktada uygulanır)'):null);
+  return h('div',{class:'row'},out,t.pendingControl?h('span',{class:'pill warn'},t.pendingControl==='pause'?'Durdurma isteği bekliyor (işçi onayını bekliyor)':'İptal isteği bekliyor (işçi onayını bekliyor)'):null);
 }
 function schedulerCards(sc){
   if(!sc)return null;const secs=ms=>ms==null?'—':(ms<1000?ms+' ms':(ms/1000).toFixed(1)+' sn');
@@ -117,11 +204,12 @@ function schedulerCards(sc){
   if(sc.selection.length)out.push(h('div',{class:'card'},h('h2',{},'Model seçim gerekçeleri'),table(['Düğüm','Tür / karmaşıklık','Gereken','Seçilen','Gerekçe'],sc.selection.map(x=>({cells:[x.node,`${x.taskKind||'—'} / ${x.complexity??'—'}`,x.required?`${x.required.tier} · ${x.required.effort}`:'—',`${pname(x.provider)} · ${x.model||'varsayılan'} (${x.tier||'?'}${x.effort?' · '+x.effort:''})`,short(x.reason||'',200)]}))),sc.escalations.length?h('details',{},h('summary',{},'Başarısızlık sınıfı ve yükseltmeler ('+sc.escalations.length+')'),sc.escalations.map(e=>h('div',{class:'muted'},`${e.node||'doğrulama'}: ${e.class||''} ${e.boost?`→ effort +${e.boost.effort}, seviye +${e.boost.tier}`:''} ${short(e.why||'',160)}`))):null));
   return out.length?h('div',{},out):null;
 }
-views.task=async id=>{
+views.task=async(id,soft)=>{
   const t=await api('/api/tasks/'+id);
   const root=h('div',{},h('p',{},h('a',{href:'#/tasks'},'← Görevler')),
     h('div',{class:'row'},h('h1',{},'Görev '+short(t.id,8)),pill(t.status),h('span',{class:'sp'}),actions(t)),
     h('p',{class:'sub'},t.cwd),
+    h('div',{id:'live-root'},h('div',{class:'card muted'},'Canlı durum yükleniyor…')),
     h('div',{class:'grid g2'},
       h('div',{class:'card'},h('h2',{},'Özet'),progressBar(t.progress),kv([['Aşama',t.phase],['Başlangıç',fmtTime(t.startedAt)],['Bitiş',t.finishedAt?fmtTime(t.finishedAt):(['COMPLETED','FAILED','CANCELLED','BLOCKED'].includes(t.status)?'—':'devam ediyor')],['Lider',t.leader?`${pname(t.leader.provider)} · ${t.leader.model} · effort ${t.leader.effort}`:'henüz atanmadı'],t.finalOutput&&['Nihai çıktıyı hazırlayan',`${pname(t.finalOutput.provider)} · ${t.finalOutput.model} · effort ${t.finalOutput.effort}${t.finalOutput.switchedFromLeader?' (lider değişti — olaylara bakın)':' (lider)'}`],t.memory&&['Proje hafızası',t.memory.status==='failed'?h('span',{class:'error'},'güncellenemedi: '+t.memory.error):`kaydedildi (${t.memory.entries??0} kayıt)`],t.rollback&&['Geri alma',`git: ${t.rollback.git} · dosya anlık görüntüsü: ${t.rollback.files}`],t.waitReason&&['Bekleme nedeni',t.waitReason],t.nextAt&&['Sonraki deneme',fmtTime(t.nextAt)+' ('+until(t.nextAt)+')'],t.error&&['Hata',h('span',{class:'error'},t.error)],t.commit&&['Yerel commit',h('span',{class:'mono'},t.commit)],['Doğrulama',t.validated==null?'—':t.validated?'bağımsız test çalıştı':'doğrulanmadı (test yok)']])),
       h('div',{class:'card'},h('h2',{},'İstek'),h('pre',{},t.prompt))),
@@ -142,8 +230,12 @@ views.task=async id=>{
         t.files.scopeViolation.truncated?h('p',{class:'muted'},`İlk ${t.files.scopeViolation.files.length} yol gösteriliyor (toplam ${t.files.scopeViolation.total}).`):null):null,
       h('div',{class:'card'},h('h2',{},'Token kullanımı'),t.usage.length?t.usage.map(u=>h('div',{},h('b',{},pname(u.provider)+': '),tokenText(u))):h('p',{class:'muted'},'Yok.'),h('small',{class:'muted'},'Raporlanan değerler sağlayıcının bildirdiği sayılardır; tahmini değerler yerel hesaptır ve ikisi asla toplanmaz. "bilinmiyor" sıfır demek değildir.'))),
     h('div',{class:'card'},h('h2',{},'Nihai çıktı'),t.result?h('pre',{},t.result):h('p',{class:'muted'},t.status==='COMPLETED'?'Çıktı boş.':'Görev henüz tamamlanmadı.')),
-    h('div',{class:'card'},h('details',{},h('summary',{},'Olay zaman çizelgesi ('+t.timeline.length+')'),h('div',{class:'tl'},t.timeline.map(e=>h('div',{},h('b',{},e.type),' ',h('span',{class:'muted'},fmtTime(e.at)),' ',h('span',{class:'mono muted'},short(e.detail,140))))))));
+    h('div',{class:'card'},h('details',{},h('summary',{},'Olay zaman çizelgesi ('+t.timeline.length+')'),h('div',{class:'tl',id:'tl'},t.timeline.map(e=>h('div',{'data-eid':e.id},h('b',{},e.type),' ',h('span',{class:'muted'},fmtTime(e.at)),' ',h('span',{class:'mono muted'},short(e.detail,140))))))));
   render(root);
+  if(!liveCtx||liveCtx.id!==id){liveCtx={id,cursor:0,seen:new Set(t.timeline.map(e=>e.id)),seq:0,applied:0,status:t.status,lastFull:Date.now(),skew:0};startTicker();}
+  else{liveCtx.seen=new Set([...liveCtx.seen,...t.timeline.map(e=>e.id)]);liveCtx.status=t.status;}
+  if(!soft)liveCtx.cursor=0;
+  await refreshLive();
 };
 
 views.agents=async()=>{
@@ -180,10 +272,11 @@ views.history=async()=>{
 };
 
 views.health=async()=>{
-  const d=await api('/api/health');
+  const d=await api('/api/health');let tele=null;try{tele=await api('/api/worker');}catch{/* telemetry is optional */}
   render(h('div',{},h('h1',{},'Sağlayıcı sağlığı'),h('p',{class:'sub'},'Kontrol: '+(d.checkedAt?ago(d.checkedAt):'—')+' · sıfır model çağrısı (sürüm/oturum komutları)'),
     h('div',{class:'grid g3'},d.capabilities.map(c=>{const st=d.state.find(s=>s.provider===c.provider);return h('div',{class:'card'},h('div',{class:'row'},h('h2',{},pname(c.provider)),h('span',{class:'sp'}),h('span',{class:'pill '+(c.health==='healthy'?'ok':c.health==='unknown'?'warn':'bad')},c.health==='healthy'?'sağlıklı':c.health==='unknown'?'bilinmiyor':'ulaşılamıyor')),
       kv([['Sürüm',c.version],['Tam erişim kipi',c.fullAccess?'destekleniyor':'yok'],['Modeller',c.models.join(', ')||'sağlayıcı varsayılanı'],['Effort',c.efforts.join(', ')||'—'],['Çağrılar',`${st.successes}/${st.total} başarılı`],['Ardışık hata',st.failures],['Ort. gecikme',st.avgLatencyMs?Math.round(st.avgLatencyMs/1000)+' sn':'—'],['Son hata türü',st.lastError||'—']]));}))));
+  if(tele){const c=$('#content').firstChild;if(c)c.append(teleCard(tele));}
 };
 views.updates=async()=>{const d=await api('/api/updates');render(h('div',{},h('h1',{},'Güncelleme geçmişi'),h('div',{class:'card'},table(['Zaman','Durum','Özet'],d.map(u=>({cells:[fmtTime(u.at),pill('x',u.status||'—'),h('span',{class:'mono'},short(u.summary,400))]}))))));};
 views.tests=async()=>{const d=await api('/api/tests');render(h('div',{},h('h1',{},'Test sonuçları'),h('p',{class:'sub'},'Otomatik test kayıtları mock/hata enjeksiyonu içerir; gerçek sağlayıcı doğrulaması kabul matrisinde ayrıdır.'),
@@ -273,13 +366,14 @@ function render(node){const y=scrollY;content.replaceChildren(node);fillBars(con
 async function reload(){
   if(current.route==='scheduler'&&document.activeElement&&document.activeElement.tagName==='INPUT')return;// do not re-render under the user's cursor
   try{
-    if(current.route==='task')await views.task(current.id);else await views[current.route]();
+    if(current.route==='task'){if(liveCtx&&liveCtx.id===current.id)await refreshLive();else await views.task(current.id);}else await views[current.route]();
     $('#live').textContent=$('#live').dataset.ok==='1'?'canlı bağlantı':$('#live').textContent;
   }catch(e){if(e.message!=='auth')content.replaceChildren(h('div',{class:'card'},h('h1',{},'Hata'),h('p',{class:'error'},e.message)));}
 }
 function route(){
   const hash=location.hash.replace(/^#\/?/,'');const [r,id]=hash.split('/');
   const name=!r?'home':r==='tasks'&&id?'task':views[r]?r:'home';
+  if(!(name==='task'&&liveCtx&&liveCtx.id===id)){liveCtx=null;clearInterval(startTicker.t);}
   current={route:name,id};
   document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('active',a.dataset.r===(name==='task'?'tasks':name)));
   reload();
@@ -288,10 +382,11 @@ addEventListener('hashchange',route);
 function schedule(){clearTimeout(reloadTimer);reloadTimer=setTimeout(reload,250);}
 function connect(){
   const es=new EventSource('/api/stream');const live=$('#live');
-  es.addEventListener('open',()=>{live.dataset.ok='1';live.textContent='canlı bağlantı';});
+  es.addEventListener('open',()=>{live.dataset.ok='1';live.textContent='canlı bağlantı';if(current.route==='task')refreshLive();});// after a reconnect: recover missed events from the cursor
   es.addEventListener('rev',schedule);
-  es.addEventListener('res',e=>{const d=JSON.parse(e.data);const box=$('#res');if(box&&d.resources){box.replaceChildren(...resBars(d.resources));fillBars(box);}$('#svc-dot').className='dot '+(d.heartbeat&&d.now-d.heartbeat<15000?'ok':'bad');});
-  es.addEventListener('error',()=>{live.dataset.ok='0';live.textContent='bağlantı koptu — yeniden deneniyor…';});
+  es.addEventListener('res',e=>{const d=JSON.parse(e.data);const box=$('#res');if(box&&d.resources){box.replaceChildren(...resBars(d.resources));fillBars(box);}$('#svc-dot').className='dot '+(d.worker&&['healthy','busy'].includes(d.worker.state)?'ok':'bad');if(d.worker&&liveCtx&&liveCtx.workerState!==d.worker.state){liveCtx.workerState=d.worker.state;refreshLive();}// worker health changed (e.g. it went offline): the task state must be re-derived at once
+    const ws=$('#worker-state');if(ws&&d.worker){const [t,c]=WSTATE[d.worker.state]||['Bilinmiyor','unk'];ws.className='pill '+c;ws.textContent='İşçi: '+t;ws.title=d.worker.detail||'';}});
+  es.addEventListener('error',()=>{live.dataset.ok='0';live.textContent='bağlantı koptu — yeniden deneniyor…';const ws=$('#worker-state');if(ws){ws.className='pill unk';ws.textContent='İşçi: bilinmiyor (panel bağlantısı koptu)';}});
 }
 // ---- yeni görev ----
 const dlg=$('#task-dialog');
