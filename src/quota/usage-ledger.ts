@@ -20,7 +20,7 @@ export function usageRecords(callId:string,provider:Provider,promptLength:number
   {callId,provider,source:'estimated',input:Math.ceil(promptLength/4),output:Math.ceil(resultLength/4),requests:null,costUsd:null,method:'characters-divided-by-four',...(usage?.source==='estimated'?{clawEstimate:{input:num(usage.input),output:num(usage.output)}}:{})}];
  if(usage?.source==='reported'&&(num(usage.input)!==null||num(usage.output)!==null))
   records.push({callId,provider,source:'reported',input:num(usage.input),output:num(usage.output),requests:num(usage.requests),costUsd:num(usage.costUsd),
-   ...(usage.schema===2?{cacheRead:num(usage.cacheRead),cacheWrite:num(usage.cacheWrite),reasoning:num(usage.reasoning),turns:num(usage.turns),semantics:{inputIncludesCache:typeof usage.inputIncludesCache==='boolean'?usage.inputIncludesCache:null,outputIncludesReasoning:typeof usage.outputIncludesReasoning==='boolean'?usage.outputIncludesReasoning:null},schema:2}:{}),method:'provider-reported'});
+   ...(usage.schema===2?{cacheRead:num(usage.cacheRead),cacheWrite:num(usage.cacheWrite),reasoning:num(usage.reasoning),turns:num(usage.turns),semantics:{inputIncludesCache:typeof usage.inputIncludesCache==='boolean'?usage.inputIncludesCache:null,outputIncludesReasoning:typeof usage.outputIncludesReasoning==='boolean'?usage.outputIncludesReasoning:null},schema:2}:{}),method:usage.partial?'provider-reported (partial: the call did not complete)':'provider-reported'});
  return records;
 }
 

@@ -143,7 +143,7 @@ test('C5 batch ve adaptif aynı ledger yolunu kullanır: aynı kullanım nesnesi
  assert.deepEqual(a,b);
  // both modes route every provider call through Coordinator.invoke → usageRecords/recordUsage/modelCallEvent (single code path)
  const src=readFileSync(new URL('../../src/coordinator.ts',import.meta.url),'utf8');
- assert.equal((src.match(/usageRecords\(callId,/g)||[]).length,2,'success and failure paths of invoke() are the only writers');
+ assert.equal((src.match(/usageRecords\(callId,/g)||[]).length,3,'success, stopped and failed paths of invoke() are the only writers');
  void until;
 });
 

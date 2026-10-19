@@ -1,6 +1,6 @@
 import type {Config} from '../../config/schema.js';
 import type {Store,Task} from '../queue/task-store.js';
-import type {Reply} from '../claw/claw-client.js';
+import {ProviderAborted,type Reply} from '../claw/claw-client.js';
 import {adaptiveCapacity,type ProviderLoad} from '../parallelism.js';
 import type {Resources} from '../resources/resource-monitor.js';
 import {redact} from '../security.js';
@@ -40,6 +40,7 @@ export interface RunnerEnv{
  tokensUsed():number;
  /** per-provider capacity report (ceiling, current limit, status) for the panel */
  providerCapacity?():unknown[];
+ shuttingDown?():boolean;
 }
 export type RunnerResult={kind:'done';peakActive:number}|{kind:'control';action:string}|{kind:'waiting';resource:boolean;uncertain:boolean;reason:string};
 
@@ -102,7 +103,7 @@ export class AdaptiveRunner{
    claim:n=>{if(!e.store.claimNode(n.id))return false;n.status='RUNNING';n.attempts=(n.attempts??0)+1;return true;},
    claimsOf:n=>this.claimsOf(n),
    capacity:a=>this.capacity(a),
-   control:()=>e.store.pendingControl(e.task.id),
+   control:()=>e.store.pendingControl(e.task.id)??(e.shuttingDown?.()?'pause':null),
    estimateMs:n=>{const base=e.avgLatencyMs();return base?Math.max(1000,base*((n.complexity??3)/3)):20_000*(n.complexity??3);},
    run:n=>this.runNode(n),
    settle:(n,out,running)=>this.settle(n,out,running),
@@ -159,6 +160,12 @@ export class AdaptiveRunner{
    e.store.event(e.task.id,'scope_violation',record);
    decision={fatal:new IncompleteWork(`Provider wrote outside assigned file scopes; automatic commit blocked: ${base.total} path(s) outside the allowed scopes (${base.files.slice(0,5).map(f=>`${f.path} (${f.change})`).join(', ')}${base.total>5?', ...':''})${certain?'':`; the change could not be attributed to one agent (running: ${candidates.join(', ')}), so none of those agents' results were accepted`}; see the scope_violation event`)};
   }
+  if(!out.ok&&out.error instanceof ProviderAborted){
+   // user STOP/CANCEL terminated this agent's provider call: not a failure, not an attempt, no escalation. File effects of a writer are never assumed harmless.
+   if(decision.fatal||report.accepted.length)return {fatal:decision.fatal??new IncompleteWork(`Agent ${n.key} was stopped on user request after changing files; reconciliation required. No automatic replay.`)};
+   n.status='READY';n.attempts=Math.max(0,(n.attempts??1)-1);save(n);e.store.event(e.task.id,'node_interrupted',{node:n.key,reason:'stopped on user request',terminationConfirmed:out.error.confirmed});
+   return {hold:'stopped on user request'};
+  }
   if(!out.ok&&out.error instanceof NoCapacity){
    if(decision.fatal||report.accepted.length)return {fatal:decision.fatal??new IncompleteWork('Unverified file effects during provider capacity wait; reconciliation required')};
    n.status='READY';n.attempts=Math.max(0,(n.attempts??1)-1);/* nothing ran: this claim does not count as an attempt */save(n);const err=out.error;
@@ -201,8 +208,8 @@ export class AdaptiveRunner{
  private applyExpansion(parent:RNode,x:NonNullable<ReturnType<typeof extractExpansion>>,envelope=this.envelope()):boolean{
   const e=this.env;const reject=(reasons:string[])=>{e.store.event(e.task.id,'plan_expansion_rejected',{parent:parent.key,reasons:reasons.slice(0,10)});return false;};
   if(x.error||!x.expansion){return reject([x.error||'unreadable expansion']);}
-  const nodes=e.store.nodes(e.task.id) as RNode[];const used=this.payload().adaptive?.expansions??0;
-  const v=validateExpansion(x.expansion,{parent:{key:parent.key,depth:parent.origin?.depth??0},existing:nodes.map(n=>({key:n.key,goal:n.goal,dependsOn:n.dependsOn,scopes:n.scopes,readOnly:n.readOnly,status:n.status,priority:n.priority,origin:n.origin} as ExistingNode)),budgets:{maxNodes:e.config.adaptiveMaxNodes,maxExpansionNodes:e.config.adaptiveMaxExpansionNodes,maxExpansions:e.config.adaptiveMaxExpansions,expansionsUsed:used},envelope,prompt:e.task.prompt,parentPriority:parent.priority});
+  const nodes=e.store.nodes(e.task.id) as RNode[];const leader=parent.key==='leader';const pb=leader?this.phaseBudget():{key:'expansions' as const,limit:e.config.adaptiveMaxExpansions};const used=this.payload().adaptive?.[pb.key]??0;
+  const v=validateExpansion(x.expansion,{parent:{key:parent.key,depth:parent.origin?.depth??0},existing:nodes.map(n=>({key:n.key,goal:n.goal,dependsOn:n.dependsOn,scopes:n.scopes,readOnly:n.readOnly,status:n.status,priority:n.priority,origin:n.origin} as ExistingNode)),budgets:{maxNodes:e.config.adaptiveMaxNodes,maxExpansionNodes:e.config.adaptiveMaxExpansionNodes,maxExpansions:pb.limit,expansionsUsed:used},envelope,prompt:e.task.prompt,parentPriority:parent.priority});
   if(!v.ok)return reject(v.reasons);
   try{for(const node of v.nodes)this.assertSafeScopes(node);}catch(err){
    if(!(err instanceof IncompleteWork))throw err;
@@ -216,17 +223,19 @@ export class AdaptiveRunner{
    return hasCycle(merged)?'dependency cycle':null;
   });
   if(!r.ok)return reject([r.reason]);
-  e.store.mergePayload(e.task.id,{adaptive:{...this.payload().adaptive,expansions:used+1}});
-  e.store.event(e.task.id,'plan_expanded',{parent:parent.key,depth:(parent.origin?.depth??0)+1,reason:redact(x.expansion.reason).slice(0,300),nodes:v.nodes.map(n=>({key:n.key,scopes:n.scopes,dependsOn:n.dependsOn,readOnly:n.readOnly})),before:v.edges,warnings:v.warnings,budget:{expansions:`${used+1}/${e.config.adaptiveMaxExpansions}`,nodes:`${nodes.length+v.nodes.length}/${e.config.adaptiveMaxNodes}`}});
+  e.store.mergePayload(e.task.id,{adaptive:{...this.payload().adaptive,[pb.key]:used+1}});
+  e.store.event(e.task.id,'plan_expanded',{parent:parent.key,depth:(parent.origin?.depth??0)+1,reason:redact(x.expansion.reason).slice(0,300),nodes:v.nodes.map(n=>({key:n.key,scopes:n.scopes,dependsOn:n.dependsOn,readOnly:n.readOnly})),before:v.edges,warnings:v.warnings,budget:{[leader?'phases':'expansions']:`${used+1}/${pb.limit}`,nodes:`${nodes.length+v.nodes.length}/${e.config.adaptiveMaxNodes}`}});
   return true;
  }
+ /** Re-planning budget. Staged planning (large requests) has its OWN phase budget (adaptiveMaxPhases, default 12) so a many-phase backlog is not starved by the small agent-expansion budget; otherwise the legacy shared budget applies. */
+ private phaseBudget(){const e=this.env;const staged=!!this.payload().planning?.staged||e.config.adaptiveMaxPhases!==undefined;return staged?{key:'phases' as const,limit:e.config.adaptiveMaxPhases??12}:{key:'expansions' as const,limit:e.config.adaptiveMaxExpansions};}
  /** Leader-driven continuation: when the plan deliberately left work for later and the whole current graph is done, the leader is asked ONCE per phase for the next nodes. */
  private async continuePlan():Promise<boolean>{
   const e=this.env;const p=this.payload();const remaining:string|undefined=p.plan?.remainingWork;if(!remaining||!remaining.trim())return false;
-  const used=p.adaptive?.expansions??0;
+  const pb=this.phaseBudget();const used=p.adaptive?.[pb.key]??0;
   const block=(reason:string):never=>{e.store.event(e.task.id,'plan_continuation_blocked',{reason,remainingWork:redact(remaining)});throw new IncompleteWork('Incomplete task: '+reason+'; remainingWork preserved; reconciliation required');};
   const stop=this.budget();
-  if(used>=e.config.adaptiveMaxExpansions||stop)block(used>=e.config.adaptiveMaxExpansions?'re-planning budget used up':stop!);
+  if(used>=pb.limit||stop)block(used>=pb.limit?`re-planning budget used up (${used}/${pb.limit} phases)`:stop!);
   // Future phase areas are declared up front, independently of the first phase's node scopes.
   const envelope=dedupe([...this.envelope(),...(p.plan?.continuationScopes??[])]);
   const nodes=e.store.nodes(e.task.id) as RNode[];

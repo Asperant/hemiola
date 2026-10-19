@@ -16,7 +16,7 @@ export type ModelCapability={
  efforts:{values:Effort[];control:'flag'|'model-id'|'none';source:string;confidence:Confidence};
  cost:{tierCost:number;source:string};
 };
-export type Option={provider:string;model:string;capability:ModelCapability;tier:Tier|null;effort:Effort|null;sendEffort:Effort|undefined;cost:number;adjustedCost:number;meetsRequirement:boolean;history:{n:number;ok:number}|null;uncertainty:string[];/** set when the provider CLI is known to reject this model's arguments: the option is kept for diagnostics but is never eligible */incompatible?:string};
+export type Option={provider:string;model:string;capability:ModelCapability;tier:Tier|null;effort:Effort|null;sendEffort:Effort|undefined;cost:number;adjustedCost:number;meetsRequirement:boolean;history:{n:number;ok:number}|null;uncertainty:string[];/** set when the provider CLI is known to reject this model's arguments: the option is kept for diagnostics but is never eligible */incompatible?:string;/** set when this exact provider/model/effort already failed in the current task phase (e.g. timed out while planning): kept for diagnostics, never eligible again in that phase */avoided?:string};
 export type Selection={option:Option;profile:TaskProfile;required:{tier:Tier;effort:Effort};reason:string;uncertainty:string[];manual?:{requested:string;applied:boolean;meetsRequirement?:boolean;reason:string};alternatives:{model:string;effort:Effort|null;cost:number;meetsRequirement:boolean}[]};
 export type Selections={selections:Selection[];required:{tier:Tier;effort:Effort};unmet:string;manual?:Selection['manual']};
 
@@ -104,7 +104,7 @@ export function describeModel(cap:Capability,model:string,overrides:Record<strin
  return {provider:cap.provider,model,label:meta?.description,tier,efforts,cost:{tierCost,source:ov?.cost!==undefined?'configuration':tier.value?'default relative table':'assumed standard-tier cost (tier unknown)'}};
 }
 
-type Ctx={/** accept name-derived (estimated) tiers as sufficient for standard/strong work; default false */trustEstimated?:boolean;requestedModel?:string;plannerEffort?:string;history?:History;overrides?:Record<string,ModelOverride>;noEffort?:(provider:string,model:string)=>boolean;/** learned CLI-argument incompatibility (model rejected outright); returns the reason */incompatible?:(provider:string,model:string)=>string|null;/** learned: the CLI requires an --effort argument for this base model id */effortRequired?:(provider:string,model:string)=>boolean};
+type Ctx={/** accept name-derived (estimated) tiers as sufficient for standard/strong work; default false */trustEstimated?:boolean;requestedModel?:string;plannerEffort?:string;history?:History;overrides?:Record<string,ModelOverride>;noEffort?:(provider:string,model:string)=>boolean;/** learned CLI-argument incompatibility (model rejected outright); returns the reason */incompatible?:(provider:string,model:string)=>string|null;/** learned: the CLI requires an --effort argument for this base model id */effortRequired?:(provider:string,model:string)=>boolean;/** same provider/model/effort already failed in this task phase: returns the reason */avoid?:(provider:string,model:string,effort:Effort|null)=>string|null};
 
 function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{tier:Tier;effort:Effort},ctx:Ctx):Option[]{
  const c=describeModel(cap,model,ctx.overrides,{effortRequired:ctx.effortRequired?.(cap.provider,model)});const incompatible=ctx.incompatible?.(cap.provider,model)??undefined;const hist=ctx.history?.(cap.provider,model,profile.kind)??null;
@@ -131,6 +131,7 @@ function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{
   return {provider:cap.provider,model,capability:c,tier:c.tier.value,effort,sendEffort:effortControlled&&c.efforts.control==='flag'?effort!:undefined,cost,adjustedCost:cost/Math.max(rate,.2)*UNCERTAINTY[confidence]*(effort===null&&required.effort==='high'?1.5:effort===null&&required.effort==='medium'?1.25:1),meetsRequirement:tierOk&&effortOk&&proven,history:hist,uncertainty};
  });
  // Capability and argument compatibility are separate facts: a model the CLI rejects is not eligible however capable it is, and the reason is reported.
+ for(const o of built){const why=ctx.avoid?.(cap.provider,model,o.effort);if(why){o.meetsRequirement=false;o.avoided=why;o.uncertainty.push(`excluded for this task phase: ${why}`);}}
  if(incompatible)for(const o of built){o.meetsRequirement=false;o.incompatible=incompatible;o.uncertainty.push(`the ${cap.provider} CLI rejected this model's arguments earlier: ${incompatible}`);}
  return built;
 }
@@ -178,7 +179,8 @@ export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Sel
   const best=[...all].sort((a,b)=>RANK[b.tier??'economy']-RANK[a.tier??'economy']||EFFORT_RANK[b.effort??'low']-EFFORT_RANK[a.effort??'low'])[0]!;
   const unknown=all.filter(o=>o.tier===null).map(o=>o.model);
   const rejectedByCli=[...new Map(all.filter(o=>o.incompatible).map(o=>[o.model,o.incompatible!])).entries()].map(([m,r])=>`${m} (${r})`);
-  return {selections:[],required,manual,unmet:`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}, but no ${cap.provider} model has an established capability for it (best: ${describeOption(best)}${unknown.length?`; capability unverified for ${[...new Set(unknown)].join(', ')}`:''}${all.some(o=>o.capability.tier.confidence==='estimated')?'; name-derived tiers are estimates and do not qualify':''}${rejectedByCli.length?`; excluded because the CLI rejected their arguments earlier: ${rejectedByCli.join(', ')}`:''}); declare a model's tier/effort in modelCapabilities`};
+  const avoidedHere=[...new Set(all.filter(o=>o.avoided).map(o=>`${o.model}${o.effort?'/'+o.effort:''} (${o.avoided})`))];
+  return {selections:[],required,manual,unmet:`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}, but no ${cap.provider} model has an established capability for it (best: ${describeOption(best)}${unknown.length?`; capability unverified for ${[...new Set(unknown)].join(', ')}`:''}${all.some(o=>o.capability.tier.confidence==='estimated')?'; name-derived tiers are estimates and do not qualify':''}${rejectedByCli.length?`; excluded because the CLI rejected their arguments earlier: ${rejectedByCli.join(', ')}`:''}${avoidedHere.length?`; excluded for this task phase because they already failed here: ${avoidedHere.join(', ')}`:''}); declare a model's tier/effort in modelCapabilities`};
  }
  return {selections:ok.map(o=>toSelection(o,all,manual)),required,unmet:'',manual};
 }

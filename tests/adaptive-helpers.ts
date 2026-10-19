@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Store} from '../src/queue/task-store.js';
 import {Coordinator} from '../src/coordinator.js';
+import {ProviderAborted} from '../src/claw/claw-client.js';
 import {schema} from '../config/schema.js';
 import type {Capability} from '../src/claw/capability-check.js';
 import type {Provider,Snapshot} from '../src/quota/cclimits-adapter.js';
@@ -24,7 +25,7 @@ export const node=(key:string,o:Record<string,unknown>={})=>({key,goal:`do ${key
 export function arig(t:any,o:{
  nodes?:any[];plan?:Record<string,unknown>;checks?:any[];config?:Record<string,unknown>;res?:Partial<Resources>;caps?:Capability[];quota?:()=>Snapshot[];
  git?:boolean;setup?:(cwd:string)=>void;manual?:boolean;delay?:number;results?:Record<string,string>;
- continuation?:(prompt:string)=>string;afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number,model?:string,effort?:string)=>Error|null;usage?:(provider:string,goal:string)=>any;
+ continuation?:(prompt:string)=>string;afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number,model?:string,effort?:string)=>Error|null;usage?:(provider:string,goal:string)=>any;/** hook for the planning call n (1-based); may hang until input.signal aborts, throw a timeout, etc. */planCall?:(n:number,input:any)=>Promise<void>;/** hook for node calls (receives the invocation) */nodeCall?:(goal:string,input:any)=>Promise<void>;
 }={}){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-adaptive-'));const cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'input.txt'),'data\n');
  if(o.git){for(const a of [['init','-q'],['config','user.name','Adaptive Test'],['config','user.email','adaptive-test@example.invalid']])execFileSync('git',a,{cwd});execFileSync('git',['add','-A'],{cwd});execFileSync('git',['commit','-q','-m','init'],{cwd});}
@@ -33,21 +34,21 @@ export function arig(t:any,o:{
  const res:Resources={cpuRatio:.1,freeMemoryMb:64000,totalMemoryMb:128000,cores:32,...o.res};
  const started:Started[]=[];const gates=new Map<string,{resolve:(text?:string)=>void;reject:(e:Error)=>void}>();const finished:string[]=[];
  const activeBy:Record<string,number>={};const maxBy:Record<string,number>={};let active=0,peak=0,seq=0;const attempts=new Map<string,number>();const calls:{role:string;provider:string;model?:string;effort?:string;prompt:string}[]=[];
- const planNodes=o.nodes??[node('a')];
+ const planNodes=o.nodes??[node('a')];let planCalls=0;
  const executor=async(input:any)=>{
   const isPlan=input.prompt.startsWith('You are the planner.'),isFinal=input.prompt.startsWith('Read-only final response.');
   calls.push({role:isPlan?'plan':isFinal?'final':input.prompt.startsWith('You are the planner continuing')?'continue':'node',provider:input.provider,model:input.model,effort:input.effort,prompt:input.prompt});
-  if(isPlan){const out={text:JSON.stringify({nodes:planNodes,checks:o.checks??[{cmd:process.execPath,args:['-e','process.exit(0)']}],...(o.plan||{})}),sessionId:'s'};o.afterPlan?.(self);return out;}
+  if(isPlan){planCalls++;if(o.planCall)await o.planCall(planCalls,input);const out={text:JSON.stringify({nodes:planNodes,checks:o.checks??[{cmd:process.execPath,args:['-e','process.exit(0)']}],...(o.plan||{})}),sessionId:'s'};o.afterPlan?.(self);return out;}
   if(input.prompt.startsWith('You are the planner continuing'))return {text:o.continuation?.(input.prompt)??'{}',sessionId:'s'};
   if(isFinal)return {text:'DONE',sessionId:'s'};
-  const goal=goalOf(input.prompt);const attempt=(attempts.get(goal)??0)+1;attempts.set(goal,attempt);
+  const goal=goalOf(input.prompt);if(o.nodeCall)await o.nodeCall(goal,input);const attempt=(attempts.get(goal)??0)+1;attempts.set(goal,attempt);
   started.push({goal,provider:input.provider,model:input.model,effort:input.effort,at:Date.now(),seq:seq++});
   active++;peak=Math.max(peak,active);activeBy[input.provider]=(activeBy[input.provider]??0)+1;maxBy[input.provider]=Math.max(maxBy[input.provider]??0,activeBy[input.provider]!);
   try{
    const failure=o.fail?.(goal,input.provider,attempt,input.model,input.effort);if(failure)throw failure;
    await o.onNode?.(goal,input.cwd,input.provider);
    let text=o.results?.[goal]??'ok';
-   if(o.manual)text=await new Promise<string>((resolve,reject)=>gates.set(goal,{resolve:(x)=>resolve(x??text),reject}));
+   if(o.manual)text=await new Promise<string>((resolve,reject)=>{gates.set(goal,{resolve:(x)=>resolve(x??text),reject});input.signal?.addEventListener('abort',()=>reject(new ProviderAborted(true,'SIGTERM',3,null)),{once:true});});
    else await sleep(o.delay??5);
    finished.push(goal);return {text,sessionId:'s',usage:o.usage?o.usage(input.provider,goal):{input:1000,output:100,requests:1,source:'reported'}};
   }finally{active--;activeBy[input.provider]!--;gates.delete(goal);}
@@ -70,3 +71,6 @@ export function arig(t:any,o:{
  };
  Object.assign(self,api);return api;
 }
+
+/** A mocked planning call that behaves like a hung provider CLI: it only ends when the orchestrator aborts it (then it reports a confirmed termination), like createExecutor would. */
+export const hangUntilAbort=(input:any,terminated?:()=>void)=>new Promise<void>((_,reject)=>{input.signal?.addEventListener('abort',()=>{terminated?.();reject(new ProviderAborted(true,'SIGTERM',4,12345));},{once:true});});
