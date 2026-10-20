@@ -44,10 +44,12 @@ export function hashFileStreaming(path:string,mode:number,buf:Buffer=Buffer.allo
 function cacheTag(path:string):boolean{
  try{const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);try{const b=Buffer.alloc(CACHE_TAG_SIGNATURE.length);const n=readSync(fd,b,0,b.length,0);return n===b.length&&b.toString('latin1')===CACHE_TAG_SIGNATURE;}finally{closeSync(fd);}}catch{return false;}
 }
-/** Is `dir` (whose entries are `entries`) a directory the manifest excludes by marker (Python virtualenv or signed tool cache)? Same rule as manifest(); used by the scope symlink inspection so both agree on what is untracked. */
-export function isMarkerDirectory(dir:string,entries:readonly {name:string;isFile():boolean}[]):boolean{
- return entries.some(e=>e.name==='pyvenv.cfg'&&e.isFile())||entries.some(e=>e.name==='CACHEDIR.TAG'&&e.isFile()&&cacheTag(join(dir,'CACHEDIR.TAG')));
+/** Which marker (if any) makes `dir` (whose entries are `entries`) a manifest-excluded directory: a Python virtualenv (`pyvenv.cfg`) or a signed tool cache (`CACHEDIR.TAG`). Same rule and precedence as manifest(); the scope symlink inspection uses it so both agree on what is untracked. */
+export function markerKind(dir:string,entries:readonly {name:string;isFile():boolean}[]):'virtualenv'|'cache-dir'|null{
+ if(entries.some(e=>e.name==='pyvenv.cfg'&&e.isFile()))return 'virtualenv';
+ return entries.some(e=>e.name==='CACHEDIR.TAG'&&e.isFile()&&cacheTag(join(dir,'CACHEDIR.TAG')))?'cache-dir':null;
 }
+export const isMarkerDirectory=(dir:string,entries:readonly {name:string;isFile():boolean}[])=>markerKind(dir,entries)!==null;
 const last=new Map<string,ManifestReport>();
 /** What the most recent manifest() of this root scanned and excluded (for task events). */
 export const lastManifestReport=(cwd:string)=>last.get(cwd);

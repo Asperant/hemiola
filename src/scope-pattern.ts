@@ -9,7 +9,8 @@
  * Nothing else is special (no `[]`, `{}`, `!`, `\`): a pattern containing them is rejected as ambiguous.
  *
  * Semantics (deterministic; no regular expressions, no backtracking blow-up, every input is length/segment bounded):
- *  - a path is covered when some leading run of its segments matches the whole pattern (a matched directory covers its subtree, as a literal directory does);
+ *  - a path is covered when some leading run of its segments matches the whole pattern (a matched directory covers its subtree, as a literal directory does;
+ *    for patterns that subtree never extends into the protected names below);
  *  - wildcards never match a name starting with `.` unless the pattern segment itself starts with a literal `.` (so `src/*` never grants `src/.env`);
  *  - wildcards never match the protected names `.git`, `node_modules`, `.cache`, `.venv`, and a pattern may not name them literally;
  *  - the first segment must contain a literal character and the last segment must not be `**`, so no pattern is project-wide or an alias for a directory.
@@ -113,7 +114,11 @@ export function covers(s:Compiled,path:string):boolean{
   }
   if(!next.size)return false;cur=next;
  }
- return true;
+ if(!s.pattern)return true;// literal scopes: unchanged
+ // Subtree closure never reaches into a protected name (.git, node_modules, .cache, .venv): those areas are excluded from the project manifest, so they are
+ // neither tracked nor authorized by a wildcard scope (accessibility of such a path on disk is a different matter; see docs/safe-scope-patterns.md).
+ for(const j of cur)if(!p.slice(j).some(n=>PROTECTED_NAMES.has(n)))return true;
+ return false;
 }
 
 // ---------------------------------------------------------------- overlap

@@ -72,7 +72,7 @@ dangling / bound; plan, `continuationScopes` and expansion envelopes; batch sche
 writes `BLOCKED`, overlapping serialised and disjoint parallel, unsafe persisted patterns and symlink traversal blocked before any call, envelope
 enforcement); batch end-to-end (authorized, `BLOCKED`, symlink traversal blocked before any call).
 
-Full run after the audit fix: `npm test` = build (`tsc`) + 589 tests, 589 pass, 0 fail (553 existing + 25 feature tests + 11 audit-fix tests); typecheck and build clean.
+Full run after the second audit fix: `npm test` = build (`tsc`) + 596 tests, 596 pass, 0 fail; typecheck and build clean (history: 553 existing, +25 feature, +11 first audit fix, +7 second audit fix net).
 
 ## Deployment status
 
@@ -101,7 +101,7 @@ everything beneath it. The inspection did not reach the authorized area.
 
 * Every real directory matched by the final segment is walked as an authorized subtree (state `SUBTREE`), never following links.
 * Policy for a link in that subtree, or that is the final match: **refused** when dangling, unresolvable, looping or resolving outside the project root (diagnostic names the link: `directory authorized by this pattern contains symlink <path> that leaves the project`). A link whose target stays **inside** the project is **accepted**: a write through it lands on the target path, which the ledger either owns (another claim) or reports as `outside_all_claims` (tested). Unchanged rule: a link a wildcard would **traverse** (before the last segment, or under any directory `**` walks) still refuses the scope, in-project or not.
-* The walk skips what the project manifest excludes: `.git`, `node_modules`, `.cache`, `.venv`, and directories holding `pyvenv.cfg` or a CACHEDIR.TAG with the official signature (`NAME_EXCLUDED` and a new `isMarkerDirectory` are exported from `execution/checkpoints.ts`; `manifest()` itself is untouched). Nothing in them is tracked, so a link there changes neither ownership detection nor authorization, and virtualenvs legitimately link to the system interpreter.
+* *(superseded by the next section: excluded areas are no longer simply skipped.)*
 * **Bound (reviewed).** The old fixed 20 000 entries was neither principled nor practical: a legitimate large `src/pkg*` would fail closed. The limit is now `fingerprintMaxFiles` (default 250 000) for files/links and, separately, the same value for directories. This is not an arbitrary increase: the project fingerprint already BLOCKS any task whose tree exceeds that limit, so a subtree that exceeds it cannot be a supported project. Exceeding either counter, or failing to list any directory, **refuses the scope** with `symlink inspection incomplete: more than N … cannot be verified` / `directory X cannot be listed safely`. Measured: 200 000 files in 2 000 directories inspected in ~80 ms (the manifest scan that already runs per node took ~2.3 s on the same tree). Callers pass the configured limit (adaptive runner, batch pre-dispatch check).
 * Authorization (`covers`), conflict detection (`overlap`), locking and continuation envelopes (`within`) are unchanged; literal scopes are unchanged.
 
@@ -111,7 +111,42 @@ everything beneath it. The inspection did not reach the authorized area.
 
 * **Point-in-time check (TOCTOU).** Links are inspected before dispatch and again at each dispatch re-check, but nothing prevents an agent from creating or retargeting a link inside its authorized area during its run, or between inspection and the first write. The ledger detects *tracked* changes afterwards (including writes landing on in-project targets), not writes that leave the project: files outside the project root are not in the manifest. This is not OS-level isolation and does not claim to be.
 * In-project links are accepted by design; they are covered by after-the-fact violation detection, not prevention.
-* Directories excluded from the manifest (venvs, caches, `node_modules`, `.git`) are not inspected; writes there are untracked regardless.
+* See *Excluded areas* below for what is and is not inspected there.
 * `**` remains conservative: any link in a directory it walks refuses the scope.
 * Literal directory scopes keep their historical behaviour (not inspected for inner links).
 * The walk is synchronous; its cost is bounded by the fingerprint limit and measured well below the manifest scan.
+
+## Excluded areas: accessibility vs authorization vs manifest coverage (second audit finding)
+
+Three different things, kept apart:
+
+| | Meaning | Enforced by |
+|---|---|---|
+| **Accessibility** | the agent process can read/write the path on disk | nothing in this project: there is no OS sandbox; any directory, excluded or not, inside or outside the project, is writable by a full-access agent |
+| **Manifest coverage** | the path is fingerprinted, so changes are attributed and violations detected | `manifest()` (excludes `.git`, `node_modules`, `.cache`, `.venv`, `pyvenv.cfg` and signed `CACHEDIR.TAG` directories) |
+| **Authorization** | a scope says the node may write here | `covers()` / ledger / claims |
+
+**Cases (reproduced on `899d0b1`, then fixed):**
+
+1. `src/pkg*` with `src/pkgOne/to-venv -> ../../.venv/lib`: the link stayed inside the project, so it was accepted on the argument that the ledger would flag a write landing on an unauthorized target. That holds only for tracked targets. A write into `.venv` is invisible to the manifest, so neither authorization nor the backstop could ever apply.
+2. `src/pkg*` with `src/pkgOne/.cache/escape -> <outside>`: excluded directories were skipped entirely, on the (wrong) argument that nothing in them is tracked. `covers()` still authorized the path and the agent was told it could write there, so a write through the link left the project undetected.
+
+**Resolution.**
+
+* **Authorization never reaches excluded names.** For wildcard scopes, `covers()` no longer extends subtree closure into `.git`, `node_modules`, `.cache` or `.venv` (`src/pkg*` does not cover `src/pkgOne/.venv/x`). No ledger result changes (such paths never appear in the manifest); the semantics are now explicit, tested, and consistent between `covers()`, the symlink check and the ledger. `overlap` and `within` stay conservative, so locking does not get weaker. A wildcard scope whose canonical literal prefix resolves into an excluded area is `unsafe` (`canonicalClaim`, name rule) or refused (`patternSymlinkProblem`, name and marker rules).
+* **Case 1.** A link in the authorized subtree (or the final match) whose target resolves into an excluded area (by name, or beneath a `pyvenv.cfg` / signed `CACHEDIR.TAG` directory) is refused: `symlink <p> that resolves into <area>; that area is untracked, so writes through the link could never be authorized or detected`. Links between tracked, authorized project paths are unchanged and still allowed (the ledger owns or flags their target writes).
+* **Case 2.** Excluded areas inside the authorized subtree (`.git`, `.cache`, signed-cache directories, and an excluded name that is itself a link) are walked for links that leave the project or dangle, with their own file/directory budget (same `fingerprintMaxFiles` limit, counted separately; overflow refuses the scope). In-project links inside them are not an issue (they cannot become authorized targets).
+* **Exempt, by decision:** virtualenvs (`.venv` and any `pyvenv.cfg` directory) and `node_modules`. Nothing inside them is inspected.
+* Literal scopes are unchanged (including a literal alias into an excluded area and literal subtree closure over excluded names): changing them would break compatibility and no new critical issue requires it. Listed as a limitation.
+
+**Residual risks (explicit).**
+
+* **Exempt directories are not protected.** A virtualenv routinely contains links out of the project (the interpreter), and `node_modules` can contain links out (`npm link`, pnpm stores). An escaping link inside either is not detected before dispatch, and a write through it is untracked. This is accepted so that ordinary Python and Node projects are not blocked; closing it needs OS-level isolation.
+* **Manifest exclusion is not isolation.** Excluded and exempt directories remain writable; the project only declines to authorize them and cannot see changes in them. An agent can modify `.venv`, `node_modules`, `.cache` or `.git` content directly, with no link involved.
+* **TOCTOU** (unchanged): the checks are point-in-time; a link created or retargeted by an agent during its run, or after the dispatch re-check, is neither prevented nor, when it leaves the project or enters an excluded area, detected.
+* Marker-based exclusion (`pyvenv.cfg`, `CACHEDIR.TAG`) is decided by the files present at check time; an agent could add a marker later (the manifest then records the marker file as a change in a tracked path, which is a violation unless authorized).
+* Literal directory scopes keep their historical behaviour.
+
+**Tests added (8, `tests/scope-patterns.test.ts`; 7 fail on `899d0b1`, the exempt-directory test documents unchanged behaviour):** case 1 for every excluded kind (`.venv`, `node_modules`, `.cache`, `.git`, a `pyvenv.cfg` directory, a signed cache directory) plus the final-match form and the tracked-link control; case 2 for `.cache`, `.git` and a signed cache with escaping and dangling links, and an excluded name that is itself a link out; exempt `.venv` / `pyvenv.cfg` / `node_modules` contents (including a cache nested in `node_modules`); `covers()` vs ledger vs real `manifest()` agreement, literal scopes unchanged; literal-prefix alias into an excluded area (pattern refused, literal alias unchanged, non-existent prefix allowed); separate budget for excluded areas; adaptive (both cases) and batch BLOCKED before any provider call, with an ordinary tracked link still completing.
+
+Full run: `npm test` = build + 596 tests, 596 pass, 0 fail; typecheck and build clean. Inspection of 200 000 files / 2 000 directories still takes ~80 ms.

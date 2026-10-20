@@ -9,6 +9,7 @@ import {parsePlan} from '../src/planner.js';
 import {validateExpansion,type Expansion} from '../src/adaptive/expansion.js';
 import {readyNodes} from '../src/scheduler.js';
 import {FileLocks} from '../src/execution/file-locks.js';
+import {manifest} from '../src/execution/checkpoints.js';
 import {arig,node,until} from './adaptive-helpers.js';
 import {harness} from './hardening-helpers.js';
 
@@ -300,15 +301,6 @@ test('subtree inspection: dangling, looping and unresolvable links fail closed',
   assert.match(problem(root,'src/pkg*')!,new RegExp(`dangling or unresolvable symlink src/pkgOne/${name}$`),name);
  }
 });
-test('subtree inspection mirrors the manifest exclusions: .venv, node_modules, .git, pyvenv.cfg and CACHEDIR.TAG directories are not walked',t=>{
- const base=tmp(t,'scope-subtree4-'),root=join(base,'project'),outside=join(base,'outside');mkdirSync(root);mkdirSync(outside);
- for(const d of ['.venv','node_modules','.git','.cache'])mkdirSync(join(root,'src','pkgOne',d),{recursive:true}),symlinkSync(outside,join(root,'src','pkgOne',d,'escape'));
- w(root,'src/pkgOne/env/pyvenv.cfg');symlinkSync('/usr/bin/python3',join(root,'src','pkgOne','env','python'));
- w(root,'src/pkgOne/tool-cache/CACHEDIR.TAG','Signature: 8a477f597d28d172789f06886806bc55\n');symlinkSync(outside,join(root,'src','pkgOne','tool-cache','escape'));
- assert.equal(problem(root,'src/pkg*'),null,'untracked, re-creatable directories are not inspected (venvs legitimately link to the system interpreter)');
- w(root,'src/pkgOne/fake-cache/CACHEDIR.TAG','not the signature');symlinkSync(outside,join(root,'src','pkgOne','fake-cache','escape'));
- assert.match(problem(root,'src/pkg*')!,/fake-cache\/escape/,'a CACHEDIR.TAG without the official signature does not exempt a directory');
-});
 test('subtree inspection fails closed with an explicit diagnostic when the bound is exceeded, and the default follows the fingerprint limit',t=>{
  const root=tmp(t,'scope-subtree5-');for(let i=0;i<12;i++)w(root,`src/pkgOne/d${i}/f.txt`);
  assert.match(problem(root,'src/pkg*',5)!,/inspection incomplete.*more than 5 .*cannot be verified/);
@@ -352,4 +344,100 @@ test('batch: a nested link escape inside a wildcard-matched directory blocks bef
  const id=h.store.submit('write',h.cwd);await h.coordinator.tick();
  assert.equal(h.store.get(id)!.status,'BLOCKED');assert.match(JSON.parse(h.store.get(id)!.payload).error,/Unsafe file scope.*src\/pkg\*.*src\/pkgOne\/inner-link .*leaves the project/);
  assert.equal(h.calls.filter(c=>!c.prompt.startsWith('You are the planner')).length,0);assert.throws(()=>readFileSync(join(h.dir,'outside','gen.txt')),/ENOENT/);
+});
+
+// ---------------------------------------------------------------- audit finding 2: excluded (untracked) areas vs authorization
+// Manifest exclusion is not filesystem isolation: an excluded directory is always writable by a full-access agent, never tracked, and never authorized by a wildcard scope.
+const SIG='Signature: 8a477f597d28d172789f06886806bc55\n';
+const world=(t:any)=>{const base=tmp(t,'scope-excl-'),root=join(base,'project'),outside=join(base,'outside');mkdirSync(join(root,'src','pkgOne'),{recursive:true});mkdirSync(outside);return {base,root,outside};};
+test('case 1: an in-project symlink whose target resolves into an excluded area is refused (name rule and pyvenv.cfg / CACHEDIR.TAG markers)',t=>{
+ const {root}=world(t);
+ w(root,'.venv/lib/a.py');w(root,'node_modules/pkg/i.js');w(root,'.cache/c');mkdirSync(join(root,'.git','hooks'),{recursive:true});w(root,'envdir/pyvenv.cfg');w(root,'envdir/lib/x.py');w(root,'toolcache/CACHEDIR.TAG',SIG);w(root,'toolcache/obj');w(root,'tracked/real.py');
+ assert.equal(problem(root,'src/pkg*'),null,'baseline');
+ const link=(name:string,target:string)=>symlinkSync(target,join(root,'src','pkgOne',name));
+ for(const [name,target,area] of [['to-venv','../../.venv/lib','.venv'],['to-nm','../../node_modules/pkg','node_modules'],['to-cache','../../.cache','.cache'],['to-git','../../.git/hooks','.git'],['to-envdir','../../envdir/lib','envdir \\(virtualenv\\)'],['to-toolcache','../../toolcache','toolcache \\(cache-dir\\)']] as const){
+  link(name,target);
+  assert.match(problem(root,'src/pkg*')!,new RegExp(`symlink src/pkgOne/${name} that resolves into ${area}.*untracked`),name);
+  rmSync(join(root,'src','pkgOne',name));assert.equal(problem(root,'src/pkg*'),null,name+' removed');
+ }
+ link('to-tracked','../../tracked');link('to-file','../../tracked/real.py');
+ assert.equal(problem(root,'src/pkg*'),null,'links between tracked, authorized project paths stay allowed');
+ // a link that is itself the final match
+ symlinkSync('../.venv',join(root,'src','linkA'));assert.match(problem(root,'src/link*')!,/matches symlink src\/linkA that resolves into \.venv/);
+});
+test('case 2: an escaping or dangling symlink inside an excluded .cache / .git / signed-cache directory inside the authorized subtree is refused',t=>{
+ for(const [dirName,files] of [['.cache',[]],['.git',[]],['tool-cache',['CACHEDIR.TAG']]] as const){
+  const {root,outside}=world(t);mkdirSync(join(root,'src','pkgOne',dirName,'deep'),{recursive:true});if(files.length)writeFileSync(join(root,'src','pkgOne',dirName,'CACHEDIR.TAG'),SIG);
+  assert.equal(problem(root,'src/pkg*'),null,dirName+' clean');
+  symlinkSync(outside,join(root,'src','pkgOne',dirName,'deep','escape'));
+  assert.match(problem(root,'src/pkg*')!,new RegExp(`excluded directory inside the authorized subtree contains symlink src/pkgOne/${dirName.replace('.','\\.')}/deep/escape that leaves the project`),dirName);
+  rmSync(join(root,'src','pkgOne',dirName,'deep','escape'));symlinkSync('missing',join(root,'src','pkgOne',dirName,'deep','dangling'));
+  assert.match(problem(root,'src/pkg*')!,/excluded directory inside the authorized subtree contains dangling or unresolvable symlink/,dirName+' dangling');
+ }
+ const {root,outside}=world(t);symlinkSync(outside,join(root,'src','pkgOne','.cache'));
+ assert.match(problem(root,'src/pkg*')!,/symlink src\/pkgOne\/\.cache that leaves the project/,'an excluded NAME that is itself a link out is not skipped');
+ symlinkSync('/etc',join(root,'src','pkgOne','nested'));assert.match(problem(root,'src/pkg*')!,/leaves the project/);
+});
+test('exempt directories (virtualenvs and node_modules) are not inspected: documented residual risk, not a claim of isolation',t=>{
+ const {root,outside}=world(t);
+ mkdirSync(join(root,'src','pkgOne','.venv','bin'),{recursive:true});symlinkSync('/usr/bin/python3',join(root,'src','pkgOne','.venv','bin','python'));
+ w(root,'src/pkgOne/env/pyvenv.cfg');symlinkSync(outside,join(root,'src','pkgOne','env','escape'));
+ mkdirSync(join(root,'src','pkgOne','node_modules','linked'),{recursive:true});symlinkSync(outside,join(root,'src','pkgOne','node_modules','linked','npm-linked'));
+ symlinkSync(outside,join(root,'src','pkgOne','tracked-out'));// a plain tracked link out of the project is still refused
+ assert.match(problem(root,'src/pkg*')!,/leaves the project/,'only the tracked link above is reported');
+ rmSync(join(root,'src','pkgOne','tracked-out'));
+ assert.equal(problem(root,'src/pkg*'),null,'virtualenv (.venv, pyvenv.cfg) and node_modules contents are exempt');
+ // a signed cache dir nested in an exempt directory is never reached either
+ w(root,'src/pkgOne/node_modules/c/CACHEDIR.TAG',SIG);symlinkSync(outside,join(root,'src','pkgOne','node_modules','c','e'));assert.equal(problem(root,'src/pkg*'),null);
+});
+test('covers(): a wildcard scope never authorizes a path inside an excluded name, consistently with the ledger and the manifest; literal scopes are unchanged',t=>{
+ const {root}=world(t);
+ const pat=canonicalClaim(root,'src/pkg*'),lit=canonicalClaim(root,'src');
+ for(const x of ['src/pkgOne/.venv/lib/a.py','src/pkgOne/node_modules/p/i.js','src/pkgOne/.git/config','src/pkgOne/.cache/c','src/pkgOne/deep/node_modules/x'])assert.equal(covers(pat.scope!,x),false,x);
+ for(const x of ['src/pkgOne/a.py','src/pkgOne/.hidden-but-not-protected/a','src/pkg2/b/c.txt'])assert.equal(covers(pat.scope!,x),true,x);
+ for(const x of ['src/.venv/lib/a.py','src/node_modules/p/i.js'])assert.equal(covers(lit.scope!,x),true,'literal directory scopes keep their subtree-closed semantics: '+x);
+ // ledger agreement
+ const changes={'src/pkgOne/a.py':'1','src/pkgOne/.venv/lib/a.py':'2','src/pkgOne/node_modules/p/i.js':'3'};
+ const r=new Ledger({}).settle(changes,[{key:'w',write:true,claims:[pat],startedAt:0}],'w');
+ assert.deepEqual(r.accepted.map(c=>c.path),['src/pkgOne/a.py']);assert.deepEqual(r.violations.map(v=>v.path).sort(),['src/pkgOne/.venv/lib/a.py','src/pkgOne/node_modules/p/i.js']);
+ // manifest agreement: real excluded directories never reach the ledger at all
+ w(root,'src/pkgOne/ok.py');w(root,'src/pkgOne/node_modules/p/i.js');w(root,'src/pkgOne/.cache/c');w(root,'src/pkgOne/env/pyvenv.cfg');w(root,'src/pkgOne/env/lib/x.py');
+ const m=Object.keys(manifest(root));assert.ok(m.includes('src/pkgOne/ok.py'));assert.ok(!m.some(p=>/node_modules|\.cache|env\/lib/.test(p)),'excluded content is not tracked: '+m.join(','));
+ assert.equal(scopesOverlap('src/pkg*','src/pkgOne/.venv/x'),true,'overlap stays conservative (locking never gets weaker)');
+});
+test('a wildcard scope whose canonical literal prefix resolves into an excluded area is refused; literal-scope behaviour is unchanged',t=>{
+ const {root}=world(t);
+ w(root,'.venv/lib/a.py');symlinkSync('.venv/lib',join(root,'alias'));w(root,'envdir/pyvenv.cfg');symlinkSync('envdir',join(root,'alias2'));
+ const c=canonicalClaim(root,'alias/*.py');assert.equal(c.unsafe,true);assert.match(c.note!,/resolves into \.venv, an excluded \(untracked\) area/);
+ const c2=canonicalClaim(root,'alias2/*.py');assert.equal(c2.unsafe,undefined);assert.match(patternSymlinkProblem(root,c2)!,/scope resolves into envdir \(virtualenv\)/);
+ const lit=canonicalClaim(root,'alias/a.py');assert.equal(lit.unsafe,undefined);assert.equal(lit.path,'.venv/lib/a.py','a literal alias scope behaves exactly as before');
+ assert.equal(problem(root,'newpkg/gen*'),null,'a not-yet-existing literal prefix is not an excluded area');assert.equal(problem(root,'src/pkg*'),null);
+});
+test('excluded areas have their own inspection budget and fail closed on overflow',t=>{
+ const {root}=world(t);for(let i=0;i<12;i++)w(root,`src/pkgOne/.cache/d${i}/f.txt`);w(root,'src/pkgOne/a.py');
+ assert.match(problem(root,'src/pkg*',5)!,/more than 5 (directories|files and links) in excluded areas/);
+ assert.equal(problem(root,'src/pkg*',100),null);
+});
+test('adaptive: both reported cases (link into .venv, escaping link in .cache) block before any provider call',async t=>{
+ for(const kind of ['into-venv','escape-in-cache']){
+  const nodes=[node('w',{scopes:['src/pkg*']})];
+  const r=arig(t,{git:true,nodes,setup:cwd=>{mkdirSync(join(cwd,'src','pkgOne'),{recursive:true});mkdirSync(join(cwd,'..','outside'));
+   if(kind==='into-venv'){w(cwd,'.venv/pyvenv.cfg');mkdirSync(join(cwd,'.venv','lib'));symlinkSync('../../.venv/lib',join(cwd,'src','pkgOne','to-venv'));}
+   else{mkdirSync(join(cwd,'src','pkgOne','.cache'));symlinkSync('../../../../outside',join(cwd,'src','pkgOne','.cache','escape'));}},
+   onNode:(_g,cwd)=>{w(cwd,'src/pkgOne/x.py','ok');}});
+  const id=r.store.submit('Execute the persisted adaptive graph',r.cwd);r.store.saveNode(id,{...nodes[0],id:id+':w',status:'READY',attempts:0});
+  r.store.patch(id,'READY',{phase:'execution',plan:{nodes,checks:[]},adaptive:{startedAt:Date.now(),expansions:0}});
+  await r.coordinator.tick();
+  assert.equal(r.store.get(id)!.status,'BLOCKED',kind);assert.match(r.payload(id).error,kind==='into-venv'?/Unsafe file scope.*src\/pkg\*.*resolves into \.venv/:/Unsafe file scope.*src\/pkg\*.*excluded directory.*escape that leaves the project/,kind);
+  assert.equal(r.calls.length,0,kind);assert.equal(r.started.length,0,kind);
+ }
+});
+test('batch: a link into an excluded area blocks before any agent runs; a plain tracked link keeps working',async t=>{
+ const h=harness(t,{nodes:[{key:'write',goal:'write',scopes:['src/pkg*'],readOnly:false,kind:'code',complexity:2}],cwdSetup:cwd=>{mkdirSync(join(cwd,'src','pkgOne'),{recursive:true});w(cwd,'.venv/pyvenv.cfg');mkdirSync(join(cwd,'.venv','lib'));symlinkSync('../../.venv/lib',join(cwd,'src','pkgOne','to-venv'));}});
+ const id=h.store.submit('write',h.cwd);await h.coordinator.tick();
+ assert.equal(h.store.get(id)!.status,'BLOCKED');assert.match(JSON.parse(h.store.get(id)!.payload).error,/Unsafe file scope.*src\/pkg\*.*resolves into \.venv/);
+ assert.equal(h.calls.filter(c=>!c.prompt.startsWith('You are the planner')).length,0);
+ const ok=harness(t,{nodes:[{key:'write',goal:'write',scopes:['src/pkg*'],readOnly:false,kind:'code',complexity:2}],cwdSetup:cwd=>{w(cwd,'src/shared/s.py');mkdirSync(join(cwd,'src','pkgOne'),{recursive:true});symlinkSync('../shared',join(cwd,'src','pkgOne','shared-link'));}});
+ ok.after.node=(_p,cwd)=>w(cwd,'src/pkgOne/new.py','ok');const id2=ok.store.submit('write',ok.cwd);await ok.coordinator.tick();
+ assert.equal(ok.store.get(id2)!.status,'COMPLETED',JSON.parse(ok.store.get(id2)!.payload).error);
 });

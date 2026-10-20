@@ -1,6 +1,6 @@
 import {lstatSync,realpathSync,readdirSync,readlinkSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {hashFileStreaming,DEFAULT_FINGERPRINT_LIMITS,NAME_EXCLUDED,isMarkerDirectory} from '../execution/checkpoints.js';
+import {hashFileStreaming,DEFAULT_FINGERPRINT_LIMITS,NAME_EXCLUDED,markerKind} from '../execution/checkpoints.js';
 import {isAbsolute,join,relative,sep} from 'node:path';
 import {parseScope,compile,covers as scopeCovers,overlap,scopesOverlap,segMatches,type Compiled,type Seg} from '../scope-pattern.js';
 
@@ -36,21 +36,28 @@ export function canonicalClaim(root:string,scope:string,prefix=''):Claim{
   current=next;
  }
  const base=relative(realRoot,current).split(sep).filter(Boolean);
+ if(sc.pattern){const x=base.find(n=>NAME_EXCLUDED.has(n));if(x)return unsafe(`scope resolves into ${x}, an excluded (untracked) area that a wildcard scope may not authorize`);}
  const segs=[...lits(base),...sc.segs.slice(i)];
  if(!segs.length)return {path:'*',exclusive:false,scope:{...sc,segs}};
  return {path:segs.map(segText).join('/'),exclusive:false,scope:{raw:sc.raw,segs,pattern:sc.pattern}};
 }
 /**
- * Pre-dispatch symlink inspection of a wildcard scope. A wildcard never follows a link, and (policy):
- *  - a link a wildcard would TRAVERSE (matched before the last segment, or by `**`) refuses the scope;
- *  - a link that is itself the final match, or that sits ANYWHERE inside the subtree of a directory the final segment matches (the subtree is authorized,
- *    see scope-pattern.ts), refuses the scope when it is dangling, unresolvable, looping or leaves the project; a link whose target stays inside the
- *    project is accepted (its writes land on the target path, which the ledger owns or reports as a violation).
- * Directories the project manifest excludes (.git, node_modules, .cache, .venv, pyvenv.cfg / signed CACHEDIR.TAG directories) are not inspected: nothing
- * in them is tracked, so a link there changes neither detection nor authorization.
- * The walk is bounded by `limit` (default: the fingerprint file limit, which already stops tasks on larger projects) for files/links and, separately, for
- * directories. Exceeding it, or failing to list a directory, REFUSES the scope: "cannot verify" is never "safe".
- * Returns a diagnostic, or null. This is a point-in-time check (no TOCTOU guarantee) and is not OS isolation.
+ * Pre-dispatch symlink inspection of a wildcard scope. Filesystem accessibility, authorization and manifest coverage are different things: an
+ * excluded directory (.git, node_modules, .cache, .venv, pyvenv.cfg / signed CACHEDIR.TAG directories) is always accessible to a full-access agent, is
+ * never tracked by the project manifest and is never authorized by a wildcard scope (covers() does not extend into it). Policy:
+ *  - a link a wildcard would TRAVERSE (matched before the last segment, or under any directory `**` walks) refuses the scope;
+ *  - a link that is the final match, or sits anywhere inside the subtree of a directory the final segment matches (that subtree is authorized), refuses the
+ *    scope when it is dangling, unresolvable, looping or leaves the project, AND when its target resolves into an excluded area (no tracking, so neither
+ *    authorization nor the ledger can ever apply to a write through it). A link between tracked project paths is accepted: its writes land on the target
+ *    path, which the ledger owns or reports as a violation;
+ *  - excluded areas INSIDE the authorized subtree are inspected for links that leave the project or dangle (an agent told it may write there could be
+ *    sent out of the project), except the EXEMPT ones: virtualenvs (`.venv`, `pyvenv.cfg`: interpreter links out of the project are inherent) and
+ *    `node_modules` (dependency trees: very large, legitimately link out via npm link / pnpm). Nothing inside exempt directories is inspected;
+ *  - a literal prefix that resolves into an excluded area makes the scope unsafe (canonicalClaim).
+ * Manifest exclusion is NOT filesystem isolation: nothing here stops an agent from writing to an exempt or excluded directory, or through a link created or
+ * retargeted after the check. Bounds: `limit` (default: the fingerprint file limit, which already stops tasks on larger projects) for files/links and,
+ * separately, for directories, counted separately for tracked and excluded areas. Exceeding it, or failing to list a directory, REFUSES the scope.
+ * Returns a diagnostic, or null. Point-in-time (TOCTOU) and not OS isolation.
  */
 export function patternSymlinkProblem(root:string,claim:Claim,limit:number=DEFAULT_FINGERPRINT_LIMITS.maxFiles):string|null{
  const sc=claim.scope;if(!sc||!sc.pattern||claim.unsafe)return null;
@@ -58,25 +65,77 @@ export function patternSymlinkProblem(root:string,claim:Claim,limit:number=DEFAU
  const segs=sc.segs;let k=0;while(k<segs.length&&segs[k]!.k==='lit')k++;
  const rel=(dir:string,name:string)=>dir?dir+'/'+name:name;
  const outside=(path:string)=>{const r=relative(realRoot,path);return r==='..'||r.startsWith('..'+sep)||isAbsolute(r);};
- let files=0,dirs=0;const SUBTREE=-1;
- const seen=new Set<string>();const stack:[string,number][]=[[segs.slice(0,k).map(segText).join('/'),k]];
+ const SUBTREE=-1,XSUBTREE=-2;// tracked authorized subtree / excluded area inside it
+ const EXEMPT=new Set(['.venv','node_modules']);
+ const count={files:0,dirs:0,xfiles:0,xdirs:0};
  const incomplete=(what:string)=>`symlink inspection incomplete: more than ${limit} ${what} under the directories this pattern can reach (limit follows fingerprintMaxFiles); its symlinks cannot be verified`;
- /** a link that is the final match or lies in an authorized subtree */
- const linkProblem=(path:string,where:string):string|null=>{
-  let target:string;try{target=realpathSync(join(realRoot,path));}catch{return `${where} dangling or unresolvable symlink ${path}`;}
-  return outside(target)?`${where} symlink ${path} that leaves the project`:null;
+ // which excluded area (if any) does the project-relative path lie in? Name rule first, then the same markers as the manifest. Memoised per directory.
+ const markerMemo=new Map<string,string|null|'error'>();
+ const markerOf=(dir:string):string|null|'error'=>{
+  const hit=markerMemo.get(dir);if(hit!==undefined)return hit;
+  let r:string|null|'error';
+  try{r=markerKind(join(realRoot,dir),readdirSync(join(realRoot,dir),{withFileTypes:true}));}catch(err){r=['ENOTDIR','ENOENT'].includes((err as NodeJS.ErrnoException).code??'')?null:'error';}
+  markerMemo.set(dir,r);return r;
  };
+ const excludedArea=(relPath:string):string|null=>{
+  const parts=relPath.split('/').filter(Boolean);let cur='';
+  for(const n of parts){
+   if(NAME_EXCLUDED.has(n))return `${rel(cur,n)} (excluded by name)`;
+   cur=rel(cur,n);
+   const m=markerOf(cur);if(m==='error')return `${cur} (cannot be inspected)`;if(m)return `${cur} (${m})`;
+  }
+  return null;
+ };
+ const base=segs.slice(0,k).map(segText).join('/');
+ const startArea=base?excludedArea(base):null;
+ if(startArea)return `scope resolves into ${startArea}, an excluded (untracked) area that a wildcard scope may not authorize`;
+ /** a link that is the final match or lies in the tracked authorized subtree */
+ const trackedLink=(path:string,where:string):string|null=>{
+  let target:string;try{target=realpathSync(join(realRoot,path));}catch{return `${where} dangling or unresolvable symlink ${path}`;}
+  if(outside(target))return `${where} symlink ${path} that leaves the project`;
+  const area=excludedArea(relative(realRoot,target).split(sep).join('/'));
+  return area?`${where} symlink ${path} that resolves into ${area}; that area is untracked, so writes through the link could never be authorized or detected`:null;
+ };
+ /** a link inside an excluded area: only leaving the project / dangling matters */
+ const excludedLink=(path:string):string|null=>{
+  let target:string;try{target=realpathSync(join(realRoot,path));}catch{return `excluded directory inside the authorized subtree contains dangling or unresolvable symlink ${path}`;}
+  return outside(target)?`excluded directory inside the authorized subtree contains symlink ${path} that leaves the project`:null;
+ };
+ const seen=new Set<string>();const stack:[string,number][]=[[base,k]];
  while(stack.length){
   const [dir,s]=stack.pop()!;const key=dir+'\0'+s;if(seen.has(key))continue;seen.add(key);
-  if(s!==SUBTREE&&s>=segs.length)continue;
+  if(s>=0&&s>=segs.length)continue;
   let entries:import('node:fs').Dirent[];
   try{entries=readdirSync(join(realRoot,dir),{withFileTypes:true});}catch(err){if((err as NodeJS.ErrnoException).code==='ENOENT'||(err as NodeJS.ErrnoException).code==='ENOTDIR')continue;return `directory ${dir||'.'} cannot be listed safely; symlinks under it cannot be verified`;}
-  if(dir&&isMarkerDirectory(join(realRoot,dir),entries))continue;// untracked by the manifest
-  for(const e of entries){if(NAME_EXCLUDED.has(e.name))continue;if(e.isDirectory()){if(++dirs>limit)return incomplete('directories');}else if(++files>limit)return incomplete('files and links');}
+  if(dir){
+   const m=markerKind(join(realRoot,dir),entries);
+   if(m==='virtualenv')continue;// exempt: interpreter links out of the project are inherent
+   if(m==='cache-dir'&&s!==XSUBTREE){stack.push([dir,XSUBTREE]);continue;}// untracked, but inspected for links out of the project
+  }
+  const excl=s===XSUBTREE;
+  for(const e of entries){
+   if(NAME_EXCLUDED.has(e.name)&&!excl)continue;
+   if(e.isDirectory()){if(excl?++count.xdirs>limit:++count.dirs>limit)return incomplete(excl?'directories in excluded areas':'directories');}
+   else if(excl?++count.xfiles>limit:++count.files>limit)return incomplete(excl?'files and links in excluded areas':'files and links');
+  }
+  if(excl){
+   for(const e of entries){
+    if(EXEMPT.has(e.name))continue;const path=rel(dir,e.name);
+    if(e.isSymbolicLink()){const p=excludedLink(path);if(p)return p;}
+    else if(e.isDirectory())stack.push([path,XSUBTREE]);
+   }
+   continue;
+  }
   if(s===SUBTREE){
    for(const e of entries){
-    if(NAME_EXCLUDED.has(e.name))continue;const path=rel(dir,e.name);
-    if(e.isSymbolicLink()){const p=linkProblem(path,'directory authorized by this pattern contains');if(p)return p;}
+    const path=rel(dir,e.name);
+    if(NAME_EXCLUDED.has(e.name)){// an excluded entry inside the authorized subtree: not tracked, never authorized; inspect it unless exempt
+     if(EXEMPT.has(e.name))continue;
+     if(e.isSymbolicLink()){const p=excludedLink(path);if(p)return p;}
+     else if(e.isDirectory())stack.push([path,XSUBTREE]);
+     continue;
+    }
+    if(e.isSymbolicLink()){const p=trackedLink(path,'directory authorized by this pattern contains');if(p)return p;}
     else if(e.isDirectory())stack.push([path,SUBTREE]);
    }
    continue;
@@ -88,7 +147,7 @@ export function patternSymlinkProblem(root:string,claim:Claim,limit:number=DEFAU
    const path=rel(dir,e.name);
    if(e.isSymbolicLink()){
     if(!last||seg.k==='any')return `pattern would traverse symlink ${path}; wildcard scopes never follow links`;
-    const p=linkProblem(path,'pattern matches');if(p)return p;
+    const p=trackedLink(path,'pattern matches');if(p)return p;
     continue;
    }
    if(seg.k==='any'){if(e.isDirectory())stack.push([path,s]);}
