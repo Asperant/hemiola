@@ -131,4 +131,4 @@ All guards from earlier phases apply, plus: the real `provider-worker.js` starts
 
 ## 10. Commit
 
-See `git log feat/sandbox-phase1`: `IMPLEMENTATION_COMMIT`.
+See `git log feat/sandbox-phase1`: `419660bda60cc7d30076ccbd7cccccdabc2c01ca`.
