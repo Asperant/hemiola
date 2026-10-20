@@ -4,9 +4,16 @@ import {evaluateQuota,type QuotaGuard,type QuotaPolicy,type QuotaVerdict,type Qu
 import {resolveQuotaScope} from './quota/quota-groups.js';
 import {selectOptions,type TaskProfile,type History,type Selection,type ModelOverride} from './selection.js';
 export const DEFAULT_STOP_PERCENT=5;
-export type RouteOptions={effort?:string;model?:string;pinned?:Record<string,string>;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number;requireKnownQuota?:boolean;quotaGuard?:QuotaGuard;staleMs?:number;profile?:TaskProfile;history?:History;overrides?:Record<string,ModelOverride>;weight?:number;noEffort?:(provider:string,model:string)=>boolean;incompatible?:(provider:string,model:string)=>string|null;effortRequired?:(provider:string,model:string)=>boolean;avoid?:(provider:string,model:string,effort:import('./selection.js').Effort|null)=>string|null;trustEstimated?:boolean;/** adaptive mode: an option stronger than the task needs is penalised so simple work is not given an over-strong model */penalizeOverQualified?:boolean};
-export type Choice={provider:Provider;score:number;model:string|undefined;effort:string|undefined;quotaKnown:boolean;selection:Selection;verdict:QuotaVerdict;scope:QuotaScope};
+export type RouteOptions={effort?:string;model?:string;pinned?:Record<string,string>;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number;requireKnownQuota?:boolean;quotaGuard?:QuotaGuard;staleMs?:number;profile?:TaskProfile;history?:History;overrides?:Record<string,ModelOverride>;weight?:number;noEffort?:(provider:string,model:string)=>boolean;incompatible?:(provider:string,model:string)=>string|null;effortRequired?:(provider:string,model:string)=>boolean;avoid?:(provider:string,model:string,effort:import('./selection.js').Effort|null)=>string|null;trustEstimated?:boolean;/** An option stronger than the task needs is penalised convexly (default on, every scheduler mode); false disables it for diagnostics only */penalizeOverQualified?:boolean;/** retry ceiling: options above this tier/effort are excluded (a failure that more capability would not fix does not justify escalation) */ceiling?:{tier:import('./selection.js').Tier;effort:import('./selection.js').Effort;why:string}};
+export type Choice={provider:Provider;score:number;/** the provider's established options that were eligible for this task (cheapest first, at most 6), kept for the routing decision record */eligible:{model:string;tier:string|null;effort:string|null;cost:number}[];model:string|undefined;effort:string|undefined;quotaKnown:boolean;selection:Selection;verdict:QuotaVerdict;scope:QuotaScope};
 export type Rejection={provider:Provider;state:string;reason:string};
+const TIER_RANK:Record<string,number>={economy:1,standard:2,strong:3};const EFFORT_RANK_:Record<string,number>={low:1,medium:2,high:3};
+/** Score penalty for choosing more capability than required. Convex in the rung gap: 0, .25, .75 for tiers; 0, .05, .15 for effort. Never applied to the requirement itself. */
+export function overQualification(sel:Selection):number{
+ const t=sel.option.tier?Math.max(0,TIER_RANK[sel.option.tier]!-TIER_RANK[sel.required.tier]!):0;
+ const e=sel.option.effort?Math.max(0,EFFORT_RANK_[sel.option.effort]!-EFFORT_RANK_[sel.required.effort]!):0;
+ return .25*(2**t-1)+.05*(2**e-1);
+}
 const DEFAULT_PROFILE:TaskProfile={kind:'code',complexity:3,reasons:['no task profile supplied'],source:'heuristic'};
 export function policyOf(options:RouteOptions):QuotaPolicy{return options.quotaGuard?.policy??{stopPercent:options.stopPercent??DEFAULT_STOP_PERCENT,staleMs:options.staleMs??60000,requireKnown:options.requireKnownQuota??true,defaultEstimate:0.5};}
 /**
@@ -18,7 +25,7 @@ export function rankProviders(caps:Capability[],quota:Snapshot[],state:(p:Provid
  for(const c of caps){
   if(!c.available||!c.fullAccess||c.health==='unavailable'||options.exclude?.includes(c.provider)){rejected.push({provider:c.provider,state:'unavailable',reason:!c.available?'CLI unavailable':!c.fullAccess?'no full-access mode':c.health==='unavailable'?'not authenticated':'excluded for this call'});continue;}
   if(state(c.provider).blockedUntil>now){rejected.push({provider:c.provider,state:'blocked',reason:'temporarily blocked after errors'});continue;}
-  const {selections,unmet}=selectOptions(c,profile,{requestedModel:options.pinned?.[c.provider]??options.model,plannerEffort:options.effort,history:options.history,overrides:options.overrides,noEffort:options.noEffort,incompatible:options.incompatible,effortRequired:options.effortRequired,avoid:options.avoid,trustEstimated:options.trustEstimated});
+  const {selections,unmet}=selectOptions(c,profile,{requestedModel:options.pinned?.[c.provider]??options.model,plannerEffort:options.effort,history:options.history,overrides:options.overrides,noEffort:options.noEffort,incompatible:options.incompatible,effortRequired:options.effortRequired,avoid:options.avoid,trustEstimated:options.trustEstimated,ceiling:options.ceiling});
   if(!selections.length){rejected.push({provider:c.provider,state:'no_capable_model',reason:unmet});continue;}
   let chosen:{selection:Selection;verdict:QuotaVerdict;scope:QuotaScope}|null=null;let firstFail:{verdict:QuotaVerdict;model:string}|null=null;
   for(const selection of selections){
@@ -33,9 +40,10 @@ export function rankProviders(caps:Capability[],quota:Snapshot[],state:(p:Provid
   const history=state(c.provider);const efficiency=1/(1+(history.avgTokens||2000)/8000);const active=options.active?.(c.provider)||0;const latency=.5/(1+active)+.5/(1+(history.avgLatencyMs||5000)/10000);
   const economy=1/(1+Math.log2(1+selection.option.adjustedCost));
   const fit=selection.option.meetsRequirement?1:.5;
-  const TR:Record<string,number>={economy:1,standard:2,strong:3};const over=options.penalizeOverQualified&&selection.option.tier?Math.max(0,TR[selection.option.tier]!-TR[selection.required.tier]!):0;
-  const score=.25*fit+.15*economy+.20*observed+.20*(options.success?.(c.provider)??.5)+.10*efficiency+.10*latency-.25*over;
-  ranked.push({provider:c.provider,score,model:selection.option.model||undefined,effort:selection.option.sendEffort,quotaKnown:verdict.source==='observed',selection,verdict,scope});
+  // Convex over-qualification penalty: each rung above what the task needs costs more than the previous one (rung gap g -> 2^g - 1), for tier and (smaller) for effort.
+  const over=options.penalizeOverQualified===false?0:overQualification(selection);
+  const score=.25*fit+.15*economy+.20*observed+.20*(options.success?.(c.provider)??.5)+.10*efficiency+.10*latency-over;
+  ranked.push({provider:c.provider,score,eligible:selections.slice(0,6).map(x=>({model:x.option.model,tier:x.option.tier,effort:x.option.effort,cost:x.option.cost})),model:selection.option.model||undefined,effort:selection.option.sendEffort,quotaKnown:verdict.source==='observed',selection,verdict,scope});
  }
  return {ranked:ranked.sort((a,b)=>b.score-a.score),rejected};
 }

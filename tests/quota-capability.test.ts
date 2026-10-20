@@ -175,11 +175,12 @@ test('capabilities: name-derived tiers are ESTIMATES and never make a model suff
 
 test('capabilities: task complexity 1..5 maps to tier/effort requirements',()=>{
  const p=(c:number,kind:any='code')=>({kind,complexity:c,reasons:[],source:'planner' as const});
- assert.deepEqual([1,2,3,4,5].map(c=>requirements(p(c)).tier),['economy','economy','standard','strong','strong']);
- assert.deepEqual([1,2,3,4,5].map(c=>requirements(p(c)).effort),['low','low','medium','high','high']);
+ // economic routing policy: complexity alone climbs the convex ladder only to standard/medium; strong tier and high effort need corroborating evidence (see tests/economic-routing.test.ts)
+ assert.deepEqual([1,2,3,4,5].map(c=>requirements(p(c)).tier),['economy','economy','standard','standard','standard']);
+ assert.deepEqual([1,2,3,4,5].map(c=>requirements(p(c)).effort),['low','low','medium','medium','medium']);
  assert.equal(requirements(p(2,'architecture')).tier,'strong');
  const lowC=selectOption(codex,p(1,'mechanical'))!,midC=selectOption(codex,p(3))!,highC=selectOption(codex,p(5,'architecture'))!;
- assert.deepEqual([lowC.option.model,lowC.option.effort],['gpt-6-luna','low']);assert.equal(midC.option.tier,'standard');assert.equal(highC.option.model,'gpt-6-astra');assert.equal(highC.option.effort,'high');
+ assert.deepEqual([lowC.option.model,lowC.option.effort],['gpt-6-luna','low']);assert.equal(midC.option.tier,'standard');assert.equal(highC.option.model,'gpt-6-astra');assert.equal(highC.option.effort,'medium');
  assert.ok(lowC.option.cost<midC.option.cost&&midC.option.cost<highC.option.cost);
 });
 

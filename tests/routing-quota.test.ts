@@ -33,13 +33,13 @@ test('task classification: mechanical, summarization, classification stay cheap;
  assert.deepEqual(requirements(m),{tier:'economy',effort:'low'});
  const s=classifyTask('Summarize the changelog in three bullet points');assert.equal(s.kind,'summarize');assert.equal(requirements(s).tier,'economy');
  const c=classifyTask('Classify these support tickets by category');assert.equal(c.kind,'classify');assert.equal(requirements(c).tier,'economy');
- const a=classifyTask('Design the system architecture and evaluate trade-offs between a queue and an event log');assert.equal(a.kind,'architecture');assert.deepEqual(requirements(a),{tier:'strong',effort:'high'});
+ const a=classifyTask('Design the system architecture and evaluate trade-offs between a queue and an event log');assert.equal(a.kind,'architecture');assert.deepEqual(requirements(a),{tier:'strong',effort:'medium'},'mandatory strong tier; high effort needs explicit justification (economic routing policy)');
  const d=classifyTask('Find the root cause of an intermittent race condition that corrupts the cache');assert.equal(d.kind,'debug');assert.equal(requirements(d).tier,'strong');
  const n=classifyTask('Implement the login form validation');assert.equal(n.kind,'code');assert.equal(requirements(n).tier,'standard');
  // planner hints are honoured but cannot lower a hard-kind floor
  const h=classifyTask('Fix the thing',{kind:'architecture',complexity:1});assert.ok(h.complexity>=4);assert.equal(h.source,'planner');
- assert.equal(requirements(m,'high').effort,'high');// planner may raise effort
- assert.equal(requirements(a,'low').effort,'high');// ...but not lower it for hard work
+ assert.equal(requirements(m,'high').effort,'low');// a planner effort hint alone cannot raise light work (high effort needs explicit justification)
+ assert.equal(requirements(a,'low').effort,'medium');// ...and it cannot lower the effort of work with corroborating evidence
 });
 
 test('model capability records separate verified CLI metadata, configuration, name-based estimates and unknowns',()=>{
@@ -60,7 +60,7 @@ test('selection picks the cheapest sufficient supported model/effort and explain
  const easy=selectOption(codex,classifyTask('Rename the variable foo to bar'))!;
  assert.equal(easy.option.model,'gpt-6-luna');assert.equal(easy.option.effort,'low');assert.equal(easy.option.sendEffort,'low');assert.match(easy.reason,/cheapest option whose capability is established/);
  const hard=selectOption(codex,classifyTask('Design the system architecture and trade-offs'))!;
- assert.equal(hard.option.model,'gpt-6-astra');assert.equal(hard.option.effort,'high');assert.ok(hard.option.cost>easy.option.cost);assert.ok(hard.alternatives.length>0);
+ assert.equal(hard.option.model,'gpt-6-astra');assert.equal(hard.option.effort,'medium');assert.ok(hard.option.cost>easy.option.cost);assert.ok(hard.alternatives.length>0);
  const mid=selectOption(codex,classifyTask('Implement pagination for the list endpoint'))!;assert.equal(mid.option.tier,'standard');assert.equal(mid.option.effort,'medium');
  // Antigravity encodes effort in the model id and has no effort flag.
  const e=selectOption(agy,classifyTask('Rename the variable foo to bar'))!;assert.equal(e.option.model,'gemini-3.8-flash-low');assert.equal(e.option.sendEffort,undefined);
@@ -101,7 +101,7 @@ test('router skips providers lacking quota and chooses the economical capable on
  assert.ok(r.ranked.every(c=>c.provider!=='claude'));assert.equal(r.rejected.find(x=>x.provider==='claude')?.state,'blocked');
  assert.ok(['codex','antigravity'].includes(r.ranked[0]!.provider));assert.match(r.ranked[0]!.selection.reason,/cheapest option whose capability is established/);
  const hard=chooseProvider(ALL,healthy(now),st,{now,profile:classifyTask('Design the system architecture and trade-offs')})!;
- assert.equal(hard.selection.option.tier,'strong');assert.equal(hard.selection.option.effort,'high');assert.equal(hard.selection.option.capability.tier.confidence,'cli-metadata');// verified metadata is preferred over a name-based estimate
+ assert.equal(hard.selection.option.tier,'strong');assert.equal(hard.selection.option.effort,'medium');assert.equal(hard.selection.option.capability.tier.confidence,'cli-metadata');// verified metadata is preferred over a name-based estimate
 });
 
 // ---------- quota gate ----------
@@ -233,7 +233,7 @@ test('coordinator: all providers at the stop limit leaves the task durably queue
  const h=harness(t,{quota:()=>[...q('claude',3),...q('codex',2),...q('antigravity',4)]});const id=h.store.submit('Inspect',h.cwd);await h.coordinator.tick();
  assert.equal(h.store.get(id)!.status,'WAITING_FOR_QUOTA');assert.equal(h.calls.length,0);
  const reopened=new Store(join(h.data,'state.sqlite3'));t.after(()=>reopened.close());assert.equal(reopened.get(id)!.status,'WAITING_FOR_QUOTA');assert.ok(reopened.get(id)!.next_at>Date.now());
- const gate=events(h,id,'quota_gate')[0];assert.equal(gate.rejected.length,3);assert.deepEqual(gate.rejected.filter((r:any)=>r.state==='blocked').map((r:any)=>r.provider).sort(),['claude','codex']);assert.equal(gate.rejected.find((r:any)=>r.provider==='antigravity').state,'no_capable_model','antigravity cannot show the effort level this task needs, independent of its quota');
+ const gate=events(h,id,'quota_gate')[0];assert.equal(gate.rejected.length,3);assert.deepEqual(gate.rejected.filter((r:any)=>r.state==='blocked').map((r:any)=>r.provider).sort(),['antigravity','claude','codex'],'light planning needs only effort low, which Antigravity can serve; it is blocked by its quota like the others');
 });
 
 test('coordinator: routing decisions are stored with task profile, requirements, choice, alternatives and quota evidence; verified history is recorded',async t=>{
@@ -241,7 +241,7 @@ test('coordinator: routing decisions are stored with task profile, requirements,
  const id=h.store.submit('Do both',h.cwd);await h.coordinator.tick();assert.equal(h.store.get(id)!.status,'COMPLETED');
  const decisions=events(h,id,'routing_decision');const by=(k:string)=>decisions.find((d:any)=>d.node===k);
  assert.equal(by('rename').chosen.model,'gpt-6-luna');assert.equal(by('rename').chosen.effort,'low');assert.equal(by('rename').task.kind,'mechanical');
- assert.equal(by('design').chosen.model,'gpt-6-astra');assert.equal(by('design').chosen.effort,'high');assert.equal(by('design').required.tier,'strong');
+ assert.equal(by('design').chosen.model,'gpt-6-astra');assert.equal(by('design').chosen.effort,'medium');assert.ok(by('design').escalation.effort.rejected,'the decision record says why high effort was not required');assert.equal(by('design').required.tier,'strong');
  assert.ok(by('design').reason.length>20);assert.ok(Array.isArray(by('design').alternatives));assert.equal(by('design').quota.stopPercent,5);
  const send=h.calls.find(c=>c.prompt.includes('Rename the variable'))!;assert.equal(send.model,'gpt-6-luna');assert.equal(send.effort,'low');
  assert.equal(h.calls.find(c=>c.prompt.includes('Design the system'))!.model,'gpt-6-astra');
@@ -423,7 +423,8 @@ test('forced quota reads are throttled so post-call and pre-call checks cannot f
 
 test('a model that rejects --effort is remembered: it is never used again for work that needs an effort level, and no call is sent without the flag',async t=>{
  let first=true;const h=harness(t,{caps:[claude,codex],fail:(p,prompt)=>{if(first&&prompt.startsWith('You are the planner.')){first=false;return 'invalid model selection: --effort is not supported for model';}return null;}});
- const id=h.store.submit('Inspect the project',h.cwd);await h.coordinator.tick();
+ // a request whose planning needs effort medium (security wording is corroborating evidence): light planning (effort low) may legitimately run on a model without the flag
+ const id=h.store.submit('Inspect the project and its security handling',h.cwd);await h.coordinator.tick();
  assert.equal(h.store.get(id)!.status,'COMPLETED');const bad=h.calls[0]!;assert.ok(bad.effort);assert.equal(h.store.provider(bad.provider as any).noEffort[bad.model!],true);
  const next=h.calls[1]!;assert.ok(next.effort,'the retry still states an effort the CLI supports');assert.ok(!(next.provider===bad.provider&&next.model===bad.model),'the rejecting model is not retried without the flag');
  assert.ok(h.calls.every((c,i)=>i===0||!(c.provider===bad.provider&&c.model===bad.model)));

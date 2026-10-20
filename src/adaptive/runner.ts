@@ -195,7 +195,7 @@ export class AdaptiveRunner{
   const cls=classifyFailure({error:message});
   e.store.event(e.task.id,'node_failed',{node:n.key,class:cls,error:message.slice(0,300)});
   // Transient provider trouble (timeouts, 5xx) is retried at node level, a bounded number of times, without failing the task: the node waits until another agent finishes (or the task-level wait elapses).
-  if(cls==='transient'&&(n.attempts??1)<=e.config.maxRetries+2&&!decision.fatal){e.store.event(e.task.id,'node_retry',{node:n.key,class:cls,attempt:n.attempts});this.heldUncertain.add(n.key);return {hold:'transient provider error; retrying later: '+message.slice(0,200)};}
+  if((cls==='transient'||cls==='timeout')&&(n.attempts??1)<=e.config.maxRetries+2&&!decision.fatal){e.store.event(e.task.id,'node_retry',{node:n.key,class:cls,attempt:n.attempts});this.heldUncertain.add(n.key);return {hold:'transient provider error; retrying later: '+message.slice(0,200)};}
   const retries=(n.attempts??1)<=e.config.maxRetries;
   if(cls==='insufficient_model'&&retries&&!decision.fatal){const nb=nextBoost(cls,n.attempts??1,n.boost??NO_BOOST);n.boost=nb.boost;save(n);e.store.event(e.task.id,'escalation',{node:n.key,class:cls,boost:nb.boost,why:nb.why});return decision;}
   if(!decision.fatal)decision={fatal:out.error instanceof Error?out.error:new Error(message)};

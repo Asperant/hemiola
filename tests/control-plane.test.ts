@@ -98,7 +98,8 @@ test('fault injection: coordinator executes planner, nodes, real verification an
 test('fault injection: rate limit creates durable handoff and alternative provider completes',async t=>{
  const f=fixture(t);const calls:Invocation[]=[];let injected=false;const fake:Executor=async input=>{calls.push(input);if(!injected){injected=true;throw new Error('HTTP 429 rate limit exceeded');}return reply(input);};
  const id=f.store.submit('Read this project',f.cwd);await new Coordinator(f.store,config(),caps,f.data,fake,async()=>[],idleResources).tick();
- assert.equal(f.store.get(id)?.status,'COMPLETED');assert.notEqual(calls[1]?.provider,calls[0]?.provider);assert.match(calls[1]?.prompt||'',/Handoff \(text\/artifacts only\)/);
+ assert.equal(f.store.get(id)?.status,'COMPLETED');assert.notEqual(calls[1]?.provider,calls[0]?.provider);// planning retry: only the failure is added (the full handoff would repeat the whole request); the durable handoff is still stored below
+ assert.match(calls[1]?.prompt||'',/previous planning attempt .* ended without a usable plan: .*429/);assert.equal((calls[1]!.prompt.match(/Read this project/g)||[]).length,1,'the original request is sent once, not repeated by the handoff');assert.doesNotMatch(calls[1]!.prompt,/Handoff \(text\/artifacts only\)/);
  const rows=f.store.db.prepare('SELECT payload FROM handoffs WHERE task_id=?').all(id);assert.equal(rows.length,1);assert.ok(f.store.provider(calls[0]!.provider as any).blockedUntil>Date.now());
 });
 

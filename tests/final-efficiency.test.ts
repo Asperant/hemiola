@@ -58,8 +58,9 @@ test('D3 effort ipucu: adaptifte karmaşıklık ≤2 işlerde yükseltme uygulan
  const light=classifyTask(goal,{kind:'code',complexity:2,effort:'medium',crossCheck:true});assert.equal(light.complexity,2);assert.equal(light.effortHintCapped,true);
  assert.equal(requirements(light,'medium').effort,'low');assert.equal(requirements(light,'high').effort,'low');assert.match(light.reasons.join(' '),/effort hint medium not applied/);
  const lowHint=classifyTask(goal,{kind:'code',complexity:2,effort:'low',crossCheck:true});assert.equal(lowHint.effortHintCapped,undefined);assert.equal(requirements(lowHint,'low').effort,'low');
- const mid=classifyTask(goal,{kind:'code',complexity:3,effort:'high',crossCheck:true});assert.equal(requirements(mid,'high').effort,'high','genuinely harder work keeps its hint');
- const batch=classifyTask(goal,{kind:'code',complexity:2,effort:'medium'});assert.equal(requirements(batch,'medium').effort,'medium','batch behaviour unchanged');
+ const mid=classifyTask(goal,{kind:'code',complexity:3,effort:'high',crossCheck:true});assert.equal(requirements(mid,'high').effort,'medium','a planner hint counts as ONE point of evidence: high effort needs more justification than a hint alone');
+ const midEvidence={...mid,evidence:{points:3,signals:['a','b','c']}};assert.equal(requirements(midEvidence,'high').effort,'high','hint + corroborating evidence can justify high effort');
+ const batch=classifyTask(goal,{kind:'code',complexity:2,effort:'medium'});assert.equal(requirements(batch,'medium').effort,'low','light work: an effort hint does not raise effort in batch mode either (economic routing policy)');
  const boosted=classifyTask(goal,{kind:'code',complexity:2,effort:'medium',crossCheck:true,boost:{effort:1,tier:1}});assert.equal(requirements(boosted,'medium').effort,'medium','failure escalation still raises effort');assert.equal(requirements(boosted,'medium').tier,'standard');
  const arch=classifyTask('design the architecture',{kind:'architecture',complexity:5,effort:'high',crossCheck:true});assert.equal(requirements(arch,'high').tier,'strong');assert.equal(requirements(arch,'high').effort,'high','strong models/effort stay available where quality needs them');
 });

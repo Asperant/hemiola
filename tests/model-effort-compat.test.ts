@@ -25,7 +25,8 @@ test('M1 antigravity + claude-sonnet-4-6 + medium: model is NOT eligible (no eff
  for(const m of MODELS)for(const lvl of [2,3,4])for(const s of selectOptions(AGY,prof('code',lvl),{overrides:DECLARED}).selections)assert.equal(s.option.sendEffort,undefined,m+': no --effort planned for antigravity');
 });
 test('M2 gerçek capability aynı kalır: yüksek gereksinimde effort kontrolsüz güçlü model (claude-opus-4-6-thinking) seçilmez; hiç uygun model yoksa teşhis açık (sessiz düşürme yok)',()=>{
- const r=selectOptions(AGY,prof('code',4),{overrides:DECLARED});assert.equal(r.selections.length,0);assert.match(r.unmet,/needs strong\/high/);assert.match(r.unmet,/claude-opus-4-6-thinking \(strong\/no effort control\)/);
+ // genuinely demanding work: complexity 5 with three corroborating signals = justification 7 (strong tier AND high effort)
+ const r=selectOptions(AGY,{...prof('code',5),evidence:{points:3,signals:['reasoning depth','correctness-critical wording','dependency complexity']}},{overrides:DECLARED});assert.equal(r.selections.length,0);assert.match(r.unmet,/needs strong\/high/);assert.match(r.unmet,/claude-opus-4-6-thinking \(strong\/no effort control\)/);
 });
 test('M3 effort bayrağı desteklemeyen model, görev yalnızca "low" istiyorsa kullanılabilir (bayrak atlanır, yetenek korunur)',()=>{
  const r=selectOptions(AGY,prof('code',2),{overrides:DECLARED});assert.deepEqual(r.required,{tier:'economy',effort:'low'});

@@ -14,7 +14,7 @@ import {parsePlanDetailed,planningPrompt,type Plan} from './planner.js';
 import {readyNodes} from './scheduler.js';
 import {rankProviders,classifyError,nextQuotaCheck} from './router.js';
 import {QuotaGuard,ALL_SCOPE,type QuotaScope} from './quota/quota-guard.js';
-import {classifyTask,requirements as requirementsOf,type TaskProfile,type ModelOverride} from './selection.js';
+import {classifyTask,requirements as requirementsOf,quotaWeight,type TaskProfile,type ModelOverride,type Tier,type Effort} from './selection.js';
 import {planParallelism,adaptiveCapacity,type ProviderLoad} from './parallelism.js';
 import {ensureTool,type ToolOutcome} from './tools/tool-installer.js';
 import {usageRecords,recordUsage,taskTokenUsage} from './quota/usage-ledger.js';
@@ -28,14 +28,14 @@ import {redact} from './security.js';
 import {AdaptiveRunner,NoCapacity,IncompleteWork,type RNode} from './adaptive/runner.js';
 import {buildCapacityFactors,type ProviderCapacityRow} from './adaptive/capacity-report.js';
 import {analyzePlan,type PNode} from './adaptive/plan-quality.js';
-import {classifyFailure,nextBoost,NO_BOOST} from './adaptive/escalation.js';
+import {classifyFailure,nextBoost,isCapabilityEvidence,NO_BOOST,type Boost} from './adaptive/escalation.js';
 import {ProviderCapacity,classifyProviderFailure,explainPressure} from './adaptive/provider-capacity.js';
 import {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord} from './adaptive/violations.js';
 export {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord};
 export class Deferred extends Error{}
 /** Planning cannot be completed within the bounded attempt budget (or no unused provider/model/effort is left): the task is BLOCKED with the full attempt history; no execution DAG exists. */
 export class PlanningBlocked extends IncompleteWork{}
-export type PlanAttempt={n:number;provider:string;model:string|null;effort:string|null;staged:boolean;callId:string;startedAt:number;endedAt:number|null;durationMs:number|null;outcome:'completed'|'timeout'|'failed'|'stopped'|'interrupted';errorClass?:string;error?:string};
+export type PlanAttempt={n:number;provider:string;model:string|null;effort:string|null;/** tier of the model used (absent in records written before the economic routing policy) */tier?:string|null;staged:boolean;callId:string;startedAt:number;endedAt:number|null;durationMs:number|null;outcome:'completed'|'timeout'|'failed'|'stopped'|'interrupted';errorClass?:string;error?:string};
 /** A provider call that is running right now in this worker (published in the heartbeat and used for cancellation). */
 export type ActiveCall={callId:string;taskId:string;node:string;role:string;provider:string;model:string|null;effort:string|null;attempt:number;staged:boolean;startedAt:number;deadlineAt:number;timeoutMs:number;pid:number|null;ac:AbortController;stop:{action:'pause'|'cancel';requestedAt:number;dispatchedAt:number|null;termination:'pending'|'sigterm'|'sigkill'|'confirmed'|'unconfirmed'}|null};
 const isTimeout=(m:string)=>/Timeout waiting for|Provider timeout/i.test(m);
@@ -148,10 +148,32 @@ export class Coordinator {
  private state(p:Provider){return this.store.provider(p);}
  private profileFor(task:Task,node:any|undefined,role:'plan'|'final'|'node'):TaskProfile{
   const base=classifyTask(task.prompt,{});
-  if(role==='plan')return {kind:'plan',complexity:Math.max(2,Math.min(4,base.complexity)),reasons:[`planning a ${base.kind}/c${base.complexity} request`],source:'heuristic'};
-  if(role==='final')return {kind:'summarize',complexity:Math.max(1,Math.min(3,base.complexity-1)),reasons:['final output formatting is summarization work'],source:'heuristic'};
+  // Roles do not inherit the strength the request as a whole seems to need: planning and the final answer are one notch easier than doing the work, and a node is judged by its own goal.
+  if(role==='plan'){
+   const staged=this.adaptive&&this.planningState(task).staged;// a bounded first phase is lighter work than a complete plan
+   return {kind:'plan',complexity:Math.max(2,Math.min(staged?3:4,base.complexity-1)),reasons:[`planning a ${base.kind}/c${base.complexity} request${staged?' (bounded staged phase)':''}: one notch easier than doing the work`],source:'heuristic',...(base.evidence?{evidence:base.evidence}:{}),...(base.sizeBump?{sizeBump:base.sizeBump}:{})};
+  }
+  if(role==='final')return {kind:'summarize',complexity:Math.max(1,Math.min(3,base.complexity-1)),reasons:['final output formatting is summarization work'],source:'heuristic',...(base.sizeBump?{sizeBump:base.sizeBump}:{})};
   const adaptive=this.config.schedulerMode==='adaptive';
-  return classifyTask(node?.goal||task.prompt,{kind:node?.kind,complexity:node?.complexity,effort:node?.effort,scopeCount:node?.scopes?.length,readOnly:node?.readOnly,boost:node?.boost,...(adaptive?{crossCheck:true,wholeProject:!!node?.scopes?.includes('*')&&!String(node?.key||'').startsWith('repair-')}:{})});
+  const scopes:string[]=Array.isArray(node?.scopes)?node.scopes:[];const wholeProject=!!node?.scopes?.includes('*')&&!String(node?.key||'').startsWith('repair-');
+  const scopeComponents=new Set(scopes.filter(x=>x!=='*').map(x=>x.split('/')[0])).size;
+  return classifyTask(node?.goal||task.prompt,{kind:node?.kind,complexity:node?.complexity,effort:node?.effort,scopeCount:node?.scopes?.length,readOnly:node?.readOnly,boost:node?.boost,dependencyCount:Array.isArray(node?.dependsOn)?node.dependsOn.length:0,scopeComponents,wholeProject,...(adaptive?{crossCheck:true}:{})});
+ }
+ /**
+  * Planning retries. A failure that more capability would not fix (timeout, malformed output, ...) never raises tier or effort: the retry is capped at the
+  * level that already failed. Only evidence of a capability failure (context/output limits, empty answers) lifts the requirement, one controlled step at a time.
+  * Availability failures (quota, auth, transient) say nothing about capability and impose no cap.
+  */
+ private planningEscalation(task:Task,profile:TaskProfile):{profile:TaskProfile;ceiling?:{tier:Tier;effort:Effort;why:string}}{
+  const failed=this.planningState(task).attempts.filter(a=>a.outcome==='timeout'||a.outcome==='failed');if(!failed.length)return {profile};
+  const cls=failed.map(a=>({a,c:a.outcome==='timeout'?'timeout' as const:classifyFailure({error:a.error??a.errorClass})}));
+  const capability=cls.filter(x=>isCapabilityEvidence(x.c));
+  if(capability.length){let boost:Boost=profile.boost??NO_BOOST;for(let i=0;i<capability.length;i++)boost=nextBoost('insufficient_model',i+1,boost).boost;return {profile:{...profile,boost,reasons:[...profile.reasons,`planning escalated after ${capability.length} capability failure(s): effort +${boost.effort}, tier +${boost.tier}`]}};}
+  const wasted=cls.filter(x=>x.c==='timeout'||x.c==='format'||x.c==='unknown'||x.a.errorClass==='permanent');if(!wasted.length)return {profile};
+  const req=requirementsOf(profile);const T:Tier[]=['economy','standard','strong'],E:Effort[]=['low','medium','high'];
+  let ti=T.indexOf(req.tier),ei=E.indexOf(req.effort);
+  for(const {a} of wasted){const t=a.tier?T.indexOf(a.tier as Tier):-1;if(t>ti)ti=t;const e=a.effort?E.indexOf(a.effort as Effort):-1;if(e>ei)ei=e;}
+  return {profile,ceiling:{tier:T[ti]!,effort:E[ei]!,why:`${wasted.length} earlier planning attempt(s) ended in ${[...new Set(wasted.map(x=>x.c))].join('/')} — a stronger model or higher effort would not fix that, so the retry stays at or below ${T[ti]}/${E[ei]}`}};
  }
  /** Refresh stale/unknown/error quota before a call: bounded retries, then the gate decides (unknown is never assumed available). */
  private async ensureQuota(){
@@ -342,13 +364,14 @@ export class Coordinator {
  private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;checkEffects?:()=>void;beforeCall?:()=>void;/** planning only: builds the prompt for an attempt (staged = bounded first-phase planning) */promptFor?:(staged:boolean)=>string}={}):Promise<Reply>{
   if(this.stopping){if(opts.pool)throw new ProviderAborted(true,null,0,null);throw new Deferred('worker stopping');}
   if(!opts.pool)this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];let transientError:string|undefined;let incompatRetries=0;
-  const profile=this.profileFor(task,node,role);const weight=1+(profile.complexity-1)*.25;const busySince=Date.now();
+  let profile=this.profileFor(task,node,role);let weight=quotaWeight(profile);const busySince=Date.now();
   const planningCall=role==='plan'&&!!opts.promptFor;let planSuffix='';// only the task's planning phase is bounded; leader continuation/final calls are ordinary calls
   let lastFailure:{provider:string;model:string|null;effort:string|null;callId:string;kind:string}|null=null;
   for(let i=0;i<this.caps.length;i++){
    if(planningCall&&this.planningState(task).attempts.length>=this.config.planningMaxAttempts)throw this.planningBreaker(task,`the planning attempt budget (${this.config.planningMaxAttempts}) is used up`);
+   const esc=planningCall?this.planningEscalation(task,this.profileFor(task,node,role)):{profile,ceiling:undefined};profile=esc.profile;weight=quotaWeight(profile);
    const pool=this.caps.filter(c=>(this.providerActive.get(c.provider)||0)<this.providerLimit(c.provider));
-   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),{effort:node?.effort,exclude,quotaGuard:this.guard,profile,weight,pinned:this.config.models,overrides:this.overrides(),trustEstimated:this.config.trustEstimatedCapabilities,penalizeOverQualified:this.adaptive,history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],incompatible:(p,m)=>this.compatBlock(p as Provider,m),avoid:(p,m,e)=>planningCall?this.planAvoid(task,p,m,e):null,effortRequired:(p,m)=>this.compat(p as Provider,m)?.kind==='effort-required',active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
+   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),{effort:node?.effort,exclude,quotaGuard:this.guard,profile,weight,pinned:this.config.models,overrides:this.overrides(),trustEstimated:this.config.trustEstimatedCapabilities,penalizeOverQualified:true,ceiling:esc.ceiling,history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],incompatible:(p,m)=>this.compatBlock(p as Provider,m),avoid:(p,m,e)=>planningCall?this.planAvoid(task,p,m,e):null,effortRequired:(p,m)=>this.compat(p as Provider,m)?.kind==='effort-required',active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
    // Final output belongs to the leader: the leader's provider is honoured when it can run; any switch is recorded.
    let chosen=ranked[0];let leaderNote:{preferred:string;honored:boolean;reason:string|null}|undefined;
    if(prefer){const lead=ranked.find(r=>r.provider===prefer);if(lead){chosen=lead;leaderNote={preferred:prefer,honored:true,reason:null};}else if(ranked.length){const why=rejected.find(r=>r.provider===prefer)?.reason||(exclude.includes(prefer)?'leader provider already failed for this call':'leader provider not selectable');leaderNote={preferred:prefer,honored:false,reason:why};}}
@@ -375,7 +398,7 @@ export class Coordinator {
    const call={provider:chosen.provider,model:chosen.model,effort:chosen.effort};
    this.store.event(task.id,'provider_assigned',{provider:call.provider,node:node?.key||'leader',model:call.model||'provider default',effort:call.effort||'provider default',quotaKnown:chosen.quotaKnown});opts.onRouted?.();
    const win=(w:typeof before.five_hour)=>({state:w.state,observedRemainingPercent:w.remaining,fetchedAt:w.fetchedAt,ageMs:w.ageMs,resetsAt:w.resetsAt,source:w.source,reader:w.reader,localEstimatePercent:w.estimate,localReservedPercent:w.reserved,projectedPercent:w.projected,reason:w.reason});
-   this.store.event(task.id,'routing_decision',{node:node?.key||'leader',role,task:{kind:profile.kind,complexity:profile.complexity,source:profile.source,why:profile.reasons.slice(0,6)},required:sel.required,
+   this.store.event(task.id,'routing_decision',{node:node?.key||'leader',role,task:{kind:profile.kind,complexity:profile.complexity,source:profile.source,why:profile.reasons.slice(0,6),evidence:profile.evidence?.signals??[],sizeBump:profile.sizeBump??0,quotaWeight:weight},required:sel.required,escalation:{...sel.escalation,ceiling:esc.ceiling??null,chosenAboveRequirement:{tier:!!sel.option.tier&&['economy','standard','strong'].indexOf(sel.option.tier)>['economy','standard','strong'].indexOf(sel.required.tier),effort:!!sel.option.effort&&['low','medium','high'].indexOf(sel.option.effort)>['low','medium','high'].indexOf(sel.required.effort)}},eligible:chosen.eligible,
      chosen:{provider:call.provider,model:call.model||null,tier:sel.option.tier,tierConfidence:sel.option.capability.tier.confidence,tierSource:sel.option.capability.tier.source,effort:sel.option.effort,effortSource:sel.option.capability.efforts.source,sentEffort:call.effort||null,relativeCost:sel.option.cost,costUnit:'relative score (NOT money; no billed amount is known for subscriptions)',costSource:sel.option.capability.cost.source,meetsRequirement:sel.option.meetsRequirement,manual:sel.manual||null},
      reason:sel.reason,uncertainty:sel.uncertainty,alternatives:sel.alternatives,providersRejected:rejected,leader:leaderNote??null,
      quota:{provider:call.provider,scope:{key:chosen.scope.key,group:chosen.scope.group,verified:chosen.scope.verified,reason:chosen.scope.reason},source:chosen.verdict.source,observedRemainingPercent:chosen.verdict.remaining,fetchedAt:chosen.verdict.fetchedAt,ageMs:chosen.verdict.ageMs,localEstimatePercent:chosen.verdict.estimate,localReservedPercent:chosen.verdict.reserved,projectedPercent:chosen.verdict.projected,stopPercent:this.config.quotaStopPercent,weeklyStopPercent:this.config.quotaWeeklyStopPercent,windows:{five_hour:win(before.five_hour),seven_day:win(before.seven_day)}}});
@@ -392,7 +415,7 @@ export class Coordinator {
     this.calls.set(callId,active);this.startStopWatch();
     this.store.event(task.id,'provider_call_started',{callId,node:active.node,role,provider:call.provider,model:call.model||null,effort:call.effort||null,attempt:attemptNo,staged,startedAt:invocationStarted,deadlineAt:active.deadlineAt,timeoutMs});
     const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,signal:active.ac.signal,hooks:{onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
-    if(planningCall)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:'completed'});
+    if(planningCall)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:'completed'});
     if(this.adaptive)this.pcap.onSuccess(chosen.provider);finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
     const recs=usageRecords(callId,chosen.provider,sendPrompt.length,result.text.length,result.usage);recordUsage(this.store.db,task.id,recs);this.modelCallEvent(task,node,role,callId,call,invocationStarted,'completed',recs);
@@ -409,7 +432,7 @@ export class Coordinator {
      this.store.event(task.id,'provider_terminated',{callId,provider:call.provider,model:call.model||null,confirmed:e.confirmed,signal:e.terminatedBy,terminationMs:e.terminationMs,pid:e.pid});
      if(!e.confirmed)this.store.event(task.id,'control_warning',{callId,warning:'the provider process could not be confirmed terminated and may still be running; no new provider call will be started for this task'});
      const arecs=usageRecords(callId,chosen.provider,sendPrompt.length,0,undefined);recordUsage(this.store.db,task.id,arecs);this.modelCallEvent(task,node,role,callId,call,invocationStarted,'aborted',arecs,'stopped');
-     if(planningCall)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:'stopped',errorClass:'stopped'});
+     if(planningCall)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:'stopped',errorClass:'stopped'});
      this.observeInBackground(task,chosen.provider,chosen.scope,beforeRem);
      if(opts.pool)throw e;
      this.checkControl(task);// applies PAUSED / CANCELLED and ends the run (ControlStop)
@@ -422,7 +445,7 @@ export class Coordinator {
     this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error,callId,...(timedOut?{classification:'timeout'}:{})});
     if(timedOut)this.store.event(task.id,'provider_timeout',{callId,provider:chosen.provider,model:call.model||null,effort:call.effort||null,role,node:active.node,attempt:attemptNo,durationMs:Date.now()-invocationStarted,timeoutMs,classification:'timeout',fallback:'the next eligible provider is tried; otherwise a bounded task-level retry'});
     this.modelCallEvent(task,node,role,callId,call,invocationStarted,'failed',frecs,timedOut?'timeout':kind);
-    if(planningCall&&!compatErr)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:timedOut?'timeout':'failed',errorClass:timedOut?'timeout':kind,error:error.slice(0,200)});
+    if(planningCall&&!compatErr)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:timedOut?'timeout':'failed',errorClass:timedOut?'timeout':kind,error:error.slice(0,200)});
     lastFailure={provider:chosen.provider,model:call.model||null,effort:call.effort||null,callId,kind:timedOut?'timeout':kind};
     if(planningCall&&!compatErr&&this.planningState(task).attempts.length>=this.config.planningMaxAttempts)throw this.planningBreaker(task,`the planning attempt budget (${this.config.planningMaxAttempts}) is used up`);
     // the failed call may still have consumed provider quota: observe it (off the critical path) so its reservation settles and the drop is recorded
@@ -447,7 +470,9 @@ export class Coordinator {
     let diff='';try{diff=execFileSync('git',['diff','--stat'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']});const changed=execFileSync('git',['diff','--name-only'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim().split('\n').filter(Boolean);diff+='\n'+changed.map(f=>'diff --git a/'+f+' b/'+f).join('\n');const untracked=execFileSync('git',['ls-files','--others','--exclude-standard'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();if(untracked)diff+='\nUntracked:\n'+untracked;}catch{}
     const handoff=handoffPackage({...task,payload:JSON.stringify(payload)},node,this.store.nodes(task.id),diff,error);
     this.store.receipt('handoffs',{...handoff,from:chosen.provider,to:null},task.id);if(!opts.pool)this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase,sessionId:node?.sessionId||null,handoff});
-    {const hs='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);prompt+=hs;planSuffix+=hs;}
+    {// The full handoff repeats the whole original request (and diffs). A planning retry already carries the request in its prompt, so only the failure is added; nodes still get the complete handoff.
+     if(planningCall)planSuffix+=`\nA previous planning attempt (${chosen.provider}/${call.model||'default'}) ended without a usable plan: ${error.slice(0,300)}\nDo not repeat broad exploration: plan from the governing documents the request names and a few targeted reads, and answer as soon as the plan is sound.`;
+     else prompt+='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);}
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
    }finally{this.calls.delete(callId);if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));opts.onReleased?.();}
   }

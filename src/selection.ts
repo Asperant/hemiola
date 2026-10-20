@@ -3,8 +3,10 @@ import type {Capability} from './claw/capability-check.js';
 export type Tier='economy'|'standard'|'strong';
 export type Effort='low'|'medium'|'high';
 export type TaskKind='mechanical'|'summarize'|'classify'|'code'|'debug'|'architecture'|'verify'|'research'|'plan';
-export type TaskProfile={kind:TaskKind;complexity:number;reasons:string[];source:'planner'|'heuristic'|'planner+heuristic';/** adaptive mode: a planner effort hint above 'low' was ignored for light work */effortHintCapped?:boolean;/** escalation after a classified failure: extra effort / tier levels on top of the base requirement */boost?:{effort:number;tier:number}};
-export type Hints={kind?:string;complexity?:number;effort?:string;scopeCount?:number;readOnly?:boolean;/** adaptive mode: the planner's complexity is checked against task-type/scope signals instead of being taken at face value */crossCheck?:boolean;wholeProject?:boolean;boost?:{effort:number;tier:number}};
+/** Substantive (non-size) signals that corroborate a high complexity rating. Each distinct signal is worth one point of escalation justification. */
+export type Evidence={points:number;signals:string[]};
+export type TaskProfile={kind:TaskKind;complexity:number;reasons:string[];source:'planner'|'heuristic'|'planner+heuristic';/** corroborating reasoning-depth / correctness / dependency / coordination signals; absent = none */evidence?:Evidence;/** superficial size signals (long text, wide scope): they raise the quota reservation weight but never the model tier */sizeBump?:number;/** adaptive mode: a planner effort hint above 'low' was ignored for light work */effortHintCapped?:boolean;/** escalation after a classified failure: extra effort / tier levels on top of the base requirement */boost?:{effort:number;tier:number}};
+export type Hints={kind?:string;complexity?:number;effort?:string;scopeCount?:number;readOnly?:boolean;/** number of nodes this node depends on */dependencyCount?:number;/** distinct top-level components its write scopes span */scopeComponents?:number;/** adaptive mode: the planner's complexity is checked against task-type/scope signals instead of being taken at face value */crossCheck?:boolean;wholeProject?:boolean;boost?:{effort:number;tier:number}};
 export type History=(provider:string,model:string,kind:string)=>{n:number;ok:number}|undefined;
 
 /** How well a capability fact is established. Names alone never reach 'cli-metadata'. */
@@ -17,8 +19,10 @@ export type ModelCapability={
  cost:{tierCost:number;source:string};
 };
 export type Option={provider:string;model:string;capability:ModelCapability;tier:Tier|null;effort:Effort|null;sendEffort:Effort|undefined;cost:number;adjustedCost:number;meetsRequirement:boolean;history:{n:number;ok:number}|null;uncertainty:string[];/** set when the provider CLI is known to reject this model's arguments: the option is kept for diagnostics but is never eligible */incompatible?:string;/** set when this exact provider/model/effort already failed in the current task phase (e.g. timed out while planning): kept for diagnostics, never eligible again in that phase */avoided?:string};
-export type Selection={option:Option;profile:TaskProfile;required:{tier:Tier;effort:Effort};reason:string;uncertainty:string[];manual?:{requested:string;applied:boolean;meetsRequirement?:boolean;reason:string};alternatives:{model:string;effort:Effort|null;cost:number;meetsRequirement:boolean}[]};
-export type Selections={selections:Selection[];required:{tier:Tier;effort:Effort};unmet:string;manual?:Selection['manual']};
+/** Why the requirement is what it is and why the next stronger tier / higher effort was not required (observability of the convex escalation policy). */
+export type Escalation={justification:number;points:number;signals:string[];tier:{required:Tier;mandatory:string|null;next:Tier|null;needs:number|null;has:number;rejected:string|null};effort:{required:Effort;next:Effort|null;needs:number|null;has:number;rejected:string|null;notes:string[]}};
+export type Selection={option:Option;profile:TaskProfile;required:{tier:Tier;effort:Effort};escalation:Escalation;reason:string;uncertainty:string[];manual?:{requested:string;applied:boolean;meetsRequirement?:boolean;reason:string};alternatives:{model:string;effort:Effort|null;cost:number;meetsRequirement:boolean}[]};
+export type Selections={selections:Selection[];required:{tier:Tier;effort:Effort};escalation:Escalation;unmet:string;manual?:Selection['manual']};
 
 const RANK:Record<Tier,number>={economy:1,standard:2,strong:3};
 const EFFORT_RANK:Record<Effort,number>={low:1,medium:2,high:3};
@@ -45,16 +49,25 @@ export function classifyTask(goal:string,hints:Hints={}):TaskProfile{
  let source:TaskProfile['source']='heuristic';
  if(hintKind){if(hintKind!==kind)reasons.push(`planner kind ${hintKind} overrides ${kind}`);kind=hintKind;source='planner';}
  let c=BASE[kind];
- if(goal.length>1500){c++;reasons.push('long specification +1');}
- if(/across|multiple files|whole (repo|project)|entire (repo|project|codebase)|many files|tüm proje/i.test(goal)||(hints.scopeCount||0)>5){c++;reasons.push('wide scope +1');}
+ // Superficial size is NOT reasoning difficulty: long text or many files cost tokens (so they raise the quota weight) but do not need a stronger model.
+ let size=0;
+ if(goal.length>1500){size++;reasons.push('long specification: size signal (raises the quota reservation weight, not the model tier)');}
+ if(/across|multiple files|whole (repo|project)|entire (repo|project|codebase)|many files|tüm proje/i.test(goal)||(hints.scopeCount||0)>5){size++;reasons.push('wide scope: size signal (raises the quota reservation weight, not the model tier)');}
  if(/\b(simple|trivial|small|single|basit|küçük)\b/i.test(goal)&&c>1){c--;reasons.push('described as simple -1');}
- if(/\b(complex|hard|critical|security|concurren|distributed|race|subtle|karmaşık)\b/i.test(goal)){c++;reasons.push('hard-problem marker +1');}
+ // Substantive signals corroborate a high rating; each is worth one point of escalation justification (see requirements()).
+ const signals:string[]=[];
+ if(kind==='architecture'||kind==='debug')signals.push(`reasoning depth: ${kind} work`);
+ const marker=/\b(complex|hard|critical|security|concurren|distributed|race|subtle|karmaşık)\b/i.test(goal);
+ if(marker)signals.push('correctness-critical wording (complex/critical/security/concurrency/distributed/race/subtle)');
+ if((hints.dependencyCount||0)>=3)signals.push(`dependency complexity: depends on ${hints.dependencyCount} other tasks`);
+ if(!hints.readOnly&&(hints.wholeProject||(hints.scopeComponents||0)>=3))signals.push(hints.wholeProject?'cross-component coordination: writes to the whole project':`cross-component coordination: writes across ${hints.scopeComponents} components`);
  if(Number.isInteger(hints.complexity)&&hints.complexity!>=1&&hints.complexity!<=5){reasons.push(`planner complexity ${hints.complexity}`);
   if(hints.crossCheck){
    // The planner's rating is evidence, not a verdict: it is compared with what the task type, scope and wording imply. A rating far below the
    // evidence is raised (hard work is not starved of capability); one far above is limited (simple work is not given an over-strong model).
-   let h=c;if(hints.wholeProject&&!hints.readOnly){h++;reasons.push('writes to the whole project +1 (cross-check)');}
-   const lo=Math.max(1,h-1),hi=Math.min(5,h+2);
+   // Size counts for the LOWER bound only (a wide task is not starved of capability by a low rating) and never for the upper bound (size does not make an over-rating credible).
+   let h=c+(marker?1:0);if(hints.wholeProject&&!hints.readOnly){h++;reasons.push('writes to the whole project +1 (cross-check)');}
+   const lo=Math.max(1,h+size-1),hi=Math.min(5,h+2);
    if(hints.complexity!<lo){reasons.push(`cross-check: planner rating ${hints.complexity} is below what ${kind}/scope/wording imply (${h}); raised to ${lo}`);c=lo;source='planner+heuristic';}
    else if(hints.complexity!>hi){reasons.push(`cross-check: planner rating ${hints.complexity} is far above what ${kind}/scope/wording imply (${h}); limited to ${hi}`);c=hi;source='planner+heuristic';}
    else{c=hints.complexity!;source=source==='planner'?'planner':'planner+heuristic';}
@@ -64,18 +77,48 @@ export function classifyTask(goal:string,hints:Hints={}):TaskProfile{
  // adaptive mode: for light work (complexity <= 2) a planner effort hint above 'low' is not applied; a failure still escalates effort via boost
  let effortHintCapped=false;if(hints.crossCheck&&c<=2&&hints.effort&&hints.effort in EFFORT_RANK&&EFFORT_RANK[hints.effort as Effort]>EFFORT_RANK.low){effortHintCapped=true;reasons.push(`planner effort hint ${hints.effort} not applied to complexity ${c} work (effort stays low; failures escalate it)`);}
  const boost=hints.boost&&(hints.boost.effort>0||hints.boost.tier>0)?hints.boost:undefined;if(boost)reasons.push(`escalated after a failure: effort +${boost.effort}, tier +${boost.tier}`);
- return {kind,complexity:Math.max(1,Math.min(5,c)),reasons,source,...(effortHintCapped?{effortHintCapped}:{}),...(boost?{boost}:{})};
+ if(signals.length)reasons.push(`escalation evidence ${signals.length}: ${signals.join('; ')}`);
+ return {kind,complexity:Math.max(1,Math.min(5,c)),reasons,source,...(signals.length?{evidence:{points:signals.length,signals}}:{}),...(size?{sizeBump:size}:{}),...(effortHintCapped?{effortHintCapped}:{}),...(boost?{boost}:{})};
 }
 
-export function requirements(profile:TaskProfile,plannerEffort?:string):{tier:Tier;effort:Effort}{
- const c=profile.complexity;const tier:Tier=profile.kind==='architecture'||c>=4?'strong':c===3?'standard':'economy';
- let effort:Effort=c>=4?'high':c===3?'medium':'low';
- const hint=plannerEffort&&plannerEffort in EFFORT_RANK?plannerEffort as Effort:undefined;
- // The planner saw the real project: it may raise effort, and may lower it only for light work.
- if(hint&&(EFFORT_RANK[hint]>EFFORT_RANK[effort]||c<=2)&&!(profile.effortHintCapped&&EFFORT_RANK[hint]>EFFORT_RANK[effort]))effort=hint;
- if(profile.boost){const T:Tier[]=['economy','standard','strong'],E:Effort[]=['low','medium','high'];return {tier:T[Math.min(2,T.indexOf(tier)+profile.boost.tier)]!,effort:E[Math.min(2,E.indexOf(effort)+profile.boost.effort)]!};}
- return {tier,effort};
+const TIERS:Tier[]=['economy','standard','strong'];
+const EFFORTS:Effort[]=['low','medium','high'];
+/**
+ * Convex escalation ladder. Reaching rung k needs `threshold(k)` points of justification; the price of each further rung grows
+ * (tiers: 2, 5, 9, ... = k(k+3)/2, i.e. +2, +3, +4; effort: 2, 6, 12, ... = k(k+1), i.e. +2, +4, +6). The functions are defined for every k:
+ * no fixed ceiling is built into the policy, only the number of tiers/levels a provider actually offers.
+ * Justification = (complexity - 1) + corroborating evidence points. Size alone (text length, file count, node count) contributes nothing.
+ */
+export const tierThreshold=(k:number)=>k*(k+3)/2;
+export const effortThreshold=(k:number)=>k*(k+1);
+export const justification=(p:TaskProfile)=>Math.max(0,p.complexity-1)+(p.evidence?.points??0);
+/** Quota reservation multiplier. Unlike the tier ladder it DOES count size and every evidence point: more text and more work cost more tokens even when they need no stronger model, so the quota gate is never looser than before. */
+export const quotaWeight=(p:TaskProfile)=>1+(Math.min(5,p.complexity+(p.sizeBump??0)+(p.evidence?.points??0)+(p.boost?p.boost.effort+p.boost.tier:0))-1)*.25;
+const rung=(score:number,threshold:(k:number)=>number,max:number)=>{let k=0;while(k<max&&score>=threshold(k+1))k++;return k;};
+
+/** Tier and effort are SEPARATE decisions on the same ladder: a strong tier does not imply high effort, and high effort does not imply a strong tier. */
+export function requirementsDetail(profile:TaskProfile,plannerEffort?:string):{tier:Tier;effort:Effort;escalation:Escalation}{
+ const jp=justification(profile);const c=profile.complexity;const points=profile.evidence?.points??0;
+ let ti=rung(jp,tierThreshold,2);let mandatory:string|null=null;
+ // Mandatory capability: architecture work always needs the strong tier (unchanged minimum requirement).
+ if(profile.kind==='architecture'&&ti<2){ti=2;mandatory='architecture work requires the strong tier (mandatory minimum, independent of the justification score)';}
+ const hint=plannerEffort&&plannerEffort in EFFORT_RANK?plannerEffort as Effort:undefined;const notes:string[]=[];
+ let ej=jp;
+ // The planner saw the real project, so its effort hint counts as ONE point of evidence for harder work (c>=3); it can never jump the ladder.
+ if(hint&&EFFORT_RANK[hint]-1>rung(jp,effortThreshold,2)&&c>=3&&!profile.effortHintCapped){ej+=1;notes.push(`planner effort hint ${hint} counts as one point of evidence`);}
+ else if(hint&&EFFORT_RANK[hint]-1>rung(jp,effortThreshold,2))notes.push(`planner effort hint ${hint} ignored (light work or capped): high effort needs explicit justification`);
+ let ei=rung(ej,effortThreshold,2);
+ // The planner may lower effort for work without corroborating evidence (cheaper direction; failures escalate it again).
+ if(hint==='low'&&ei>0&&points===0&&c<=3){ei=0;notes.push('planner effort hint low honoured (no corroborating evidence)');}
+ const tierBase=ti;
+ if(profile.boost){ti=Math.min(2,ti+profile.boost.tier);ei=Math.min(2,ei+profile.boost.effort);notes.push(`failure escalation: tier +${profile.boost.tier}, effort +${profile.boost.effort}`);}
+ const nextT=TIERS[ti+1]??null,nextE=EFFORTS[ei+1]??null;const needT=nextT?tierThreshold(ti+1):null,needE=nextE?effortThreshold(ei+1):null;
+ const escalation:Escalation={justification:jp,points,signals:profile.evidence?.signals??[],
+  tier:{required:TIERS[ti]!,mandatory:mandatory??(ti>tierBase?`raised by failure escalation (+${ti-tierBase})`:null),next:nextT,needs:needT,has:jp,rejected:nextT?`${nextT} tier not required: needs justification ${needT}, task has ${jp}${needT!>jp?` (${needT!-jp} short)`:' (boost-limited)'}`:null},
+  effort:{required:EFFORTS[ei]!,next:nextE,needs:needE,has:ej,rejected:nextE?`${nextE} effort not required: needs justification ${needE}, task has ${ej}${needE!>ej?` (${needE!-ej} short)`:''}`:null,notes}};
+ return {tier:TIERS[ti]!,effort:EFFORTS[ei]!,escalation};
 }
+export function requirements(profile:TaskProfile,plannerEffort?:string):{tier:Tier;effort:Effort}{const r=requirementsDetail(profile,plannerEffort);return {tier:r.tier,effort:r.effort};}
 
 /** Capability record for one model. Verified CLI metadata, configuration, name-based estimates and unknowns are kept apart. */
 export function describeModel(cap:Capability,model:string,overrides:Record<string,ModelOverride>={},learned?:{effortRequired?:boolean}):ModelCapability{
@@ -104,7 +147,7 @@ export function describeModel(cap:Capability,model:string,overrides:Record<strin
  return {provider:cap.provider,model,label:meta?.description,tier,efforts,cost:{tierCost,source:ov?.cost!==undefined?'configuration':tier.value?'default relative table':'assumed standard-tier cost (tier unknown)'}};
 }
 
-type Ctx={/** accept name-derived (estimated) tiers as sufficient for standard/strong work; default false */trustEstimated?:boolean;requestedModel?:string;plannerEffort?:string;history?:History;overrides?:Record<string,ModelOverride>;noEffort?:(provider:string,model:string)=>boolean;/** learned CLI-argument incompatibility (model rejected outright); returns the reason */incompatible?:(provider:string,model:string)=>string|null;/** learned: the CLI requires an --effort argument for this base model id */effortRequired?:(provider:string,model:string)=>boolean;/** same provider/model/effort already failed in this task phase: returns the reason */avoid?:(provider:string,model:string,effort:Effort|null)=>string|null};
+type Ctx={/** accept name-derived (estimated) tiers as sufficient for standard/strong work; default false */trustEstimated?:boolean;requestedModel?:string;plannerEffort?:string;history?:History;overrides?:Record<string,ModelOverride>;noEffort?:(provider:string,model:string)=>boolean;/** learned CLI-argument incompatibility (model rejected outright); returns the reason */incompatible?:(provider:string,model:string)=>string|null;/** learned: the CLI requires an --effort argument for this base model id */effortRequired?:(provider:string,model:string)=>boolean;/** same provider/model/effort already failed in this task phase: returns the reason */avoid?:(provider:string,model:string,effort:Effort|null)=>string|null;/** retry after a failure that more capability would not fix: options above this tier/effort are excluded (escalation needs evidence of a capability failure) */ceiling?:{tier:Tier;effort:Effort;why:string}};
 
 function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{tier:Tier;effort:Effort},ctx:Ctx):Option[]{
  const c=describeModel(cap,model,ctx.overrides,{effortRequired:ctx.effortRequired?.(cap.provider,model)});const incompatible=ctx.incompatible?.(cap.provider,model)??undefined;const hist=ctx.history?.(cap.provider,model,profile.kind)??null;
@@ -131,7 +174,8 @@ function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{
   return {provider:cap.provider,model,capability:c,tier:c.tier.value,effort,sendEffort:effortControlled&&c.efforts.control==='flag'?effort!:undefined,cost,adjustedCost:cost/Math.max(rate,.2)*UNCERTAINTY[confidence]*(effort===null&&required.effort==='high'?1.5:effort===null&&required.effort==='medium'?1.25:1),meetsRequirement:tierOk&&effortOk&&proven,history:hist,uncertainty};
  });
  // Capability and argument compatibility are separate facts: a model the CLI rejects is not eligible however capable it is, and the reason is reported.
- for(const o of built){const why=ctx.avoid?.(cap.provider,model,o.effort);if(why){o.meetsRequirement=false;o.avoided=why;o.uncertainty.push(`excluded for this task phase: ${why}`);}}
+ for(const o of built){const why=ctx.avoid?.(cap.provider,model,o.effort);if(why){o.meetsRequirement=false;o.avoided=why;o.uncertainty.push(`excluded for this task phase: ${why}`);}
+  const cl=ctx.ceiling;if(cl&&!o.avoided&&((o.tier!==null&&RANK[o.tier]>RANK[cl.tier])||(o.effort!==null&&EFFORT_RANK[o.effort]>EFFORT_RANK[cl.effort]))){o.meetsRequirement=false;o.avoided=`escalation not justified: ${cl.why}`;o.uncertainty.push(`excluded: ${o.avoided}`);}}
  if(incompatible)for(const o of built){o.meetsRequirement=false;o.incompatible=incompatible;o.uncertainty.push(`the ${cap.provider} CLI rejected this model's arguments earlier: ${incompatible}`);}
  return built;
 }
@@ -143,12 +187,12 @@ const describeOption=(o:Option)=>`${o.model} (${o.tier??'unknown tier'}${o.capab
  * Without a capable option the result is empty and `unmet` says why (no silent degradation to a weaker or unverified model).
  */
 export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Selections{
- const required=requirements(profile,ctx.plannerEffort);
+ const {escalation,...required}=requirementsDetail(profile,ctx.plannerEffort);
  const toSelection=(option:Option,all:Option[],manual?:Selection['manual'])=>{
   const reason=manual?.applied
    ?`manual model ${option.model} is configured: honoured exactly; ${option.effort?`effort ${option.effort}`:'no effort flag'} chosen for ${profile.kind}/c${profile.complexity} (needs ${required.tier}/${required.effort}), relative cost ${option.cost.toFixed(1)}${option.meetsRequirement?'':'; BELOW the verified requirement for this task'}`
    :`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}; ${describeOption(option)} is the cheapest option whose capability is established (relative cost ${option.cost.toFixed(1)}${option.history?`, verified history ${option.history.ok}/${option.history.n}`:''})`;
-  return {option,profile,required,reason,uncertainty:option.uncertainty,manual,alternatives:all.filter(o=>o!==option).sort((a,b)=>Number(b.meetsRequirement)-Number(a.meetsRequirement)||a.adjustedCost-b.adjustedCost).slice(0,3).map(o=>({model:o.model,effort:o.effort,cost:o.cost,meetsRequirement:o.meetsRequirement}))} as Selection;
+  return {option,profile,required,escalation,reason,uncertainty:option.uncertainty,manual,alternatives:all.filter(o=>o!==option).sort((a,b)=>Number(b.meetsRequirement)-Number(a.meetsRequirement)||a.adjustedCost-b.adjustedCost).slice(0,3).map(o=>({model:o.model,effort:o.effort,cost:o.cost,meetsRequirement:o.meetsRequirement}))} as Selection;
  };
  let manual:Selection['manual']|undefined;
  const pinnedBad=ctx.requestedModel?ctx.incompatible?.(cap.provider,ctx.requestedModel)??null:null;// a pinned model whose arguments the CLI rejects is never re-sent
@@ -163,16 +207,16 @@ export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Sel
    if(!effortOk)best.uncertainty.push(`manual model cannot be shown to meet the required effort ${required.effort}`);
    if(!tierOk)best.uncertainty.push(`manual model tier ${best.tier??'unknown'} is below the ${required.tier} tier this task needs`);
    manual={requested:ctx.requestedModel,applied:true,meetsRequirement:best.meetsRequirement,reason:'model fixed by configuration'};
-   return {selections:[toSelection(best,opts,manual)],required,unmet:'',manual};
+   return {selections:[toSelection(best,opts,manual)],required,escalation,unmet:'',manual};
   }
   manual={requested:ctx.requestedModel,applied:false,reason:pinnedBad?`configured model "${ctx.requestedModel}" is rejected by the ${cap.provider} CLI (${pinnedBad}); automatic selection used`:`configured model "${ctx.requestedModel}" is not offered by the ${cap.provider} CLI (${cap.models.length} discovered models); automatic selection used`};
  }
  const all=cap.models.flatMap(m=>buildOptions(cap,m,profile,required,ctx));
  if(!cap.models.length){
   const detail=`${cap.provider} exposes no model list: provider-default model capability is unknown`;
-  if(required.tier!=='economy')return {selections:[],required,unmet:`${detail}, but the task needs ${required.tier}`,manual};
+  if(required.tier!=='economy')return {selections:[],required,escalation,unmet:`${detail}, but the task needs ${required.tier}`,manual};
   const option:Option={provider:cap.provider,model:'',capability:{provider:cap.provider,model:'',tier:{value:null,source:'provider default model',confidence:'unknown'},efforts:{values:[],control:'none',source:'unknown',confidence:'unknown'},cost:{tierCost:TIER_COST.standard,source:'assumed'}},tier:null,effort:null,sendEffort:undefined,cost:TIER_COST.standard,adjustedCost:TIER_COST.standard*UNCERTAINTY.unknown,meetsRequirement:true,history:null,uncertainty:[detail+'; used only because the task needs just the economy tier']};
-  return {selections:[toSelection(option,[option],manual)],required,unmet:'',manual};
+  return {selections:[toSelection(option,[option],manual)],required,escalation,unmet:'',manual};
  }
  const ok=all.filter(o=>o.meetsRequirement).sort((a,b)=>a.adjustedCost-b.adjustedCost||a.cost-b.cost);
  if(!ok.length){
@@ -180,9 +224,9 @@ export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Sel
   const unknown=all.filter(o=>o.tier===null).map(o=>o.model);
   const rejectedByCli=[...new Map(all.filter(o=>o.incompatible).map(o=>[o.model,o.incompatible!])).entries()].map(([m,r])=>`${m} (${r})`);
   const avoidedHere=[...new Set(all.filter(o=>o.avoided).map(o=>`${o.model}${o.effort?'/'+o.effort:''} (${o.avoided})`))];
-  return {selections:[],required,manual,unmet:`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}, but no ${cap.provider} model has an established capability for it (best: ${describeOption(best)}${unknown.length?`; capability unverified for ${[...new Set(unknown)].join(', ')}`:''}${all.some(o=>o.capability.tier.confidence==='estimated')?'; name-derived tiers are estimates and do not qualify':''}${rejectedByCli.length?`; excluded because the CLI rejected their arguments earlier: ${rejectedByCli.join(', ')}`:''}${avoidedHere.length?`; excluded for this task phase because they already failed here: ${avoidedHere.join(', ')}`:''}); declare a model's tier/effort in modelCapabilities`};
+  return {selections:[],required,escalation,manual,unmet:`${profile.kind}/c${profile.complexity} needs ${required.tier}/${required.effort}, but no ${cap.provider} model has an established capability for it (best: ${describeOption(best)}${unknown.length?`; capability unverified for ${[...new Set(unknown)].join(', ')}`:''}${all.some(o=>o.capability.tier.confidence==='estimated')?'; name-derived tiers are estimates and do not qualify':''}${rejectedByCli.length?`; excluded because the CLI rejected their arguments earlier: ${rejectedByCli.join(', ')}`:''}${avoidedHere.length?`; excluded for this task phase because they already failed here: ${avoidedHere.join(', ')}`:''}); declare a model's tier/effort in modelCapabilities`};
  }
- return {selections:ok.map(o=>toSelection(o,all,manual)),required,unmet:'',manual};
+ return {selections:ok.map(o=>toSelection(o,all,manual)),required,escalation,unmet:'',manual};
 }
 
 /** Cheapest established option for the provider, or null. */
