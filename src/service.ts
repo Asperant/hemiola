@@ -31,8 +31,8 @@ let schedulerStatus:()=>unknown=()=>null;let activitySnapshot:()=>unknown=()=>nu
 const heartbeat=()=>writeFileSync(join(dataDir,'heartbeat.json'),beat(),{mode:0o600});heartbeat();const heartbeatTimer=setInterval(heartbeat,2000);
 const caps=await Promise.all(config.providers.map(provider=>discover(provider)));const base=resolve(fileURLToPath(new URL('../..',import.meta.url)),'..');
 const quotaBin=resolve(fileURLToPath(new URL('../../node_modules/.bin/cclimits',import.meta.url)));
-const sandbox:SandboxSettings={mode:config.sandboxMode,dataDir,readOnlyPaths:config.sandboxReadOnlyPaths};
-if(sandbox.mode!=='off')void probeSandbox().then(p=>p.available?logger.info({event:'sandbox_ready',mode:sandbox.mode,bwrap:p.version}):logger.error({event:'sandbox_unavailable',mode:sandbox.mode,reason:p.reason,note:'enforcement is requested: read-only agents will fail closed, never run unsandboxed'}));
+const sandbox:SandboxSettings={mode:config.sandboxMode,dataDir,readOnlyPaths:config.sandboxReadOnlyPaths,bwrapPath:config.sandboxBwrapPath};
+if(sandbox.mode!=='off')void probeSandbox({bwrapPath:sandbox.bwrapPath}).then(p=>p.available?logger.info({event:'sandbox_ready',mode:sandbox.mode,bwrap:p.version,executable:p.executable}):logger.error({event:'sandbox_unavailable',mode:sandbox.mode,reason:p.reason,note:'enforcement is requested: read-only agents will fail closed, never run unsandboxed'}));
 const coordinator=new Coordinator(store,config,caps,dataDir,sandbox.mode==='off'?undefined:createExecutor(undefined,sandbox),(providers)=>readQuotas(quotaBin,providerCommand('antigravity'),providers));
 coordinator.recover();schedulerStatus=()=>coordinator.schedulerStatus();activitySnapshot=()=>coordinator.activitySnapshot();workerState='running';heartbeat();let stopping=false;let lastBackup=0;let lastCapabilities=Date.now();let lastUpdateCheck=Date.now();try{lastUpdateCheck=Number(readFileSync(join(dataDir,'last-update-check'),'utf8'));}catch{writeFileSync(join(dataDir,'last-update-check'),String(lastUpdateCheck),{mode:0o600});}
 // Zero-inference quota observations for the panel/router, independent of long-running task ticks.

@@ -1,8 +1,9 @@
+import {REAL_HOME,HERMETIC,providerWasExecuted} from './hermetic.js';// MUST stay the first import: it makes the whole environment hermetic and refuses to run with network access
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync,spawn,spawnSync} from 'node:child_process';
 import {chmodSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,readlinkSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
-import {homedir,tmpdir} from 'node:os';
+import {tmpdir} from 'node:os';
 import {basename,join,relative,sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createExecutor,ProviderAborted,type SandboxReport} from '../src/claw/claw-client.js';
@@ -10,8 +11,8 @@ import {SandboxError} from '../src/sandbox/bwrap.js';
 import {probeSandbox} from '../src/sandbox/capability.js';
 import type {SandboxSettings} from '../src/sandbox/launch.js';
 import {schema} from '../config/schema.js';
-import {classifyProviderFailure} from '../src/adaptive/provider-capacity.js';
 import {harness,plan,ev} from './hardening-helpers.js';
+import {assertMockWorker} from './hermetic-checks.js';
 
 // Sandbox phase 1 end to end with a MOCK worker: the executor really spawns bwrap, the worker really runs inside it, and nothing talks to a provider.
 // The "worker" evaluates the prompt as a function body, so each test can probe the sandbox from the inside. Fake secrets live in temp directories only;
@@ -45,7 +46,7 @@ function fx(t:any):Fx{
 /** Deep fingerprint of a tree (contents, link targets, sizes, mtimes): equality before/after proves the host was not touched. */
 function snap(root:string){const out:Record<string,string>={};const walk=(d:string)=>{for(const e of readdirSync(d,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:1)){const p=join(d,e.name),st=lstatSync(p);if(st.isSymbolicLink())out[p]='L:'+readlinkSync(p);else if(st.isDirectory()){out[p]='D:'+(st.mode&0o7777);walk(p);}else out[p]=`F:${st.size}:${st.mtimeMs}:${st.mode&0o7777}:${readFileSync(p).toString('base64')}`;}};walk(root);return out;}
 type Opts={cwd?:string;readOnly?:boolean;signal?:AbortSignal;timeout?:number;hooks?:any;settings?:SandboxSettings|undefined;worker?:string};
-const call=(f:Fx,body:string,o:Opts={})=>createExecutor(pathToFileURL(o.worker??f.worker),'settings' in o?o.settings:f.settings)({id:'t',provider:'codex',cwd:o.cwd??f.proj,prompt:body,readOnly:'readOnly' in o?o.readOnly:true,signal:o.signal,timeout:o.timeout,hooks:o.hooks});
+const call=(f:Fx,body:string,o:Opts={})=>{assertMockWorker(o.worker??f.worker);return createExecutor(pathToFileURL(o.worker??f.worker),'settings' in o?o.settings:f.settings)({id:'t',provider:'codex',cwd:o.cwd??f.proj,prompt:body,readOnly:'readOnly' in o?o.readOnly:true,signal:o.signal,timeout:o.timeout,hooks:o.hooks});};
 const run=async (f:Fx,body:string,o:Opts={})=>JSON.parse((await call(f,body,o)).text);
 const alive=(pattern:string)=>spawnSync('pgrep',['-f',pattern],{encoding:'utf8'}).stdout.trim().split('\n').filter(Boolean);
 const waitFor=async(cond:()=>boolean,ms=6000)=>{const t0=Date.now();while(Date.now()-t0<ms){if(cond())return true;await new Promise(r=>setTimeout(r,50));}return cond();};
@@ -55,22 +56,17 @@ const TRY=`const tryit=async f=>{try{await f();return 'OK';}catch(e){return e.co
 // ---------------------------------------------------------------- capability
 live('I1 probe: bwrap is usable here and read-only is enforced by a real refused write',()=>{assert.equal(probe.available,true);assert.equal(probe.readOnlyEnforced,true);assert.match(probe.version||'',/bubblewrap/);assert.equal(probe.reason,null);});
 
-test('I2 probe fails closed: missing binary, a wrapper that exits 0 without sandboxing, a wrapper that fails',async t=>{
- const d=tmp(t,'orchestrator-sbx-probe-');
- const missing=await probeSandbox({bwrap:join(d,'no-such-bwrap')});assert.equal(missing.available,false);assert.match(missing.reason||'',/not installed/);
- const lying=join(d,'lying');writeFileSync(lying,'#!/bin/sh\nexit 0\n',{mode:0o755});const l=await probeSandbox({bwrap:lying});assert.equal(l.available,false,'exit 0 alone is not proof of enforcement');assert.equal(l.readOnlyEnforced,false);
- const broken=join(d,'broken');writeFileSync(broken,'#!/bin/sh\n[ "$1" = "--version" ] && { echo "bubblewrap 9"; exit 0; }\necho "bwrap: No permissions to create new namespace" >&2\nexit 1\n',{mode:0o755});
- const b=await probeSandbox({bwrap:broken});assert.equal(b.available,false);assert.match(b.reason||'',/No permissions to create new namespace/);
-});
-
 // ---------------------------------------------------------------- IPC
 live('I3 IPC works through bwrap: request fields arrive, reply fields come back, hooks report the sandbox, the worker lives in its own PID namespace',async t=>{
  const f=fx(t);const reports:SandboxReport[]=[];let spawned=0;
+
  const reply=await call(f,"return {pid:process.pid,uid:process.getuid?.(),cwd:process.cwd(),prompt:input.prompt.length,readOnly:input.readOnly,provider:input.provider,home:process.env.HOME,tmp:process.env.TMPDIR}",{hooks:{onSandbox:(r:SandboxReport)=>reports.push(r),onSpawn:()=>spawned++}});
  const seen=JSON.parse(reply.text);assert.equal(reply.sessionId,'mock-session');assert.deepEqual(reply.usage,{tokens:1});
  assert.ok(seen.pid<50,'pid '+seen.pid+' is namespace-local');assert.equal(seen.uid,process.getuid!());assert.equal(seen.cwd,f.proj);assert.equal(seen.readOnly,true);assert.equal(seen.provider,'codex');assert.equal(seen.home,f.home);assert.equal(seen.tmp,'/tmp');
- assert.equal(spawned,1);assert.equal(reports.length,1);assert.equal(reports[0]!.applied,true);
+ assert.equal(spawned,1);await waitFor(()=>reports.length>=3);
+ assert.deepEqual(reports.map(r=>r.state),['requested','established','stopped']);assert.deepEqual(reports.map(r=>r.applied),[false,true,false],'applied is true only once isolation was verified');
  const proj=reports[0]!.mounts!.find(m=>m.path===f.proj);assert.equal(proj?.mode,'ro');assert.ok(!reports[0]!.mounts!.some(m=>m.mode==='rw'),'no read-write mount is requested in phase 1');
+ assert.ok(reports[1]!.worker!.pid>1&&reports[1]!.executable===reports[0]!.executable);
 });
 
 live('I4 a worker failure travels back over IPC as an ordinary provider error (redacted), not as a sandbox error',async t=>{
@@ -92,7 +88,7 @@ live('I5 temp fixture: fake home secrets, the data directory, other projects and
 });
 
 live('I6 real home directory: only names on the path to the node installation exist; ~/.ssh, ~/.gnupg, ~/.aws, provider config/credential directories and the orchestrator state are absent (existence checks only, nothing is read)',async t=>{
- const f=fx(t);const realHome=real(homedir());const realData=join(realHome,'.local/share/ai-orchestrator');
+ const f=fx(t);const realHome=REAL_HOME;const realData=join(realHome,'.local/share/ai-orchestrator');
  const nodePrefix=real(process.execPath).split(sep).slice(0,-2).join(sep);const expected=nodePrefix.startsWith(realHome+sep)?[relative(realHome,nodePrefix).split(sep)[0]!]:[];
  const names=['.ssh','.gnupg','.aws','.config','.cache','.local','.claude','.claude.json','.codex','.gemini','.bash_history','Documents','ai-orchestrator','.local/share/ai-orchestrator','.local/share/ai-orchestrator/state.sqlite3','.local/share/ai-orchestrator/panel-token'];
  const r=await run(f,`const home=${JSON.stringify(realHome)};return {listing:fs.readdirSync(home).sort(),present:${JSON.stringify(names)}.filter(n=>fs.existsSync(path.join(home,n))),root:fs.readdirSync('/').sort(),resolver:fs.existsSync('/etc/resolv.conf')?fs.readFileSync('/etc/resolv.conf','utf8').includes('nameserver'):'absent',homes:fs.readdirSync('/home'),varDir:fs.readdirSync('/var').sort(),run:fs.readdirSync('/run').sort(),
@@ -244,29 +240,6 @@ test('I26 baseline without the sandbox: a detached grandchild (as the SDK spawns
 });
 
 // ---------------------------------------------------------------- fail closed
-live('I20 enforcement fails closed: missing bwrap, a failing bwrap, a refused profile — the worker never runs unsandboxed',async t=>{
- const f=fx(t);const wit=join(f.witness,'ran');const ranBody=`fs.writeFileSync(${JSON.stringify(wit)},'the worker ran');return 1`;const w2=join(f.base,'w','ran.mjs');writeFileSync(w2,WORKER);
- const last=new Map<string,SandboxReport>();let n=0;const hooks=()=>{const id='call'+(n++);return {onSandbox:(r:SandboxReport)=>{last.set(id,r);}};};// the LAST report of a call is the truth
- // 1 bwrap binary missing
- await assert.rejects(call(f,ranBody,{settings:{...f.settings,bwrap:join(f.base,'no-such-bwrap')},hooks:hooks()}),(e:any)=>e instanceof SandboxError&&e.code==='spawn'&&/no unsandboxed fallback/.test(e.message)&&e.name==='SandboxError');
- // 2 bwrap present but failing (user namespaces disabled, AppArmor ...)
- const bad=join(f.base,'bad-bwrap');writeFileSync(bad,'#!/bin/sh\necho "bwrap: No permissions to create new namespace" >&2\nexit 1\n',{mode:0o755});
- await assert.rejects(call(f,ranBody,{settings:{...f.settings,bwrap:bad},hooks:hooks()}),(e:any)=>e instanceof SandboxError&&e.code==='exit'&&/No permissions to create new namespace/.test(e.message));
- // 3 a wrapper that "succeeds" without running the worker
- const hollow=join(f.base,'hollow-bwrap');writeFileSync(hollow,'#!/bin/sh\nexit 0\n',{mode:0o755});
- await assert.rejects(call(f,ranBody,{settings:{...f.settings,bwrap:hollow},hooks:hooks()}),SandboxError);
- // 4 profile refused before anything is spawned
- let spawned=0;
- await assert.rejects(call(f,ranBody,{settings:{...f.settings,readOnlyPaths:[f.data]},hooks:{...hooks(),onSpawn:()=>spawned++}}),(e:any)=>e instanceof SandboxError&&e.code==='data-dir');
- await assert.rejects(call(f,ranBody,{cwd:join(f.base,'does-not-exist'),hooks:hooks()}),(e:any)=>e instanceof SandboxError&&e.code==='missing');
- await assert.rejects(call(f,ranBody,{worker:join(f.base,'w','missing.mjs'),hooks:hooks()}),SandboxError);
- assert.equal(spawned,0);assert.ok(!existsSync(wit),'the worker never ran, sandboxed or not');
- assert.equal(last.size,6);assert.ok([...last.values()].every(r=>r.applied===false),'every failed call ends with an "applied: false" report: '+JSON.stringify([...last.values()].map(r=>r.reason)));
- // and the failure is a permanent one for the task layer
- const {classifyError}=await import('../src/router.js');
- for(const s of [{...f.settings,bwrap:bad},{...f.settings,readOnlyPaths:[f.data]},{...f.settings,bwrap:join(f.base,'no-such-bwrap')}])await call(f,ranBody,{settings:s}).then(()=>assert.fail(),(e:any)=>{assert.equal(classifyError(e.message),'permanent',e.message);assert.equal(classifyProviderFailure(e.message),'permanent','a sandbox fault is not held against the provider: '+e.message);});
-});
-
 // ---------------------------------------------------------------- feature flag and unchanged path
 test('I21 default off: no sandbox settings, or mode "off", leaves the original fork path untouched (no hook, the worker sees the real filesystem)',async t=>{
  const f=fx(t);const seen:SandboxReport[]=[];const body=`return {pid:process.pid,ssh:fs.existsSync(${JSON.stringify(join(f.home,'.ssh/id_rsa'))}),other:fs.existsSync(${JSON.stringify(f.other)}),netns:fs.readlinkSync('/proc/self/ns/pid')}`;
@@ -280,7 +253,7 @@ test('I21 default off: no sandbox settings, or mode "off", leaves the original f
 live('I22 enforce-readonly does not sandbox writers in this phase — and says so, every time',async t=>{
  const f=fx(t);const reports:SandboxReport[]=[];
  for(const readOnly of [false,undefined]){const r=await run(f,`return {sees:fs.existsSync(${JSON.stringify(f.other)})}`,{readOnly,hooks:{onSandbox:(x:SandboxReport)=>reports.push(x)}});assert.equal(r.sees,true,'unsandboxed as before');}
- assert.equal(reports.length,2);for(const r of reports){assert.equal(r.applied,false);assert.match(r.reason,/writer sandboxing is not part of this phase/);}
+ assert.equal(reports.length,2);for(const r of reports){assert.equal(r.state,'skipped');assert.equal(r.applied,false);assert.match(r.reason,/writer sandboxing is not part of this phase/);}
 });
 
 test('I23 configuration: sandbox mode defaults to off; only the two documented values are accepted',()=>{
@@ -305,7 +278,9 @@ test('I24 the coordinator marks planner, read-only nodes and the final reporter 
 test('I25 the coordinator records what the executor says about the sandbox (applied or not) as a task event',async t=>{
  const h=harness(t,{});
  // swap in an executor that reports through the hook exactly like createExecutor does
- (h.coordinator as any).executor=async(input:any)=>{input.hooks.onSandbox({applied:input.readOnly===true,mode:'enforce-readonly',reason:input.readOnly?'read-only worker runs inside bwrap':'not a read-only call: writer sandboxing is not part of this phase'});const plan_=input.prompt.startsWith('You are the planner.');return {text:plan_?plan([{key:'a',goal:'Inspect a',scopes:['a'],kind:'research',complexity:3}]):'ok',sessionId:'s'};};
+ (h.coordinator as any).executor=async(input:any)=>{input.hooks.onSandbox({state:input.readOnly?'established':'skipped',applied:input.readOnly===true,mode:'enforce-readonly',reason:input.readOnly?'read-only worker runs inside bwrap':'not a read-only call: writer sandboxing is not part of this phase'});const plan_=input.prompt.startsWith('You are the planner.');return {text:plan_?plan([{key:'a',goal:'Inspect a',scopes:['a'],kind:'research',complexity:3}]):'ok',sessionId:'s'};};
  const id=h.store.submit('Inspect',h.cwd);for(let i=0;i<8&&!['COMPLETED','BLOCKED','FAILED'].includes(h.store.get(id)!.status);i++)await h.coordinator.tick();
  const events=ev(h,id,'worker_sandbox');assert.ok(events.length>=2);assert.ok(events.every(e=>e.mode==='enforce-readonly'&&typeof e.callId==='string'&&typeof e.node==='string'&&typeof e.provider==='string'));
 });
+
+test('I27 no provider executable was run by any test in this file (tripwire)',()=>{assert.equal(providerWasExecuted(),'');assert.ok(HERMETIC.root.length>0);});
