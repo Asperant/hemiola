@@ -166,6 +166,29 @@ const MARKER_FILES=new Set(['pyvenv.cfg','CACHEDIR.TAG']);
 /** Is `path` inside one of the marker-excluded directories `dirs`, other than their marker file (which the manifest does track)? */
 export const untrackedPath=(dirs:readonly string[]|undefined,path:string)=>!!dirs?.some(d=>path.startsWith(d+'/')&&!MARKER_FILES.has(path.slice(d.length+1)));
 const MAX_UNTRACKED_DIRS=1000;
+/**
+ * Claims of a RUNNING node for SETTLEMENT (ownership / violation decisions). The pool captures `Active.claims` when it starts the node, and those stay as they are for
+ * locking and conflict detection. The pre-dispatch inspection that follows may know more marker-excluded directories (an earlier node created a virtualenv inside the
+ * scope in between). Settlement therefore uses COPIES whose per-scope marker lists are the UNION of the captured and the latest list: authorization can only narrow
+ * relative to either previously validated claim (a marker that vanished meanwhile never widens it; a marker that appeared is honoured). Path, exclusivity and compiled
+ * scope are never touched. Literal, whole-project and already-unsafe claims are returned as they are.
+ * FAIL CLOSED: if the captured claims do not line up one-to-one with the node's scope strings (count, or the compiled scope's original string), or the node is unknown
+ * (`scopes` undefined), every claim is replaced by an unsafe one that authorizes nothing (all changes become violations with an explicit note) instead of falling back
+ * to possibly broader claims. A node without scope strings (read-only whole-project read claim) keeps its claims.
+ */
+export function settlementClaims(captured:readonly Claim[],scopes:readonly string[]|undefined,latest:ReadonlyMap<string,string[]>|undefined):Claim[]{
+ const closed=(why:string):Claim[]=>captured.map(claim=>({path:claim.path,exclusive:true,unsafe:true,note:`claims cannot be matched to the node's scopes (${why}); nothing is authorized`}));
+ if(!scopes)return closed('node unknown');
+ if(!scopes.length)return [...captured];
+ if(captured.length!==scopes.length)return closed(`${captured.length} claims for ${scopes.length} scopes`);
+ for(let i=0;i<captured.length;i++){const c=captured[i]!;if(!c.unsafe&&c.scope&&c.scope.raw!==scopes[i])return closed(`claim ${i} is for ${JSON.stringify(c.scope.raw)}, scope is ${JSON.stringify(scopes[i])}`);}
+ if(!latest?.size)return [...captured];
+ return captured.map((claim,i)=>{
+  if(claim.unsafe||!claim.scope?.pattern)return claim;
+  const merged=[...new Set([...(claim.untracked??[]),...(latest.get(scopes[i]!)??[])])].sort();
+  return merged.length===(claim.untracked?.length??0)?claim:{...claim,untracked:merged};
+ });
+}
 export const claimsOverlap=(a:Claim,b:Claim)=>{
  if(a.exclusive||b.exclusive)return true;
  const x=scopeOf(a),y=scopeOf(b);return !x||!y||overlap(x,y);

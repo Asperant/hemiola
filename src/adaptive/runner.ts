@@ -6,7 +6,7 @@ import type {Resources} from '../resources/resource-monitor.js';
 import {redact} from '../security.js';
 import {hasCycle} from './graph.js';
 import {AgentPool,type PoolHost,type PoolNode,type PoolSnapshot,type RunOutcome,type SettleDecision,type Capacity} from './pool.js';
-import {captureProvenance,canonicalClaim,patternSymlinkProblem,diffManifests,Ledger,type Active,type Claim,type Manifest} from './scopes.js';
+import {captureProvenance,canonicalClaim,patternSymlinkProblem,settlementClaims,diffManifests,Ledger,type Active,type Claim,type Manifest} from './scopes.js';
 import {classifyFailure,nextBoost,NO_BOOST,type Boost} from './escalation.js';
 import {extractExpansion,expansionSchema,validateExpansion,MAX_DEPTH,type ExistingNode} from './expansion.js';
 import {repairPlanResponse} from '../plan-repair.js';
@@ -159,7 +159,10 @@ export class AdaptiveRunner{
   this.unrouted.delete(n.key);
   this.heldUncertain.clear();this.gate.delete(n.key);
   // ownership: derive from the claims of everything that was running, not from a global before/after diff
-  const current=e.manifest();const provenance=captureProvenance(e.root,current);const report=this.ledger.settle(current,running,n.key,provenance);
+  // Ownership uses the latest validated scope state: the claims the pool captured at start, narrowed by the marker-excluded directories the pre-dispatch inspection found since.
+  const byKey=new Map((e.store.nodes(e.task.id) as RNode[]).map(x=>[x.key,x]));
+  const settling=running.map(a=>({...a,claims:settlementClaims(a.claims,(a.key===n.key?n:byKey.get(a.key))?.scopes,this.untracked.get(a.key))}));// copies: the pool's entries (locking, conflict detection) are not modified
+  const current=e.manifest();const provenance=captureProvenance(e.root,current);const report=this.ledger.settle(current,settling,n.key,provenance);
   const fresh=report.violations.filter(v=>!this.reported.has(`${v.path}|${current[v.path]??'deleted'}`));
   let decision:SettleDecision={};
   if(fresh.length){

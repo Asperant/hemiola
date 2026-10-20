@@ -72,7 +72,7 @@ dangling / bound; plan, `continuationScopes` and expansion envelopes; batch sche
 writes `BLOCKED`, overlapping serialised and disjoint parallel, unsafe persisted patterns and symlink traversal blocked before any call, envelope
 enforcement); batch end-to-end (authorized, `BLOCKED`, symlink traversal blocked before any call).
 
-Full run after the third audit fix: `npm test` = build (`tsc`) + 602 tests, 602 pass, 0 fail; typecheck and build clean (history: 553 existing, +25 feature, +11 first audit fix, +7 second, +6 third).
+Full run after the stale-claim fix: `npm test` = build (`tsc`) + 608 tests, 608 pass, 0 fail; typecheck and build clean (history: 553 existing, +25 feature, +11 first audit fix, +7 second, +6 third, +6 stale-claim fix).
 
 ## Deployment status
 
@@ -173,3 +173,25 @@ coverage therefore disagreed for those directories.
 **What this does and does not do.** Claim exclusion is bookkeeping so that authorization does not claim what the manifest cannot track. It does **not** physically prevent writes: without OS-level isolation an agent can still write inside a marker-excluded directory, and such a change is neither prevented nor detected (it was invisible before, too). A marker added after the check, a marker removed during the run (detected as above only when the content then becomes tracked), and links created or retargeted at runtime remain TOCTOU limitations.
 
 **Tests added (6, `tests/scope-patterns.test.ts`; 5 fail on `b00550b`, the control test documents unchanged behaviour):** both marker kinds collected, content uncovered, marker file covered, ledger accepts the marker file and flags exposed content; marker removal exposes content as violations; unsigned `CACHEDIR.TAG` control and literal-scope compatibility; every walk mode (`**`, subtree, nested, once per directory, none for names already excluded); adaptive end to end (untracked write completes, event emitted, marker removal BLOCKED); batch end to end (same); several overlapping claims, second node, refused literal-prefix scope, explicit literal scope, BLOCKED when all three claims are active.
+
+## Stale settlement claims (final security review, finding A)
+
+**Finding.** The adaptive pool captures `Active.claims` (via `claimsOf`) when it starts a node. The pre-dispatch inspection in `runNode` runs right after and may know
+marker-excluded directories the captured claims lack, but `runner.settle` fed the captured entries to `Ledger.settle`.
+
+**Reachable in actual adaptive execution (reproduced, not only with the Ledger).** Node B (scope `src/pkg*`) depends on node A. A creates a virtualenv inside B's scope
+after the task-start inspection (which recorded nothing for B). The pool starts B (claims captured without the directory), B removes the venv's marker file, the
+content becomes tracked, and the stale claim lexically covered it: the task ended `COMPLETED` with the exposed file accepted. With the fix it is `BLOCKED` with that
+file reported as a violation. Preconditions: an earlier node (or outside actor) creates a marker directory inside a later node's wildcard scope, and the later node
+deletes the marker; batch mode is not affected (it collects immediately before its check).
+
+**Correction (settlement only).**
+
+* `settlementClaims(captured, scopes, latest)` (`src/adaptive/scopes.ts`) builds **copies** for settlement. The per-scope marker lists are the **union** of the list captured at start and the latest dispatch-time list. Authorization can therefore only narrow relative to either previously validated claim: a marker created in between is honoured; a marker that vanished in between does not widen authorization (writes inside the now-tracked directory are violations for that run).
+* **Locking is untouched.** The pool's `Active` entries (conflict detection, starvation guard) keep the originally captured claims; `path`, `exclusive` and the compiled `scope` are never modified, so overlap decisions are identical (tested).
+* **Fail closed on unexpected mapping.** If the claims do not line up one-to-one with the node's scope strings (count, or the compiled scope's original string), or the running node is unknown, every settlement claim becomes an unsafe, exclusive claim with an explicit note: nothing is authorized, all changes are violations. There is no fallback to broader claims. A node without scope strings (read-only whole-project read claim) keeps its claim; literal, whole-project and already-unsafe claims are returned unchanged.
+* `runner.settle` uses the merged copies for `Ledger.settle`; `checkFailedEffects` already used freshly computed claims. Claims are not persisted in checkpoints (only the ledger snapshot is), so checkpoint/recovery behaviour is unchanged; a resumed task rebuilds the lists at startup.
+
+**Tests added (6):** actual-execution reproduction (venv created by an earlier node, marker removed by the next: BLOCKED, fails on `2583d47`); control (same flow, marker untouched: COMPLETED); marker removal between inspections (the exposed directory stays excluded: BLOCKED, ordinary work COMPLETED); union/immutability unit test; fail-closed mapping test (count, scope string, order, unknown node, extra claim); exhaustive no-widening property over captured x latest lists (merged decision equals the intersection of both, locking/overlap identical). Mutation checks: using the stale claims, using only the latest list, or a broad fallback each make at least one of these tests fail.
+
+**Remaining limitations.** Unchanged and documented above: no OS sandbox (claim exclusion is bookkeeping, writes into marker-excluded or exempt directories are neither prevented nor detected), point-in-time inspection (a marker created or removed *during* a node's run after dispatch is not re-inspected; created markers make the content untracked anyway, and a removal exposes content that the dispatch-time list keeps excluded), exempt virtualenv and `node_modules` directories, literal-scope differences.
