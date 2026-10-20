@@ -73,13 +73,20 @@ const BLOCKED_TR={
   agent_blocked:['Ajan engellendi','Ajan, kendi kaldıramayacağı harici bir engel bildirdi. Engeli (erişim, araç, kaynak) giderin ve yeniden deneyin.'],
   auth_required:['Oturum açılması gerekiyor','Sağlayıcı CLI\'ında yeniden oturum açın (abonelik girişi). Hiçbir şey yeniden denenmedi; API anahtarı kullanılmaz.'],
   permission_denied:['İzin reddedildi','Sağlayıcı bir araç/izni reddetti. Orkestratör yeni izinleri otomatik vermez: sağlayıcı izin politikasını gözden geçirip yeniden deneyin.'],
-  stalled:['Sağlayıcı takıldı','Sağlayıcı ilerlemeyi bıraktı ve sonlandırıldı. Sağlayıcı CLI\'ını (etkileşimli istem veya takılı araç) kontrol edip yeniden deneyin.'],
+  stalled:['Sağlayıcı takıldı','Sağlayıcı ilerlemeyi bıraktı. Sağlayıcı CLI\'ını (etkileşimli istem veya takılı araç) kontrol edin.'],
   provider_contract:['Sağlayıcı sözleşmesi ihlali','Sağlayıcı etkileşimsiz çalışma sözleşmesine uymadı (desteklenmeyen CLI sürümü veya bozuk sonuç). CLI\'ı güncelleyin/düzeltin ve yeniden deneyin.'],
 };
-function blockedCard(b){const [title,action]=BLOCKED_TR[b.reason]||[b.reason,b.action||''];
+// Process-tree cleanup, stated only as far as it is known: true = verified gone; false = could not be verified; anything else = unknown. Never implies cleanup that was not verified.
+function cleanupInfo(b){const t=b.termination;const v=t?t.treeTerminated:undefined;
+  if(v===true)return {ok:true,text:'Süreç temizliği doğrulandı: sağlayıcının süreç ağacının tamamen kapandığı kanıtlandı. CLI\'ı kontrol edip yeniden deneyebilirsiniz.'};
+  if(v===false)return {ok:false,text:'Süreç temizliği DOĞRULANAMADI: sağlayıcıdan kalan süreçler olabilir. Kalan süreçleri elle kontrol edip durdurmadan görevi yeniden DENEMEYİN.'};
+  if(t||b.reason==='stalled')return {ok:false,text:'Süreç temizliği bilinmiyor: sağlayıcı süreç ağacının kapandığı doğrulanmadı (süreç kapsama etkin değil). Kalan süreçleri elle kontrol edip durdurmadan görevi yeniden DENEMEYİN.'};
+  return null;}
+function blockedCard(b){const [title,action]=BLOCKED_TR[b.reason]||[b.reason,b.action||''];const cl=cleanupInfo(b);
   return h('div',{class:'card inner'},h('h3',{},'Neden engellendi: '+title),h('p',{},action),
     b.question?h('p',{},h('b',{},'Ajanın sorusu: '),b.question):null,
     b.options&&b.options.length?h('ul',{},b.options.map(o=>h('li',{},o))):null,
+    cl?h('p',{class:cl.ok?'':'error'},cl.text):null,
     b.effects?h('p',{class:'error'},'Bu düğüm dosyaları değiştirmişti: yeniden denemeden önce dosya durumunu uzlaştırın.'):null,
     kv([['Sağlayıcı',b.provider?pname(b.provider):'—'],['Düğüm',b.node||'—'],['Kanıt (temizlenmiş)',(b.evidence||[]).join(' · ')||'—']]));}
 const SEVCLS={ok:'ok',info:'run',warn:'warn',bad:'bad'};

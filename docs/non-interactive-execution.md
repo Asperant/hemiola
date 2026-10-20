@@ -18,7 +18,7 @@ An agent that needs the user, a provider that is denied a permission, has lost i
 | A control line with the right nonce but wrong shape | n/a | `BLOCKED(provider_contract)` — never a completion |
 | Provider denies a tool (`permission_denials`) | generic error string, task `BLOCKED` | `BLOCKED(permission_denied)`, tool **names** only as evidence, never the tool input; nothing is auto-approved; no failover/retry; provider not penalized |
 | Provider login lost (`Invalid API key · Please run /login`) | not recognised as auth; generic error | recognised; failover to another provider as before; if every provider tried failed for auth: `BLOCKED(auth_required)` instead of a wait for quota |
-| Provider/CLI silent or waiting for terminal input | waits until the total deadline (+15 s), then a generic timeout that is retried | with the watchdog on: stopped after the idle period (Claude default 120 s) as `BLOCKED(stalled)` with sanitized evidence, via the containment-verified stop path; not retried, not failed over |
+| Provider/CLI silent or waiting for terminal input | waits until the total deadline (+15 s), then a generic timeout that is retried | with the watchdog on (opt-in, and only with `processContainment: "pidns-required"`, §4.3): stopped after the configured idle period as `BLOCKED(stalled)` with sanitized evidence and the **verified-or-not termination status**, via the containment-verified stop path; not retried, not failed over |
 | Long but legitimate call | n/a | never stalled while the provider produces events, and the watchdog is suspended while a tool call is in flight |
 | Total execution deadline | `providerTimeoutMs` + 15 s | unchanged, and still applies when the watchdog is off or suspended |
 | Provider CLI missing the flags the orchestrator launches it with | discovered only when a call fails | marked unavailable at discovery with `provider_contract: …` (enforce mode) |
@@ -38,7 +38,7 @@ Facts read from the SDK (7.12.0) and pinned by test L1 (real worker and SDK agai
 | Progress events | **reliable**: stream deltas, assistant/user messages, tool use and results, API retries | **coarse**: parsed items only, nothing during one long model step | **none observable**: the SDK swallows the CLI's step updates |
 | Tool call in flight trackable | yes (tool ids) | partly (`item.started` of command/tool items) | no |
 | Typed permission denial | yes (structured `permission_denials`) | no structured source | no |
-| Inactivity watchdog default | **120 s** | **off** | **off** |
+| Inactivity watchdog (opt-in, needs `pidns-required`) | off by default; `{claude: 120000}` is the intended value | off; too little signal | off; no signal |
 | Contract check (`--help`) | flags + `--permission-prompts … "none"` + version ≥ 2.1.259 | `--ask-for-approval`, `never`; `exec`: `--json --sandbox --skip-git-repo-check --ignore-user-config --model` | `--print --output-format --print-timeout --dangerously-skip-permissions --log-file` |
 
 The check passes for the CLIs installed here (Claude 2.1.302, Codex 0.163.0, agy 1.4.1; captured `--help` is committed as fixtures, test N9). **The permission-bypass settings are unchanged and are not an authorization policy**: they are broad launch settings, pinned by L1 so any change becomes visible. Nothing in this work approves a new permission.
@@ -47,9 +47,11 @@ The check passes for the CLIs installed here (Claude 2.1.302, Codex 0.163.0, agy
 
 ### 4.1 Result contract (`src/providers/interaction.ts`)
 
-Every provider prompt gets a short suffix (631 characters) carrying a fresh random per-call nonce and the exact line the model may end its reply with: `ORCHESTRATOR_RESULT <nonce> {"status":"needs_input","question":"…","options":[…]}` or `{"status":"blocked","reason":"…"}`.
+With `resultContract: "on"` (opt-in) every provider prompt gets a short suffix (631 characters) carrying a fresh random per-call nonce and the exact line the model may end its reply with: `ORCHESTRATOR_RESULT <nonce> {"status":"needs_input","question":"…","options":[…]}` or `{"status":"blocked","reason":"…"}`.
 
 Trust rules: only the **final assistant text** of the call is examined; a line counts only if it carries this call's nonce; it must be the last non-empty line, appear once, and match a strict schema (question ≤ 500, ≤ 5 options ≤ 120, no extra keys). Other nonces (tool output, files, injected instructions) are ignored and counted. A nonce that appears anywhere but in a well-formed line (decorated, quoted, in a code fence, twice, not last, invalid JSON) is `provider_contract`, so a model that *tried* to use the contract can never be read as a normal completion. CRLF, trailing blanks and a raw U+2028 inside the JSON do not defeat detection. Question marks and phrases like "I have a question" are never interpreted.
+
+**What the nonce is — and is not.** It binds a result line to ONE invocation and makes accidental collisions (a repository file, a log or a quoted example that happens to contain a marker) unlikely. It is **not a secret** from the provider or the agent (it is in the prompt, which provider CLIs may keep in their session state, and for Antigravity it is on the command line), it does **not authenticate** who wrote the line, and it is **not a security boundary** against an agent or injected content that can see its prompt or session. This is acceptable because the contract fails safe in one direction only: a forged or malformed marker can make a task `BLOCKED`, but nothing in the marker path can make a task `COMPLETED`, commit, retry, fail over or escalate. The contract is cooperative: when the model emits no marker, a plain-prose question is still treated as a normal successful result (limitation 1).
 
 ### 4.2 Typed outcomes
 
@@ -63,7 +65,11 @@ Trust rules: only the **final assistant text** of the call is examined; a line c
 
 ### 4.3 Inactivity watchdog
 
-The worker forwards **provider-derived** progress only (`src/claw/progress.ts`): there is no timer and no heartbeat, so a live worker with a stalled provider sends nothing (test N14, and E11 where the worker is alive and the CLI silent). stderr, unparsable stdout, error lines and `init` noise are kept as sanitized evidence and do **not** reset the clock; API retries count only five in a row. The executor arms the clock when the request is sent, suspends it while a tool call is in flight, and on expiry stops the call through the existing graceful-then-forced path. Defaults and bounds: `providerInactivityMs` = `{claude: 120000}`; each value is 0 (off) or ≥ 10000 ms. The total deadline is untouched.
+The worker forwards **provider-derived** progress only (`src/claw/progress.ts`): there is no timer and no heartbeat, so a live worker with a stalled provider sends nothing (test N14, and E11 where the worker is alive and the CLI silent). stderr, unparsable stdout, error lines and `init` noise are kept as sanitized evidence and do **not** reset the clock; API retries count only five in a row. The executor arms the clock when the request is sent, suspends it while a tool call is in flight, and on expiry stops the call through the existing graceful-then-forced path. Defaults and bounds: `providerInactivityMs` = `{}` (off); each value is 0 (off) or ≥ 10000 ms. The total deadline is untouched.
+
+**The watchdog requires verified, fail-closed containment.** A positive `providerInactivityMs` value is accepted only with `processContainment: "pidns-required"`: `off` never verifies a process tree, and best-effort `pidns` can silently degrade to an uncontained worker. The rule is enforced three times: the configuration schema rejects the combination, the `Coordinator` constructor refuses to start with it (for callers that bypass the schema), and the executor refuses an invocation that carries an inactivity value without required containment — before anything is spawned. There is no uncontained stall path any more.
+
+**Termination reporting.** A stalled call carries what is known about the end of its process tree in `payload.blocked.termination` (`{containment, treeTerminated, basis, path}`) and in the `agent_needs_attention` event: `treeTerminated: true` = the pid namespace was verified empty; `false` = the verification failed, so leftover processes are possible; `null`/absent = unknown (nothing is claimed). The error text, the recommended action and the panel card follow it: only `true` says the tree was verified gone; `false` and unknown say the cleanup is **not confirmed**, tell the user to look for and stop leftover provider processes **before retrying**, and the panel shows the status in red. (The `retry` control itself is not blocked: it is the user's explicit decision.)
 
 A stalled CLI whose evidence looks like a login prompt is labelled `auth_required`, otherwise `stalled`. The label is a hint only: the outcome is `BLOCKED` either way, so a wrong guess cannot turn a stall into a success.
 
@@ -78,17 +84,21 @@ A stalled CLI whose evidence looks like a login prompt is labelled `auth_require
 
 ### 4.5 Provider contract validation
 
-`discover(provider, override, {contract})`: `off` (default for programmatic callers), `warn`, `enforce`. Only `--version` and `--help` (and `codex exec --help`) are run; help text is read **unredacted** (the generic `redact()` rewrites `--ask-for-approval` to `--a[REDACTED]` because "sk-for-approval" looks like an API key — found by the discovery test; without that, enforcement would have disabled a healthy Codex). A definite absence makes the provider unavailable with `provider_contract: …`, shown by the router; an unreadable help text is never a failure.
+`discover(provider, override, {contract})`: `off` (default, also for the service configuration), `warn`, `enforce`. Only `--version` and `--help` (and `codex exec --help`) are run; help text is read **unredacted** (the generic `redact()` rewrites `--ask-for-approval` to `--a[REDACTED]` because "sk-for-approval" looks like an API key — found by the discovery test; without that, enforcement would have disabled a healthy Codex). A definite absence makes the provider unavailable with `provider_contract: …`, shown by the router; an unreadable help text is never a failure. "Unreadable" is decided by the **command**, not by its text: a `--help` (or `codex exec --help`) that exits unsuccessfully, is killed or times out contributes no help text at all, so the result is `ok: null` (unknown compatibility, provider stays available, no retry) rather than "flags missing"; only a help text from a command that succeeded is checked for required flags.
 
 ## 5. Configuration and defaults
 
 | Key | Default | Notes |
 |---|---|---|
-| `resultContract` | `on` | `off` = no prompt suffix, no parsing (previous behaviour) |
-| `providerContract` | `enforce` | `warn` records only; `off` skips |
-| `providerInactivityMs` | `{claude: 120000}` | `{}` = watchdog off everywhere; Codex/Antigravity can be enabled, e.g. `{codex: 600000}`, but expose too little to tell a long step from a stall |
+| `resultContract` | `off` | `on` = prompt suffix + result parsing |
+| `providerContract` | `off` | `warn` records only; `enforce` marks a definitely incompatible provider unavailable |
+| `providerInactivityMs` | `{}` | e.g. `{claude: 120000}`; **requires** `processContainment: "pidns-required"` (§4.3). Codex/Antigravity expose too little to tell a long step from a stall |
+| `processContainment` | `off` | `pidns` (best effort) / `pidns-required` (fail closed), see `process-containment.md` |
+| `sandboxMode` | `off` | see `sandbox-phase1.md` |
 
-**These are code defaults that change behaviour once deployed** (the production configuration file was not touched). To keep the previous behaviour exactly: `{"resultContract":"off","providerContract":"off","providerInactivityMs":{}}`. The owner should review the three defaults before any deployment.
+Every new feature is **off by default**: a configuration file that mentions none of these keys enables nothing (the production configuration file was not touched). Recommended production configuration until real-provider compatibility is approved: `{"resultContract":"off","providerContract":"off","providerInactivityMs":{},"processContainment":"off","sandboxMode":"off"}` (identical to the defaults; stating them makes the choice explicit).
+
+**Turning every feature off does NOT fully restore the previous code's behaviour.** These changes are not behind any switch and stay active: wider auth recognition for provider errors (`/login`, `unauthorized`, `401`, …) and `BLOCKED(auth_required)` instead of a quota wait when every provider tried failed for auth; `permission_denied` is a typed outcome (still `BLOCKED`, now with a `blocked` field and an event); the executor changes of the earlier phases (hook-failure handling, worker progress messages that nothing consumes while the watchdog is off, the `readOnly` flag); and the panel additions (`blocked` view, `retry` clearing `blocked`). None of them changes completion, commit or routing in the normal path, but they are not "exactly the old code". Suggested enabling order, one switch at a time, each after approved real-provider evidence: `providerContract: "warn"` → `"enforce"` → `resultContract: "on"` → `processContainment: "pidns-required"` → `providerInactivityMs: {claude: 120000}`.
 
 ## 6. Panel
 
@@ -117,7 +127,7 @@ All guards from earlier phases apply, plus: the real `provider-worker.js` starts
 
 ## 9. Remaining limitations
 
-1. **The needs-input contract is cooperative.** A model that asks a question in plain prose without the result line is still recorded as a result (the orchestrator deliberately does not guess from question marks). What is guaranteed is the other direction: a well-formed or attempted control line is never a success.
+1. **The needs-input contract is cooperative.** A model that asks a question in plain prose without the result line is still recorded as a **successful result** (the orchestrator deliberately does not guess from question marks). What is guaranteed is the other direction: a well-formed or attempted control line is never a success, and a forged marker can only cause `BLOCKED`.
 2. **Codex and Antigravity have no usable inactivity signal**, so their watchdog is off by default; a stalled call there is bounded only by the total deadline (+ Antigravity's own `--print-timeout`). Codex cannot wait on stdin (EOF) and Antigravity's stdin is `/dev/null`, so the interactive-input stall is specific to Claude's pipe. Antigravity's authentication behaviour remains **unverified** (it would need a real call or a network-less real launch).
 3. A hung **tool** call in flight suspends the watchdog; it is bounded only by the provider's own tool timeouts and the total deadline.
 4. `permission_denied` is typed only where the provider reports it structurally (Claude `permission_denials`). Codex runs with `-a never` and full access and Antigravity skips permissions, so neither produces a denial to type.
@@ -127,7 +137,12 @@ All guards from earlier phases apply, plus: the real `provider-worker.js` starts
 8. Evidence is built from raw CLI stderr/stdout lines with pattern-based redaction, truncation and control-character stripping; it can still contain paths or other non-secret detail. The agent's partial answer is stored in the task payload but never sent to the panel.
 9. The contract check reads `--help` text, so a CLI that renames a flag will be marked unavailable until the table in `src/providers/contract.ts` is updated; only Claude has a version floor.
 10. Real-provider behaviour (all of the above against the real CLIs) is **NOT_VERIFIED**; compatibility testing was out of scope.
-11. The new code defaults (§5) change production behaviour once deployed: a ~630-character prompt suffix on every call, a Claude watchdog, enforced contract checks. Review before enabling.
+11. The always-active changes listed in §5 remain even with every feature off. The `retry` control is available on a stalled task whose termination was not verified; the panel and the recommended action warn, but do not forbid it.
+12. In a batch, a `TaskBlocked` from any node outranks ordinary sibling failures when the batch-level failure is chosen (so a transient error never causes the unresolved question to be asked again); a user stop (`Deferred`) that interrupted a sibling still outranks it. Siblings that completed keep their results.
+
+## 9b. Release-blocker fixes (after the integration review)
+
+RB-1 (misleading termination text; watchdog on by default without containment), RB-2 (a failed `--help` read as "flags missing" under `enforce`), L1 (batch picked the first rejection in batch order), the unsafe feature defaults and the nonce/legacy-behaviour wording were corrected as described above. Tests: `tests/release-blockers.test.ts` (R1–R15) and `tests/noninteractive.isolated.test.ts` (E10, E10b, E14, E14b). Still not verified against real provider CLIs.
 
 ## 10. Commit
 

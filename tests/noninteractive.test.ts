@@ -111,7 +111,7 @@ test('N10 a CLI that definitely lacks what is launched is a contract failure wit
  assert.equal(checkContract('codex',{version:'x',help:codex,execHelp:exec.split('--json').join('--x')}).ok,false);
  assert.equal(checkContract('codex',{version:'x',help:codex,execHelp:''}).ok,null,'exec help unreadable: not checked, not failed');
  assert.equal(checkContract('antigravity',{version:'1.4.1',help:fx('agy.help.txt').split('--print-timeout').join('--x')}).ok,false);
- for(const p of ['claude','codex','antigravity'] as const)assert.deepEqual(checkContract(p,{version:'1.0.0',help:'  \n'}),{ok:null,problems:['the CLI help text could not be read, so the non-interactive contract was not checked']});
+ for(const p of ['claude','codex','antigravity'] as const)assert.deepEqual(checkContract(p,{version:'1.0.0',help:'  \n'}),{ok:null,problems:['the CLI help text could not be read (the command failed, timed out or printed nothing), so the non-interactive contract was not checked']});
  assert.deepEqual(parseVersion('2.1.302 (Claude Code)'),[2,1,302]);assert.equal(parseVersion('none'),null);assert.deepEqual(CLAUDE_MIN_VERSION,[2,1,259]);
 });
 
@@ -173,10 +173,10 @@ test('N14 there is no timer in the tracker: events produce messages, silence pro
 });
 
 // ---- configuration
-test('N15 configuration defaults and validation: contract on, provider contract enforced, only Claude has an inactivity default; bounds are enforced',()=>{
- const c=schema.parse({});assert.equal(c.resultContract,'on');assert.equal(c.providerContract,'enforce');assert.deepEqual(c.providerInactivityMs,{claude:120000});assert.equal(c.providerTimeoutMs,300000);
- assert.equal(schema.parse({providerInactivityMs:{codex:0,claude:0}}).providerInactivityMs.claude,0);assert.equal(schema.parse({providerInactivityMs:{codex:600000}}).providerInactivityMs.codex,600000);
- for(const bad of [{claude:5000},{claude:-1},{claude:1.5},{gemini:60000}])assert.throws(()=>schema.parse({providerInactivityMs:bad}),JSON.stringify(bad));
+test('N15 configuration bounds: the watchdog values are validated (defaults are off; see release-blockers.test.ts for defaults and the containment invariant)',()=>{
+ const c=schema.parse({});assert.equal(c.providerTimeoutMs,300000);
+ assert.equal(schema.parse({providerInactivityMs:{codex:0,claude:0}}).providerInactivityMs.claude,0);assert.equal(schema.parse({processContainment:'pidns-required',providerInactivityMs:{codex:600000}}).providerInactivityMs.codex,600000);
+ for(const bad of [{claude:5000},{claude:-1},{claude:1.5},{gemini:60000}])assert.throws(()=>schema.parse({processContainment:'pidns-required',providerInactivityMs:bad}),JSON.stringify(bad));
  for(const m of ['off','on'])assert.equal(schema.parse({resultContract:m}).resultContract,m);assert.throws(()=>schema.parse({resultContract:'maybe'}));
  for(const m of ['off','warn','enforce'])assert.equal(schema.parse({providerContract:m}).providerContract,m);assert.throws(()=>schema.parse({providerContract:true}));
 });

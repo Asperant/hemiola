@@ -104,3 +104,4 @@ Everything from commit `860b9d6` applies: `tests/hermetic.ts` first import, loop
 - `pidns` (best effort) treats a failure *after* a positive probe as a call failure rather than silently degrading.
 - Namespace emptiness is verified by reading `/proc/*/ns/pid`; processes of other users are unreadable but cannot be in this namespace.
 - Not done by design: provider compatibility testing, non-interactive CLI implementation, writer filesystem sandboxing.
+- The provider inactivity watchdog (`providerInactivityMs`, see `non-interactive-execution.md`) is only accepted together with `pidns-required`: it reports the end of a stalled call's process tree, which only verified, fail-closed containment can do. Best-effort `pidns` and `off` are rejected for it (configuration, Coordinator and executor).

@@ -58,6 +58,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
  };
  return (input)=>new Promise((resolve,reject)=>{
  if(input.signal?.aborted){reject(new ProviderAborted(true,null,0,null));return;}// never spawn after a stop
+ if(input.inactivityMs&&input.inactivityMs>0&&containment?.mode!=='pidns-required'){reject(new Error(`Inactivity watchdog refused: it requires processContainment "pidns-required" (verified, fail-closed process-tree termination), not "${containment?.mode??'off'}"; nothing was started`));return;}// a stall report is only truthful when the tree end is verified
  let settled=false;let timedOut=false;let aborting:{at:number;by:'SIGTERM'|'SIGKILL'|null}|null=null;let exited=false;let failing:(Error&{termination?:Termination})|null=null;
  let timer:NodeJS.Timeout|undefined;let worker:ChildProcess|undefined;let onAbort:(()=>void)|undefined;
  let kind:Kind='plain';let lifecycle:'none'|'requested'|'established'|'ended'='none';let stderrTail='';let unavailable=false;
@@ -72,7 +73,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
  // The group is signalled, not just the worker: the worker leads its own process group (detached), so this also reaches the provider CLI and anything it spawned in that group.
  // Supervised, the leader is the bwrap supervisor and its death tears down the whole pid namespace (setsid, double fork, scrubbed environment and ignored signals do not matter).
  const kill=(signal:NodeJS.Signals)=>{if(worker?.pid)try{process.kill(-worker.pid,signal);}catch{try{worker.kill(signal);}catch{/* already gone */}}};
- const stalledError=(term:Termination)=>Object.assign(new Error(`Provider stalled: no provider progress for ${Math.round(stallIdle/1000)} s; the call was terminated`),{blocked:stallInfo(evidence,stallIdle,{provider:undefined}),termination:term});
+ const stalledError=(term:Termination)=>Object.assign(new Error(`Provider stalled: no provider progress for ${Math.round(stallIdle/1000)} s; ${term.treeTerminated===true?'the call was terminated and its process tree verified gone':'the call was stopped but the termination of its process tree is NOT confirmed'}`),{blocked:stallInfo(evidence,stallIdle,{provider:undefined,termination:term}),termination:term});
  const termInfo=(treeTerminated:boolean|null,basis:Termination['basis'],path:Termination['path']):Termination=>({containment:supervised()?'active':unavailable?'unavailable':'off',treeTerminated,basis,path});
  const hookError=(m:string):Error=>kind==='sandboxed'?new SandboxError(`Sandbox unavailable: ${m}; the worker was terminated and no unsandboxed fallback was attempted`,'hook'):kind==='contained'||unavailable?new ContainmentError(`Process containment failed: ${m}; the worker was terminated`,'containment-hook'):new Error(`Provider ${m}; the worker was terminated`);
  /** The only failure path once a child may exist: terminate, wait for the exit, then reject. */
@@ -130,11 +131,11 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
   if(pendingReply!==undefined){
    const r=pendingReply;
    if(r&&r.ok)finish(undefined,Object.assign(r,{termination:term}));
-   else finish(Object.assign(new Error(redact(r?.error||'Provider failed')),{sessionId:r?.sessionId,usage:r?.usage,blocked:r?.blocked,termination:term}));
+   else finish(Object.assign(new Error(redact(r?.error||'Provider failed')),{sessionId:r?.sessionId,usage:r?.usage,blocked:r?.blocked&&!tree.gone?{...r.blocked,termination:term}:r?.blocked,termination:term}));
    return;
   }
   if(aborting){finish(new ProviderAborted(tree.gone,aborting.by,Date.now()-aborting.at,worker?.pid??null,term));return;}
-  if(stalled){const e=stalledError(term);if(!tree.gone)e.message+=note;finish(e);return;}
+  if(stalled){finish(stalledError(term));return;}
   if(timedOut){finish(Object.assign(new Error('Provider timeout; reconcile checkpoint before retry'),{termination:term}));return;}
   const tail=stderrTail.trim()?': '+redact(stderrTail.trim().slice(-400)):'';
   finish(Object.assign(kind==='sandboxed'
@@ -152,7 +153,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
    else life('failed',`the supervised worker ended before it was established (${code??signal})`,{exit:{code,signal}},true);
   };
   // Inactivity watchdog: armed when the request is sent, re-armed by provider progress, suspended while a tool call is in flight (the total deadline still bounds everything).
-  const idleMs=input.inactivityMs&&input.inactivityMs>0?input.inactivityMs:0;
+  const idleMs=sup&&containment?.mode==='pidns-required'&&input.inactivityMs&&input.inactivityMs>0?input.inactivityMs:0;// armed only when the end of the process tree will be verified (refused above otherwise)
   const busy=()=>settled||aborting||timedOut||stalled||failing||pendingReply!==undefined;
   const armIdle=(delay=idleMs)=>{if(!idleMs||busy())return;clearTimeout(idleTimer);idleTimer=setTimeout(onIdle,delay);idleTimer.unref();};
   const onIdle=()=>{
@@ -160,8 +161,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
    if(toolsOpen>0){armIdle();return;}
    const idle=Date.now()-lastProgress;if(idle<idleMs){armIdle(idleMs-idle);return;}
    stalled=true;stallIdle=idle;
-   if(sup){beginStop(true);return;}
-   kill('SIGTERM');setTimeout(()=>{kill('SIGKILL');finish(stalledError(termInfo(null,'none','forced')));},3000).unref();
+   beginStop(true);
   };
   // handlers first: from here on the child is owned, whatever any hook does
   onAbort=()=>{
@@ -210,7 +210,6 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
     if(settled)return;
     if(failing){finish(failing);return;}
     if(aborting){finish(new ProviderAborted(!unavailable,aborting.by,Date.now()-aborting.at,w.pid??null,termInfo(null,'worker-exit','exited')));return;}
-    if(stalled){finish(stalledError(termInfo(null,'worker-exit','exited')));return;}// legacy meaning of confirmed (the worker group exited); never true when containment was requested but unavailable
     finish(Object.assign(new Error(timedOut?'Provider timeout; reconcile checkpoint before retry':`Provider worker exited before reply: ${code??signal}`),{termination:termInfo(null,'worker-exit','exited')}));
     return;
    }

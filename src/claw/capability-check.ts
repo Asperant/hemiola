@@ -24,7 +24,9 @@ export async function discover(provider:Provider,overrideCommand?:string,opts:{c
  if(provider==='antigravity'){const r=await command(bin,['models']);if(r.ok){models=[...r.stdout.matchAll(/\b(?:gemini|claude|gpt)-[a-z0-9.]+(?:-[a-z0-9.]+)*/g)].map(m=>m[0]);for(const line of r.stdout.split('\n')){const [id,label]=line.split('\t');if(id&&label&&models.includes(id.trim()))metadata[id.trim()]={description:label.trim().slice(0,120)};}health='healthy';}}
  // Runtime provider defaults are valid fallback; no guessed model id is sent.
  const helpText=help.stdout+help.stderr;const efforts=helpText.includes('--effort')?['low','medium','high']:provider==='codex'?['low','medium','high']:[];
- const contract=mode==='off'||!version.ok?undefined:checkContract(provider,{version:version.stdout,help:helpText,execHelp:execHelp?execHelp.stdout+execHelp.stderr:undefined});
+ // The contract is judged ONLY on help text from a command that SUCCEEDED. For a failed, killed or timed-out command `stdout+stderr` is an error message (non-empty!), and "no flags in an error message" is not
+ // evidence that the CLI lacks them: such a command yields '' here, which `checkContract` reports as unknown (ok:null), never as incompatible. Nothing is retried.
+ const contract=mode==='off'||!version.ok?undefined:checkContract(provider,{version:version.stdout,help:help.ok?helpText:'',execHelp:execHelp?.ok?execHelp.stdout+execHelp.stderr:undefined});
  const broken=mode==='enforce'&&contract?.ok===false;
  return {provider,available:version.ok&&!broken,version:version.stdout.trim().slice(0,120),efforts,models:[...new Set(models)],metadata,fullAccess:helpText.includes(provider==='codex'?'danger-full-access':'--dangerously-skip-permissions'),health,...(contract?{contract}:{}),...(broken?{reason:'provider_contract: '+contract!.problems.join('; ').slice(0,300)}:{})};
 }

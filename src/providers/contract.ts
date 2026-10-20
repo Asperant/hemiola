@@ -15,12 +15,12 @@ export const REQUIRED_FLAGS:Record<Provider,{help:string[];exec?:string[]}>={
 export function checkContract(provider:Provider,input:{version:string;help:string;execHelp?:string}):ContractResult{
  const req=REQUIRED_FLAGS[provider];const problems:string[]=[];
  const help=input.help||'',exec=input.execHelp||'';
- if(!help.trim())return {ok:null,problems:['the CLI help text could not be read, so the non-interactive contract was not checked']};
+ if(!help.trim())return {ok:null,problems:['the CLI help text could not be read (the command failed, timed out or printed nothing), so the non-interactive contract was not checked']};
  for(const f of req.help)if(!help.includes(f))problems.push(`--help does not list ${f}`);
  if(provider==='claude'&&help.includes('--permission-prompts')&&!/--permission-prompts[\s\S]{0,500}?"none"/.test(help))problems.push('--permission-prompts has no "none" mode (permission requests would wait for an answer nobody can give)');
  if(provider==='codex'){
   if(help.includes('--ask-for-approval')&&!/never/.test(help))problems.push('--ask-for-approval has no "never" policy');
-  if(req.exec){if(!exec.trim())return {ok:problems.length?false:null,problems:problems.length?problems:['`codex exec --help` could not be read, so the non-interactive contract was not fully checked']};for(const f of req.exec)if(!exec.includes(f))problems.push(`exec --help does not list ${f}`);}
+  if(req.exec){if(!exec.trim())return {ok:problems.length?false:null,problems:problems.length?problems:['`codex exec --help` could not be read (the command failed, timed out or printed nothing), so the non-interactive contract was not fully checked']};for(const f of req.exec)if(!exec.includes(f))problems.push(`exec --help does not list ${f}`);}
  }
  if(provider==='claude'){const v=parseVersion(input.version);if(v&&lt(v,CLAUDE_MIN_VERSION))problems.push(`version ${v.join('.')} is older than ${CLAUDE_MIN_VERSION.join('.')}, the first release with --permission-prompts none`);}
  return {ok:problems.length===0,problems};

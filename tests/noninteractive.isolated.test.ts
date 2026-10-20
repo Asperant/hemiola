@@ -2,7 +2,7 @@ import {HERMETIC,providerWasExecuted} from './hermetic.js';// MUST stay the firs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -14,6 +14,7 @@ import {schema} from '../config/schema.js';
 import {controlTask} from '../src/panel/control.js';
 import {effectiveState} from '../src/panel/live.js';
 import {agentEnv} from '../src/security.js';
+import {RECOMMENDED_ACTION,STALLED_VERIFIED_ACTION} from '../src/providers/interaction.js';
 import {providerCommand,managedBinDirectory} from '../src/providers/provider-command.js';
 import {claude,pq,DECLARED,plan} from './hardening-helpers.js';
 import {assertProvidersAreMocks,assertRealWorkerWithMockCli} from './hermetic-checks.js';
@@ -45,6 +46,7 @@ async function rig(t:any,o:RigOpts){
  const store=new Store(join(data,'state.sqlite3'));t.after(()=>store.close());
  const config=schema.parse({maxAgents:3,maxCpuRatio:.85,minFreeMemoryMb:512,agentMemoryMb:256,quotaTtlMs:1000,maxRetries:o.maxRetries??1,quotaRetries:1,providerConcurrency:1,quotaPostCallMinMs:0,quotaMinReadMs:0,modelCapabilities:DECLARED,schedulerMode:o.mode??'batch',resultContract:o.resultContract??'on',providerTimeoutMs:o.providerTimeoutMs??20000});
  (config as any).providerInactivityMs=o.inactivity??{claude:1200};// below the schema's 10 s floor on purpose: test-only
+ (config as any).processContainment=('containment' in o?o.containment?.mode:CONT.mode)??'off';// the Coordinator refuses a watchdog without "pidns-required", exactly as the schema does
  const executor=createExecutor(pathToFileURL(REAL_WORKER),undefined,'containment' in o?o.containment:CONT);
  const coordinator=new Coordinator(store,config,[claude],data,executor,async()=>pq('claude'),()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}));
  const env:Record<string,string>={ORCHESTRATOR_MOCK_SCRIPT:script,MOCK_DIR:mock,MOCK_SLEEP:String(base),MOCK_NODE:o.node,MOCK_TERM:o.term??'exit',MOCK_TREE:o.tree?'1':'0',MOCK_NOISE:o.noise?'1':'0',MOCK_LONG_MS:String(o.longMs??2600),MOCK_PLAN:plan(nodes)};
@@ -158,6 +160,21 @@ live('E10 a CLI waiting for terminal input is stopped as "stalled": bounded, evi
  assert.deepEqual(r.survivors(),[],'no uncontrolled descendant: the CLI ignored SIGTERM and left setsid/double-forked/scrubbed helpers, yet nothing survives');
  const ev=r.evs(s.id,'agent_needs_attention')[0];assert.equal(ev.reason,'stalled');assert.equal(ev.containment,'active');assert.equal(ev.treeTerminated,true,'termination was verified, not assumed');assert.equal(ev.basis,'namespace-empty');
  const st=r.store.provider('claude');assert.ok(!(st.blockedUntil>Date.now()),'a stall does not penalize the provider');assert.equal((panelView(r,s.id).params as any).blocked.reason,'stalled');
+ // RB-1 (A): the structured payload and the user-facing text state the verified cleanup, and only then
+ assert.equal(b.termination.treeTerminated,true);assert.equal(b.termination.containment,'active');assert.equal(b.action,STALLED_VERIFIED_ACTION);
+ assert.doesNotMatch(r.payload(s.id).error,/NOT confirmed/);
+ assert.equal((panelView(r,s.id).params as any).blocked.termination.treeTerminated,true);
+});
+
+live('E10b (D) a stall whose process-tree cleanup could NOT be verified says so everywhere: structured payload, error text, recommended action and panel view — no cleanup is implied',async t=>{
+ const r=await rig(t,{node:'stdin-wait',tree:true,term:'ignore',containment:{...CONT,goneTimeoutMs:300,testing:{namespaceEmpty:async()=>false}}});const s=await r.run();
+ assert.equal(s.status,'BLOCKED');const p=r.payload(s.id),b=p.blocked;assert.equal(b.reason,'stalled');
+ assert.equal(b.termination.treeTerminated,false,'the verification failed, so the payload says false');assert.equal(b.termination.containment,'active');
+ assert.equal(b.action,RECOMMENDED_ACTION.stalled);assert.match(b.action,/NOT confirmed/);assert.match(b.action,/before retrying/);
+ assert.doesNotMatch(p.error,/verified gone|was terminated/,'the task error never claims a cleanup');
+ const ev=r.evs(s.id,'agent_needs_attention')[0];assert.equal(ev.treeTerminated,false);
+ const view=(panelView(r,s.id).params as any).blocked;assert.equal(view.termination.treeTerminated,false);assert.equal(view.action,RECOMMENDED_ACTION.stalled);
+ noEscalation(r,s.id);assert.equal(r.starts(),2,'no automatic retry while the tree is unverified');
 });
 
 live('E11 a silent stalled provider is caught even though the worker is alive; stderr noise is not progress',async t=>{
@@ -185,10 +202,24 @@ live('E13 the total execution deadline still applies when the watchdog is suspen
  }
 });
 
-test('E14 without containment a stall is still bounded and typed, but nothing is claimed about descendants',{skip:false},async t=>{
- const r=await rig(t,{node:'silent',containment:undefined});const s=await r.run();
- assert.equal(s.status,'BLOCKED');assert.equal(r.payload(s.id).blocked.reason,'stalled');assert.ok(s.ms<20000);
- const ev=r.evs(s.id,'agent_needs_attention')[0];assert.equal(ev.containment,'off');assert.equal(ev.treeTerminated,null,'not verified, therefore not claimed');
+test('E14 (B, C) the watchdog cannot run without "pidns-required": off and best-effort "pidns" are refused at the Coordinator and again at the executor, before anything is started',async t=>{
+ for(const containment of [undefined,{...CONT,mode:'pidns' as const}]){
+  const why=containment?.mode??'off';
+  await assert.rejects(rig(t,{node:'silent',containment}),/Invalid configuration:.*pidns-required/s,'coordinator, '+why);
+  // the runtime boundary on its own (a caller that bypasses the Coordinator): refused before any spawn
+  const exec=createExecutor(pathToFileURL(REAL_WORKER),undefined,containment);
+  const mock=real(mkdtempSync(join(tmpdir(),'orchestrator-ni-refuse-')));t.after(()=>rmSync(mock,{recursive:true,force:true}));
+  const before=process.env.MOCK_DIR;process.env.MOCK_DIR=mock;
+  try{await assert.rejects(exec({id:'x',provider:'claude',cwd:mock,prompt:'hi',inactivityMs:1200}),/Inactivity watchdog refused.*pidns-required.*nothing was started/s,'executor, '+why);}
+  finally{if(before===undefined)delete process.env.MOCK_DIR;else process.env.MOCK_DIR=before;}
+  assert.deepEqual(readdirSync(mock),[],'no provider process was started: the mock directory is untouched ('+why+')');
+ }
+});
+
+test('E14b with the watchdog off, containment off is fine and a silent provider is bounded only by the total deadline — never labelled "stalled", never claimed terminated',async t=>{
+ const r=await rig(t,{node:'silent',containment:undefined,inactivity:{},providerTimeoutMs:3000,maxRetries:0});const s=await r.run();
+ assert.equal(s.status,'BLOCKED');assert.notEqual(r.payload(s.id).blocked?.reason,'stalled');
+ for(const e of r.evs(s.id,'agent_needs_attention'))assert.notEqual(e.treeTerminated,true,'nothing is claimed without containment');
 });
 
 // ================================================================================================ provider off-switch, safety
