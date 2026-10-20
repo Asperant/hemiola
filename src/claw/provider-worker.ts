@@ -2,6 +2,8 @@
 import {PersistentClaudeSession,PersistentCodexSession,PersistentAgySession,type SessionConfig,type ISession} from '@enderfga/claw-orchestrator';
 import {providerCommand} from '../providers/provider-command.js';
 import {redact} from '../security.js';
+import {createProgressTracker} from './progress.js';
+import {cleanEvidence} from '../providers/interaction.js';
 import {normalizeUsage} from './usage-normalizer.js';
 import {createAgySession} from './agy-session.js';
 /** Is the provider process (or its process group, for the detached Claude CLI) still there? */
@@ -29,14 +31,19 @@ process.once('message',async (input:any)=>{
   if(input.provider==='codex')process.env.ORCHESTRATOR_CODEX_BIN=providerCommand('codex');
   session=input.provider==='codex'?new PersistentCodexSession(config,new URL('../../../scripts/codex-session',import.meta.url).pathname):input.provider==='antigravity'?createAgySession(config,providerCommand('antigravity'),!!input.effort&&input.effort!=='auto'):new Constructor(config,providerCommand(input.provider));
   session.on('error',()=>{});
+  // Provider-derived progress for the executor's inactivity watchdog. Event-driven only: no timer, no heartbeat of the worker's own.
+  const tracker=createProgressTracker(input.provider,m=>{try{process.send?.(m);}catch{/* channel closed */}});
+  for(const name of ['stream_event','assistant','user_echo','tool_use','tool_result','text','init','system','event'])session.on(name,(p:any)=>tracker.onEvent(name,p));
+  session.on('log',(l:any)=>tracker.onLog(String(l)));
   process.on('SIGTERM',()=>{session?.stop();process.exit(143);});
   await session.start();
   const result:any=await session.send(input.prompt,{waitForComplete:true,timeout:input.timeout});
   const event=result.event||{};
   const stats:any=session.getStats();
   const denials=event.permission_denials||[];
+  if(denials.length)throw Object.assign(new Error(redact(event.result||result.text||'Provider error / permission denied')),{blocked:{reason:'permission_denied',evidence:cleanEvidence(['the provider denied '+denials.length+' tool request(s): '+[...new Set(denials.map((d:any)=>String(d?.tool_name??d?.toolName??d?.name??'unknown')))].slice(0,5).join(', ')],1)}});// tool NAMES only: never the tool input
   if(event.is_error||event.subtype?.startsWith('error')||denials.length)throw new Error(redact(event.result||result.text||'Provider error / permission denied'));
   finish({ok:true,text:redact(result.text||''),sessionId:stats.codexThreadId||stats.agyConversationId||stats.sessionId||session.sessionId,usage:normalizeUsage(input.provider,stats,(session as any).stats),model:stats.model||input.model||null});
- }catch(e:any){let partial:any;try{const st:any=session?.getStats();if(st&&((typeof st.tokensIn==='number'&&st.tokensIn>0)||(typeof st.tokensOut==='number'&&st.tokensOut>0)))partial={...normalizeUsage(input.provider,st,(session as any)?.stats),partial:true};}catch{/* no usage is available: stays unknown */}finish({ok:false,error:redact(e.message||String(e)),usage:partial,sessionId:(session?.getStats() as any)?.codexThreadId||(session?.getStats() as any)?.agyConversationId||session?.sessionId||null});}
+ }catch(e:any){let partial:any;try{const st:any=session?.getStats();if(st&&((typeof st.tokensIn==='number'&&st.tokensIn>0)||(typeof st.tokensOut==='number'&&st.tokensOut>0)))partial={...normalizeUsage(input.provider,st,(session as any)?.stats),partial:true};}catch{/* no usage is available: stays unknown */}finish({ok:false,error:redact(e.message||String(e)),blocked:e.blocked,usage:partial,sessionId:(session?.getStats() as any)?.codexThreadId||(session?.getStats() as any)?.agyConversationId||session?.sessionId||null});}
  finally{session?.stop();}
 });

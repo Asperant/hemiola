@@ -61,3 +61,26 @@ test('H3 worker gate: only stand-alone mock workers inside the temp area are eve
  refuses(()=>assertMockWorker('/usr/bin/true'),/not inside the temp area/);
  const fromDist=new URL('../src/claw/provider-worker.js',import.meta.url).pathname;refuses(()=>assertMockWorker(fromDist),/not inside the temp area|real provider worker/);
 });
+
+import {assertRealWorkerWithMockCli} from './hermetic-checks.js';
+import {fileURLToPath} from 'node:url';
+test('H4 real-worker gate: only this repository\'s provider-worker.js, only with a marked, confined mock CLI and marked stubs',t=>{
+ const root=tmp(t);const mockBin=join(root,'mockbin');mkdirSync(mockBin);
+ for(const b of Object.values(PROVIDER_BINARIES)){const p=join(mockBin,b);writeFileSync(p,`#!/bin/sh\n# ${MOCK_MARKER}\nexit 97\n`);chmodSync(p,0o755);}
+ const worker=fileURLToPath(new URL('../src/claw/provider-worker.js',import.meta.url));
+ const cli=(body:string)=>{const p=join(root,'cli-'+Math.random().toString(36).slice(2)+'.cjs');writeFileSync(p,body);return p;};
+ const GOOD=`// ${MOCK_MARKER}\nconst fs=require('fs'),cp=require('child_process');\ncp.spawn('sleep',['5'],{stdio:'ignore'});cp.spawn('sh',['-c','true']);const m=/a/.exec('a');\n`;
+ const env=(script?:string):NodeJS.ProcessEnv=>script?{ORCHESTRATOR_MOCK_SCRIPT:script}:{};
+ assertRealWorkerWithMockCli(worker,env(cli(GOOD)),mockBin);// accepted: a regex .exec() is not a process launch
+ refuses(()=>assertRealWorkerWithMockCli(worker,env(),mockBin),/ORCHESTRATOR_MOCK_SCRIPT is not set/);
+ refuses(()=>assertRealWorkerWithMockCli(join(root,'other-worker.js'),env(cli(GOOD)),mockBin),/does not exist/);
+ const other=join(root,'worker.js');writeFileSync(other,'x');refuses(()=>assertRealWorkerWithMockCli(other,env(cli(GOOD)),mockBin),/not this repository's provider-worker/);
+ refuses(()=>assertRealWorkerWithMockCli(worker,env(cli("const fs=require('fs');\n")),mockBin),/not marked as a mock/);
+ refuses(()=>assertRealWorkerWithMockCli(worker,env(join(root,'missing.cjs')),mockBin),/does not exist/);
+ for(const [why,extra,re] of [
+  ['a real provider binary',`cp.spawn('claude',['-p','x']);`,/claude\(\?|spawn\(claude/],['execSync',`cp.execSync('curl https://x');`,/execSync/],['spawnSync',`cp.spawnSync('sh',['-c','x']);`,/spawnSync/],['fork',`cp.fork('x');`,/fork/],
+  ['network module',`require('net');`,/requires "net"/],['http module',`require('https');`,/requires "https"/],['a second child_process reference',`const c2=require('child_process');`,/exactly once/],['an import',`import('x');`,/must not import/],
+ ] as [string,string,RegExp][])refuses(()=>assertRealWorkerWithMockCli(worker,env(cli(GOOD+extra)),mockBin),re);
+ // a stub that is not a marked mock
+ writeFileSync(join(mockBin,'claude'),'#!/bin/sh\nexec /usr/bin/true\n');refuses(()=>assertRealWorkerWithMockCli(worker,env(cli(GOOD)),mockBin),/not a marked mock/);
+});

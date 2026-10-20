@@ -1,5 +1,6 @@
 import type {Store} from '../queue/task-store.js';
 import {redact} from '../security.js';
+import {publicBlocked} from '../providers/interaction.js';
 
 /**
  * Read-only, bounded views of what the worker is ACTUALLY doing, for the web panel. Sources, in order of authority:
@@ -62,7 +63,7 @@ export function effectiveState(task:{status:string;next_at:number},payload:any,s
  if(s==='COMPLETED')return {code:'completed',severity:'ok',params:{}};
  if(s==='FAILED')return {code:'failed',severity:'bad',params:{error:clip(payload.error,300)}};
  if(s==='CANCELLED')return {code:'cancelled',severity:'info',params:{}};
- if(s==='BLOCKED')return {code:'blocked',severity:'bad',params:{error:clip(payload.error,400),planningBreaker:!!payload.planning?.breaker}};
+ if(s==='BLOCKED')return {code:'blocked',severity:'bad',params:{error:clip(payload.error,400),planningBreaker:!!payload.planning?.breaker,blocked:publicBlocked(payload.blocked)}};
  if(stop.requested&&!['PAUSED','CANCELLED'].includes(s)){
   const cancel=stop.action==='cancel';
   if(!health.canProgress)return {code:cancel?'cancel_pending_offline':'stop_pending_offline',severity:'warn',params:{worker:health.label}};
@@ -128,7 +129,7 @@ export function taskLive(store:Store,id:string,hb:any,now:number,o:{after?:numbe
   remainingWork:payload.plan?.remainingWork?clip(payload.plan.remainingWork,1500):null,phases:{used:payload.adaptive?.phases??payload.adaptive?.expansions??0},recovery:payload.recovery?{reason:clip(payload.recovery.reason,300),at:payload.recovery.at??null}:null};
  const rows=(store.db.prepare('SELECT id,type,payload,created_at FROM events WHERE task_id=? AND id>? ORDER BY id LIMIT 100').all(id,o.after&&o.after>0?o.after:Math.max(0,maxId-40)) as any[]);
  const events=rows.map(e=>({id:e.id,type:e.type,at:e.created_at,detail:EVENT_BRIEF({type:e.type,p:parse(e.payload)})}));
- return {now,task:{id:t.id,status:t.status,phase:payload.phase??null,updatedAt:t.updated_at,nextAt:t.next_at||null,error:t.status==='BLOCKED'||t.status==='FAILED'?clip(payload.error,500):null,pendingControl:stop.requested&&!['PAUSED','CANCELLED'].includes(t.status)?stop.action:null},
+ return {now,task:{id:t.id,status:t.status,phase:payload.phase??null,updatedAt:t.updated_at,nextAt:t.next_at||null,error:t.status==='BLOCKED'||t.status==='FAILED'?clip(payload.error,500):null,blocked:t.status==='BLOCKED'?publicBlocked(payload.blocked):null,pendingControl:stop.requested&&!['PAUSED','CANCELLED'].includes(t.status)?stop.action:null},
   effective,worker:health,
   currentCall:liveCall?{source:'worker',callId:liveCall.callId,role:liveCall.role,node:liveCall.node,provider:liveCall.provider,model:liveCall.model,effort:liveCall.effort,attempt:liveCall.attempt,staged:!!liveCall.staged,startedAt:liveCall.startedAt,deadlineAt:liveCall.deadlineAt,timeoutMs:liveCall.timeoutMs,elapsedMs:Math.max(0,now-liveCall.startedAt),pid:liveCall.pid??null,progress:'Waiting for provider response',stop:liveCall.stop??null}
    :unconfirmed?{source:'persisted',callId:unconfirmed.callId,role:unconfirmed.role,node:unconfirmed.node,provider:unconfirmed.provider,model:unconfirmed.model,effort:unconfirmed.effort,attempt:unconfirmed.attempt,startedAt:unconfirmed.startedAt,deadlineAt:unconfirmed.deadlineAt,timeoutMs:unconfirmed.timeoutMs,note:health.canProgress?'The call was recorded as started but the worker does not report it in flight.':'Recorded as started; the worker is not running, so this call is NOT in progress.'}:null,

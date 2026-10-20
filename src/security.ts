@@ -30,7 +30,9 @@ export function toolCacheEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proc
 /** Everything that keeps agent- and verification-run tools from writing cache files into the project. */
 export const cacheSuppressionEnv = (): NodeJS.ProcessEnv => ({ ...NO_BYTECODE_ENV, ...toolCacheEnv() });
 export function agentEnv(): NodeJS.ProcessEnv { return { ...subscriptionEnv(), ...cacheSuppressionEnv() }; }
-export async function command(bin:string,args:string[],cwd?:string,timeout=15000,extraEnv?:NodeJS.ProcessEnv) {
-  try { const r=await exec(bin,args,{cwd,timeout,maxBuffer:4*1024*1024,env:{...subscriptionEnv(),...(extraEnv||{})}});return {ok:true,stdout:redact(r.stdout),stderr:redact(r.stderr)}; }
-  catch(e:any){return {ok:false,stdout:redact(e.stdout||''),stderr:redact(e.stderr||e.message||'command failed')};}
+/** `raw`: skip redaction. Only for output that cannot hold secrets and must stay byte-exact (CLI --help text: redact() would turn `--ask-for-approval` into `--a[REDACTED]` because "sk-for-approval" looks like an API key). */
+export async function command(bin:string,args:string[],cwd?:string,timeout=15000,extraEnv?:NodeJS.ProcessEnv,raw=false) {
+  const red=(s:string)=>raw?s:redact(s);
+  try { const r=await exec(bin,args,{cwd,timeout,maxBuffer:4*1024*1024,env:{...subscriptionEnv(),...(extraEnv||{})}});return {ok:true,stdout:red(r.stdout),stderr:red(r.stderr)}; }
+  catch(e:any){return {ok:false,stdout:red(e.stdout||''),stderr:red(e.stderr||e.message||'command failed')};}
 }

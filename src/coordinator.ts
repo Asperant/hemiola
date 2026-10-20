@@ -21,6 +21,7 @@ import {usageRecords,recordUsage,taskTokenUsage} from './quota/usage-ledger.js';
 import {readQuota,type Snapshot,type Provider} from './quota/cclimits-adapter.js';
 import {sampleResources,type Resources} from './resources/resource-monitor.js';
 import {execute,ProviderAborted,type Executor,type Reply} from './claw/claw-client.js';
+import {TaskBlocked,looksLikeAuth,makeNonce,contractPrompt,parseResult,blockedFrom,cleanEvidence,cleanLine,BLOCK_REASONS,type BlockedInfo} from './providers/interaction.js';
 import {parseIncompatibility,activeCompat,type CompatRecord} from './claw/model-compat.js';
 import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
@@ -381,6 +382,8 @@ export class Coordinator {
  private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;checkEffects?:()=>void;beforeCall?:()=>void;/** planning only: builds the prompt for an attempt (staged = bounded first-phase planning) */promptFor?:(staged:boolean)=>string}={}):Promise<Reply>{
   if(this.stopping){if(opts.pool)throw new ProviderAborted(true,null,0,null);throw new Deferred('worker stopping');}
   if(!opts.pool)this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];let transientError:string|undefined;let incompatRetries=0;
+  const authFailed=new Map<string,string[]>();// providers that rejected this call for authentication/subscription reasons
+  let nonAuthFailure=false;// any other kind of provider failure in this call (quota, transient, ...): then waiting may still help
   let profile=this.profileFor(task,node,role);let weight=quotaWeight(profile);const busySince=Date.now();
   const planningCall=role==='plan'&&!!opts.promptFor;let planSuffix='';// only the task's planning phase is bounded; leader continuation/final calls are ordinary calls
   let lastFailure:{provider:string;model:string|null;effort:string|null;callId:string;kind:string}|null=null;
@@ -401,6 +404,8 @@ export class Coordinator {
     if(!opts.pool&&busy.length&&all.every(r=>['busy','no_capable_model','unavailable'].includes(r.state))&&Date.now()-busySince<this.config.providerWaitMs){await new Promise(r=>setTimeout(r,60));this.checkControl(task);i--;continue;}
     // Nothing can ever satisfy this task's capability requirement (not a quota/health condition): fail through the normal error policy.
     if(all.some(r=>r.state==='no_capable_model')&&all.every(r=>r.state==='no_capable_model'||r.state==='unavailable')){this.store.event(task.id,'routing_unavailable',{node:node?.key||'leader',role,task:{kind:profile.kind,complexity:profile.complexity},required:requirementsOf(profile,node?.effort),rejected:all});if(planningCall&&this.planningState(task).attempts.length)throw this.planningBreaker(task,'every eligible provider/model/effort already failed in this planning phase ('+all.map(r=>`${r.provider}: ${r.reason}`).join('; ').slice(0,500)+')');throw new Error('No available provider has a model with an established capability for this task. '+all.map(r=>`${r.provider}: ${r.reason}`).join('; '));}
+    // Every remaining provider is unusable because of a login/subscription problem: waiting for quota would never fix that. Tell the user.
+    if(authFailed.size&&all.every(r=>authFailed.has(r.provider)||r.state==='unavailable'))throw new TaskBlocked(blockedFrom('auth_required',{provider:[...authFailed.keys()].join(', '),node:node?.key||role,at:Date.now(),evidence:[...authFailed.values()].flat().slice(0,5)}));
     if(opts.pool)throw new NoCapacity('No provider can start this node now: '+all.map(r=>`${r.provider}: ${r.reason}`).join('; ').slice(0,600),all,all.some(r=>['unknown','stale','error'].includes(r.state)));
     const payload=JSON.parse(this.store.get(task.id)!.payload);const uncertain=all.some(r=>['unknown','stale','error'].includes(r.state));
     const reason='No provider can start a new call: '+all.map(r=>`${r.provider}: ${r.reason}`).join('; ')+(this.quotaError?`; quota reader error: ${this.quotaError}`:'');
@@ -422,6 +427,8 @@ export class Coordinator {
    const invocationStarted=Date.now();const callId=`${task.id}:${node?.key||'leader'}:${randomUUID()}`;let finished=false;const finishCall=(status:'completed'|'failed')=>{if(finished)return;finished=true;this.guard.finish(reservation!.id,Date.now(),status);};
    let sendPrompt=prompt;let staged=false;let attemptNo=node?.attempts??1;let skipped=false;
    if(planningCall){attemptNo=this.planningState(task).attempts.length+1;staged=this.planningStaged(task);if(opts.promptFor)sendPrompt=opts.promptFor(staged)+planSuffix;}
+   // Non-interactive result contract: a per-call secret the model can use to say "I need the user" (see providers/interaction.ts). New nonce for every attempt.
+   const nonce=this.config.resultContract==='on'?makeNonce():null;if(nonce)sendPrompt+=contractPrompt(nonce);
    const timeoutMs=this.config.providerTimeoutMs;
    const active:ActiveCall={callId,taskId:task.id,node:node?.key||role,role,provider:call.provider,model:call.model||null,effort:call.effort||null,attempt:attemptNo,staged,startedAt:invocationStarted,deadlineAt:invocationStarted+timeoutMs,timeoutMs,pid:null,ac:new AbortController(),stop:null};
    try {
@@ -431,7 +438,7 @@ export class Coordinator {
     opts.beforeCall?.();
     this.calls.set(callId,active);this.startStopWatch();
     this.store.event(task.id,'provider_call_started',{callId,node:active.node,role,provider:call.provider,model:call.model||null,effort:call.effort||null,attempt:attemptNo,staged,startedAt:invocationStarted,deadlineAt:active.deadlineAt,timeoutMs});
-    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,signal:active.ac.signal,readOnly:node?node.readOnly===true:true/* planner and reporter never write */,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId,node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
+    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,signal:active.ac.signal,readOnly:node?node.readOnly===true:true/* planner and reporter never write */,inactivityMs:this.config.providerInactivityMs[call.provider]??0,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId,node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
     if(planningCall)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:'completed'});
     if(this.adaptive)this.pcap.onSuccess(chosen.provider);finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
@@ -439,9 +446,22 @@ export class Coordinator {
     // Adaptive mode: the post-call quota observation (a slow CLI/endpoint read) runs OFF the critical path — the call is already finished and its
     // reservation is settling (still counted by the guard), so the provider slot and the pool can move on at once. Batch mode keeps awaiting it.
     if(this.adaptive)this.observeInBackground(task,chosen.provider,chosen.scope,beforeRem);else await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
-    result.routed={provider:call.provider,model:call.model,effort:call.effort};if(node)node.sessionId=result.sessionId;return result;
+    result.routed={provider:call.provider,model:call.model,effort:call.effort};if(node)node.sessionId=result.sessionId;
+    if(nonce){// The call completed and was accounted for. Whether its answer is a RESULT is decided here, from the final assistant text only.
+     const parsed=parseResult(result.text,nonce);
+     if(parsed.ignoredControlLines)this.store.event(task.id,'control_message_ignored',{callId,node:active.node,provider:call.provider,count:parsed.ignoredControlLines,note:'result-contract lines without this call\'s nonce (for example copied from tool output) were ignored'});
+     if(parsed.kind==='completed'){result.text=parsed.text;return result;}
+     const at=Date.now();const base={provider:call.provider,node:active.node,callId,at,progress:cleanLine(parsed.progress,4000)||undefined};
+     const info:BlockedInfo=parsed.kind==='needs_input'?blockedFrom('clarification_requested',{...base,question:parsed.question,options:parsed.options,evidence:[parsed.question.slice(0,160)]})
+      :parsed.kind==='blocked'?blockedFrom('agent_blocked',{...base,evidence:[parsed.reason.slice(0,160)]})
+      :blockedFrom('provider_contract',{...base,evidence:['malformed result line: '+parsed.why]});
+     if(node){node.sessionId=result.sessionId;(node as any).partial={reason:info.reason,at,text:cleanLine(parsed.progress,4000)};this.store.saveNode(task.id,node);}// useful progress is kept; the session id lets a retry resume the same provider session
+     this.store.event(task.id,'agent_needs_attention',{callId,node:active.node,role,provider:call.provider,model:call.model||null,kind:parsed.kind,reason:info.reason,question:info.question,options:info.options,why:parsed.kind==='malformed'?parsed.why:undefined});
+     throw new TaskBlocked(info);// not a result: never stored as one, never retried, never failed over, never escalated, never committed
+    }
+    return result;
    }catch(e:any){
-    if(e instanceof IncompleteWork)throw e;
+    if(e instanceof IncompleteWork||e instanceof TaskBlocked)throw e;
     if(e instanceof ProviderAborted){
      if(skipped)throw e;// nothing was started
      finishCall('failed');// the call may have consumed quota: its estimate stays counted until a later observation settles it
@@ -457,7 +477,7 @@ export class Coordinator {
      throw e;
     }
     if(node&&e.sessionId){node.sessionId=e.sessionId;this.store.saveNode(task.id,node);}
-    finishCall('failed');const error=redact(e.message);let kind=classifyError(error);const pfail=classifyProviderFailure(error);const compatErr=parseIncompatibility(error,call);if(this.adaptive){if(!compatErr)this.pcap.onFailure(chosen.provider,pfail);/* a missing subscription is a property of THIS provider: fail over instead of aborting the node */if(pfail==='no_subscription')kind='auth';}const payload=JSON.parse(this.store.get(task.id)!.payload);
+    finishCall('failed');const error=redact(e.message);let kind=classifyError(error);let pfail=classifyProviderFailure(error);if(pfail==='permanent'&&looksLikeAuth([error])){pfail='auth';kind='auth';}/* e.g. "Invalid API key · Please run /login" is not matched by the router's patterns */const compatErr=parseIncompatibility(error,call);if(this.adaptive){if(!compatErr)this.pcap.onFailure(chosen.provider,pfail);/* a missing subscription is a property of THIS provider: fail over instead of aborting the node */if(pfail==='no_subscription')kind='auth';}const payload=JSON.parse(this.store.get(task.id)!.payload);
     const timedOut=isTimeout(error);const failUsage=e?.usage&&e.usage.partial?{...e.usage,source:'reported'}:undefined;const frecs=usageRecords(callId,chosen.provider,sendPrompt.length,0,failUsage);recordUsage(this.store.db,task.id,frecs);
     this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error,callId,...(timedOut?{classification:'timeout'}:{})});
     if(timedOut)this.store.event(task.id,'provider_timeout',{callId,provider:chosen.provider,model:call.model||null,effort:call.effort||null,role,node:active.node,attempt:attemptNo,durationMs:Date.now()-invocationStarted,timeoutMs,classification:'timeout',fallback:'the next eligible provider is tried; otherwise a bounded task-level retry'});
@@ -467,6 +487,13 @@ export class Coordinator {
     if(planningCall&&!compatErr&&this.planningState(task).attempts.length>=this.config.planningMaxAttempts)throw this.planningBreaker(task,`the planning attempt budget (${this.config.planningMaxAttempts}) is used up`);
     // the failed call may still have consumed provider quota: observe it (off the critical path) so its reservation settles and the drop is recorded
     if(!compatErr&&kind!=='quota')this.observeInBackground(task,chosen.provider,chosen.scope,beforeRem);
+    if(kind==='auth'||pfail==='auth'||pfail==='no_subscription')authFailed.set(chosen.provider,cleanEvidence([error],1));else nonAuthFailure=true;
+    if(e?.blocked&&BLOCK_REASONS.includes(e.blocked.reason)){// a typed outcome from the executor/worker (stalled, permission_denied): final for this node. No failover, no handoff, no escalation, no provider penalty.
+     const b=e.blocked as BlockedInfo;const info=blockedFrom(b.reason,{...b,provider:call.provider,node:active.node,callId,at:Date.now(),evidence:cleanEvidence(b.evidence??[])});
+     this.store.event(task.id,'agent_needs_attention',{callId,node:active.node,role,provider:call.provider,model:call.model||null,kind:'provider_'+b.reason,reason:b.reason,evidence:info.evidence,...(e.termination?{containment:e.termination.containment,treeTerminated:e.termination.treeTerminated,basis:e.termination.basis,path:e.termination.path}:{})});
+     try{opts.checkEffects?.();}catch(x:any){if(x instanceof IncompleteWork)info.effects=true;else throw x;}// a writer that stopped after changing files still needs reconciliation
+     throw new TaskBlocked(info);
+    }
     opts.checkEffects?.();
     // The CLI told us this model takes no --effort: remember it and retry the same provider once without the flag.
     // The CLI rejected the model/argument pair. That is an argument-compatibility fact, not a provider-health problem and not a capability statement:
@@ -493,7 +520,10 @@ export class Coordinator {
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
    }finally{this.calls.delete(callId);if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));opts.onReleased?.();}
   }
-  if(transientError)throw new Error(transientError);if(opts.pool)throw new NoCapacity('Every eligible provider was tried for this node and none could take it now',[],true);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider');
+  if(transientError)throw new Error(transientError);
+  // Every provider that was tried refused for a login/subscription reason: waiting for quota can never fix that. Tell the user instead.
+  if(authFailed.size&&!nonAuthFailure)throw new TaskBlocked(blockedFrom('auth_required',{provider:[...authFailed.keys()].join(', '),node:node?.key||role,at:Date.now(),evidence:[...authFailed.values()].flat().slice(0,5)}));
+  if(opts.pool)throw new NoCapacity('Every eligible provider was tried for this node and none could take it now',[],true);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider');
  }
  async run(task:Task){
   const release=this.locks.acquire(projectRoot(task.cwd),['*'],task.id);if(!release)return;
@@ -596,7 +626,7 @@ export class Coordinator {
     payload={...payload,result:result.text,phase:'done',leader:{...(payload.leader||{}),status:'final_prepared',finalBy:result.routed,switched,finalAt:Date.now()}};this.store.patch(task.id,'COMPLETED',payload);
     this.rememberOutcome(task,'COMPLETED',payload);
    }
-  }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=e instanceof IncompleteWork?'permanent':classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);this.store.event(task.id,'task_retry_scheduled',{attempt:retries,max:this.config.maxRetries,nextAt:Date.now()+15000,phase:payload.phase??null,reason:redact(String(e.message)).slice(0,200)});if(!(this.adaptive&&payload.phase==='execution'))this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase});}else{this.store.patch(task.id,'BLOCKED',{...payload,error:redact(e.message||String(e))});this.rememberOutcome(task,'BLOCKED',{...payload,error:redact(e.message||String(e))});}}
+  }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=e instanceof IncompleteWork||e instanceof TaskBlocked?'permanent':classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);this.store.event(task.id,'task_retry_scheduled',{attempt:retries,max:this.config.maxRetries,nextAt:Date.now()+15000,phase:payload.phase??null,reason:redact(String(e.message)).slice(0,200)});if(!(this.adaptive&&payload.phase==='execution'))this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase});}else{const blocked=e instanceof TaskBlocked?e.info:undefined;const next={...payload,error:redact(e.message||String(e)),...(blocked?{blocked}:{blocked:undefined})};this.store.patch(task.id,'BLOCKED',next);if(blocked)this.store.event(task.id,'task_blocked',{reason:blocked.reason,provider:blocked.provider??null,node:blocked.node??null,evidence:blocked.evidence,action:blocked.action});this.rememberOutcome(task,'BLOCKED',next);}}
   finally{release();}
  }
  /** A provider call that was started (provider_call_started) but has no model_call record: it was in flight when the worker stopped. */

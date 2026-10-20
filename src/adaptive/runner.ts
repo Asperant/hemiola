@@ -4,6 +4,7 @@ import {ProviderAborted,type Reply} from '../claw/claw-client.js';
 import {adaptiveCapacity,type ProviderLoad} from '../parallelism.js';
 import type {Resources} from '../resources/resource-monitor.js';
 import {redact} from '../security.js';
+import {TaskBlocked} from '../providers/interaction.js';
 import {hasCycle} from './graph.js';
 import {AgentPool,type PoolHost,type PoolNode,type PoolSnapshot,type RunOutcome,type SettleDecision,type Capacity} from './pool.js';
 import {captureProvenance,canonicalClaim,patternSymlinkProblem,settlementClaims,diffManifests,Ledger,type Active,type Claim,type Manifest} from './scopes.js';
@@ -200,6 +201,9 @@ export class AdaptiveRunner{
   }
   // Failed calls with file effects cannot be retried from an unverified baseline.
   n.status='READY';save(n);
+  // A typed outcome that needs the user (question, denied permission, stalled provider, login, broken contract) is final for the task: it is never classified by its text (which could read as
+  // "insufficient model" and escalate), never retried and never replayed on another provider.
+  if(out.error instanceof TaskBlocked){const tb=out.error;if(report.accepted.length)tb.info.effects=true;e.store.event(e.task.id,'node_blocked',{node:n.key,reason:tb.info.reason,effects:!!tb.info.effects});return {fatal:decision.fatal??tb};}
   if(report.accepted.length)return {fatal:new IncompleteWork(`Node ${n.key} failed after changing files; reconciliation required. No automatic replay.`)};
   const message=redact(String((out.error as any)?.message??out.error));
   if(out.error instanceof IncompleteWork)return {fatal:out.error};

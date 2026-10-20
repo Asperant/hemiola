@@ -18,7 +18,7 @@ mkdirSync(HERMETIC.mockBin,{recursive:true});mkdirSync(join(root,'home'));mkdirS
 for(const bin of Object.values(PROVIDER_BINARIES)){
  const p=join(HERMETIC.mockBin,bin);
  // A stub does nothing but trip the wire, UNLESS the test names a mock script that itself carries the marker: then it runs that script (a mock provider CLI) and nothing else.
- writeFileSync(p,`#!/bin/sh\n# ${MOCK_MARKER}\nif [ -n "$ORCHESTRATOR_MOCK_SCRIPT" ] && [ -f "$ORCHESTRATOR_MOCK_SCRIPT" ] && /usr/bin/grep -q ${MOCK_MARKER} "$ORCHESTRATOR_MOCK_SCRIPT"; then exec '${process.execPath}' "$ORCHESTRATOR_MOCK_SCRIPT" "$@"; fi\necho "$0 $*" >> '${HERMETIC.tripwire}'\nexit 97\n`);chmodSync(p,0o755);
+ writeFileSync(p,`#!/bin/sh\n# ${MOCK_MARKER}\nif [ -n "$ORCHESTRATOR_MOCK_SCRIPT" ] && [ -f "$ORCHESTRATOR_MOCK_SCRIPT" ] && /usr/bin/grep -q ${MOCK_MARKER} "$ORCHESTRATOR_MOCK_SCRIPT"; then ORCHESTRATOR_MOCK_AS='${bin}' exec '${process.execPath}' "$ORCHESTRATOR_MOCK_SCRIPT" "$@"; fi\necho "$0 $*" >> '${HERMETIC.tripwire}'\nexit 97\n`);chmodSync(p,0o755);
 }
 const env=process.env;
 for(const k of Object.keys(env))if(/^(ANTHROPIC|OPENAI|GEMINI|GOOGLE|CODEX|CLAUDE|AGY|ANTIGRAVITY)_/i.test(k))delete env[k];

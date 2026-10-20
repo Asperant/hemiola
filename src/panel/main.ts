@@ -19,7 +19,7 @@ export function panelToken(dir=dataDir){
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  initDirs();const config=loadConfig();const store=new Store(join(dataDir,'state.sqlite3'));
  const sourceDir=resolve(fileURLToPath(new URL('../../..',import.meta.url)));
- const panel=createPanel({store,dataDir,sourceDir,port:panelPort(),sessionFile:join(dataDir,'panel-sessions.json'),token:panelToken(),config,resources:sampleResources,capabilities:()=>Promise.all(config.providers.map(p=>discover(p)))});
+ const panel=createPanel({store,dataDir,sourceDir,port:panelPort(),sessionFile:join(dataDir,'panel-sessions.json'),token:panelToken(),config,resources:sampleResources,capabilities:()=>Promise.all(config.providers.map(p=>discover(p,undefined,{contract:config.providerContract})))});
  await panel.listen();
  console.log(`Orchestrator panel listening on http://127.0.0.1:${panelPort()} (loopback only)`);
  const stop=async()=>{await panel.close();store.close();process.exit(0);};

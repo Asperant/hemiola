@@ -23,7 +23,7 @@ export function policyOf(options:RouteOptions):QuotaPolicy{return options.quotaG
 export function rankProviders(caps:Capability[],quota:Snapshot[],state:(p:Provider)=>any,options:RouteOptions={}):{ranked:Choice[];rejected:Rejection[]}{
  const now=options.now||Date.now();const policy=policyOf(options);const profile=options.profile??DEFAULT_PROFILE;const rejected:Rejection[]=[];const ranked:Choice[]=[];
  for(const c of caps){
-  if(!c.available||!c.fullAccess||c.health==='unavailable'||options.exclude?.includes(c.provider)){rejected.push({provider:c.provider,state:'unavailable',reason:!c.available?'CLI unavailable':!c.fullAccess?'no full-access mode':c.health==='unavailable'?'not authenticated':'excluded for this call'});continue;}
+  if(!c.available||!c.fullAccess||c.health==='unavailable'||options.exclude?.includes(c.provider)){rejected.push({provider:c.provider,state:'unavailable',reason:!c.available?((c as any).reason||'CLI unavailable'):!c.fullAccess?'no full-access mode':c.health==='unavailable'?'not authenticated':'excluded for this call'});continue;}
   if(state(c.provider).blockedUntil>now){rejected.push({provider:c.provider,state:'blocked',reason:'temporarily blocked after errors'});continue;}
   const {selections,unmet}=selectOptions(c,profile,{requestedModel:options.pinned?.[c.provider]??options.model,plannerEffort:options.effort,history:options.history,overrides:options.overrides,noEffort:options.noEffort,incompatible:options.incompatible,effortRequired:options.effortRequired,avoid:options.avoid,trustEstimated:options.trustEstimated,ceiling:options.ceiling});
   if(!selections.length){rejected.push({provider:c.provider,state:'no_capable_model',reason:unmet});continue;}

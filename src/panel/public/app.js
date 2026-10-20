@@ -67,6 +67,21 @@ const EFF={
   planning_call:['Planlama — sağlayıcı çağrısı sürüyor',''],final_call:['Nihai yanıt — sağlayıcı çağrısı sürüyor',''],executing_call:['Yürütme — sağlayıcı çağrısı sürüyor',''],verifying:['Doğrulanıyor',''],
   planning:['Planlama (çağrılar arasında)',''],executing:['Yürütülüyor',''],final:['Nihai çıktı hazırlanıyor',''],provider_timeout:['Sağlayıcı zaman aşımı','Yedek sağlayıcı/yeniden deneme belirleniyor.'],
   retrying:['Yeniden deneniyor',''],scheduled:['Zamanlandı',''],waiting:['Sırada (bekliyor)',''],waiting_quota:['Kota/sağlayıcı bekleniyor',''],waiting_resources:['Kaynak bekleniyor',''],unknown:['Bilinmiyor','']};
+// Typed BLOCKED reasons (src/providers/interaction.ts): what happened, and what the user should do.
+const BLOCKED_TR={
+  clarification_requested:['Karar/bilgi gerekiyor','Ajan devam edebilmek için sizden bir karar veya bilgi istiyor. Soruyu yanıtlayın (ör. isteği güncelleyin) ve görevi yeniden deneyin.'],
+  agent_blocked:['Ajan engellendi','Ajan, kendi kaldıramayacağı harici bir engel bildirdi. Engeli (erişim, araç, kaynak) giderin ve yeniden deneyin.'],
+  auth_required:['Oturum açılması gerekiyor','Sağlayıcı CLI\'ında yeniden oturum açın (abonelik girişi). Hiçbir şey yeniden denenmedi; API anahtarı kullanılmaz.'],
+  permission_denied:['İzin reddedildi','Sağlayıcı bir araç/izni reddetti. Orkestratör yeni izinleri otomatik vermez: sağlayıcı izin politikasını gözden geçirip yeniden deneyin.'],
+  stalled:['Sağlayıcı takıldı','Sağlayıcı ilerlemeyi bıraktı ve sonlandırıldı. Sağlayıcı CLI\'ını (etkileşimli istem veya takılı araç) kontrol edip yeniden deneyin.'],
+  provider_contract:['Sağlayıcı sözleşmesi ihlali','Sağlayıcı etkileşimsiz çalışma sözleşmesine uymadı (desteklenmeyen CLI sürümü veya bozuk sonuç). CLI\'ı güncelleyin/düzeltin ve yeniden deneyin.'],
+};
+function blockedCard(b){const [title,action]=BLOCKED_TR[b.reason]||[b.reason,b.action||''];
+  return h('div',{class:'card inner'},h('h3',{},'Neden engellendi: '+title),h('p',{},action),
+    b.question?h('p',{},h('b',{},'Ajanın sorusu: '),b.question):null,
+    b.options&&b.options.length?h('ul',{},b.options.map(o=>h('li',{},o))):null,
+    b.effects?h('p',{class:'error'},'Bu düğüm dosyaları değiştirmişti: yeniden denemeden önce dosya durumunu uzlaştırın.'):null,
+    kv([['Sağlayıcı',b.provider?pname(b.provider):'—'],['Düğüm',b.node||'—'],['Kanıt (temizlenmiş)',(b.evidence||[]).join(' · ')||'—']]));}
 const SEVCLS={ok:'ok',info:'run',warn:'warn',bad:'bad'};
 const TRANS={provider_timeout:'zaman aşımı',provider_fallback:'sağlayıcı değişimi',provider_error:'sağlayıcı hatası',task_retry_scheduled:'yeniden deneme planlandı',planning_circuit_breaker:'planlama devre kesici',recovery_paused:'kurtarma: duraklatıldı',node_interrupted:'ajan kesildi'};
 const STAGEICON={done:'✔',pending:'⏳',failed:'✖','n/a':'–'};
@@ -74,6 +89,7 @@ const OUTCOME={completed:'tamam',timeout:'zaman aşımı',failed:'hata',stopped:
 let liveCtx=null;
 function effText(d){const e=d.effective;const [label,det]=EFF[e.code]||[e.code,''];let more=det;
   if(e.code==='failed'||e.code==='blocked')more=e.params.error||'';
+  if(e.code==='blocked'&&e.params.blocked)more=(BLOCKED_TR[e.params.blocked.reason]||[e.params.blocked.reason])[0]+' — '+(e.params.error||'');
   if(e.code==='retrying')more=`Deneme ${e.params.attempt}; ${fmtTime(e.params.nextAt)} civarında`;
   if(e.code==='waiting_quota'||e.code==='waiting_resources')more=(e.params.reason||'')+(e.params.nextAt?` · sonraki kontrol ${fmtTime(e.params.nextAt)}`:'');
   if(e.code==='worker_unavailable')more=`İşçi ${e.params.worker}. Kalıcı durum ${e.params.persisted} (canlı değil).`;
@@ -86,6 +102,7 @@ function renderLive(d){
   const kids=[h('div',{class:'row'},h('h2',{},'Canlı durum'),h('span',{class:'sp'}),workerPill(w)),
     h('div',{class:'row'},h('span',{class:'pill '+(SEVCLS[d.effective.severity]||'unk'),id:'eff-state'},label),h('span',{class:'muted'},more),h('span',{class:'sp'}),h('small',{class:'muted'},'Kalıcı görev durumu: '+d.task.status))];
   if(!w.canProgress)kids.push(h('p',{class:'error'},w.detail));
+  if(d.task.blocked)kids.push(blockedCard(d.task.blocked));
   if(cc){
     const dl=cc.deadlineAt;
     kids.push(h('div',{class:'card inner'},h('h3',{},cc.source==='worker'?'Şu an sağlayıcı çağrısı':'Son kaydedilen çağrı (canlı değil)'),

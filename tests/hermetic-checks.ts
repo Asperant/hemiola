@@ -58,6 +58,10 @@ export function assertRealWorkerWithMockCli(workerPath:string,env:NodeJS.Process
  let text:string;try{text=readFileSync(realpathSync(script),'utf8');}catch{return refuse(`the mock CLI ${script} does not exist`);}
  if(!text.includes(MOCK_MARKER))return refuse(`the mock CLI ${script} is not marked as a mock`);
  if(!realpathSync(script).startsWith(realpathSync(tmpdir())+sep))return refuse('the mock CLI is not inside the temp area');
- if(/spawn\(|exec(File|Sync)?\(/.test(text.replace(/cp\.spawn\('(sleep|sh|setsid)'/g,'').replace(/spawn\('(sleep|sh)'/g,'')))return refuse('the mock CLI may only start sleep/sh helper processes');
+ // The mock CLI may use only fs/child_process/readline, and child_process only to start the harmless helpers below: it can never launch a real provider or reach the network.
+ for(const m of text.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g))if(!['fs','child_process','readline'].includes(m[1]!))return refuse(`the mock CLI requires "${m[1]}"`);
+ if(/\bimport\b|\bimport\(/.test(text.replace(/\/\/.*$/gm,'')))return refuse('the mock CLI must not import modules');
+ if((text.match(/child_process/g)||[]).length!==1)return refuse('the mock CLI must reference child_process exactly once (its require)');
+ for(const c of text.matchAll(/\bcp\.(\w+)\(\s*(?:(['"])([^'"]*)\2)?/g)){if(c[1]!=='spawn'||!['sleep','sh','setsid'].includes(c[3]??''))return refuse(`the mock CLI starts ${c[1]}(${c[3]??'?'}), which is not an allowed helper`);}
  for(const b of Object.values(PROVIDER_BINARIES)){let t='';try{t=readFileSync(join(mockBin,b),'utf8');}catch{return refuse(`the stub for ${b} is missing`);}if(!t.includes(MOCK_MARKER))return refuse(`the stub for ${b} is not a marked mock`);}
 }

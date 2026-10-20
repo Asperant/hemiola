@@ -4,12 +4,16 @@ import {join} from 'node:path';
 import {providerCommand} from '../providers/provider-command.js';
 import {command} from '../security.js';
 import type {Provider} from '../quota/cclimits-adapter.js';
+import {checkContract,type ContractResult} from '../providers/contract.js';
 /** Verified CLI-provided facts about one model (never guessed): description text, per-model reasoning levels, catalog priority. */
 export type ModelMeta={description?:string;efforts?:string[];priority?:number};
-export type Capability={provider:Provider;available:boolean;version:string;efforts:string[];models:string[];fullAccess:boolean;health:'healthy'|'unknown'|'unavailable';metadata?:Record<string,ModelMeta>};
-export async function discover(provider:Provider,overrideCommand?:string):Promise<Capability>{
- const bin=overrideCommand||providerCommand(provider);
- const [version,help]=await Promise.all([command(bin,['--version']),command(bin,['--help'])]);
+export type Capability={provider:Provider;available:boolean;version:string;efforts:string[];models:string[];fullAccess:boolean;health:'healthy'|'unknown'|'unavailable';metadata?:Record<string,ModelMeta>;/** Result of the local non-interactive contract check (absent when not checked). */contract?:ContractResult;/** Why the provider is unavailable when that is a contract failure (`provider_contract: ...`). */reason?:string};
+export type ContractMode='off'|'warn'|'enforce';
+/** `opts.contract`: 'off' (default for programmatic callers) skips the check; 'warn' records it; 'enforce' marks a provider that definitely lacks what the orchestrator launches it with as unavailable. Only `--version`/`--help` are run: no model call, no credentials. */
+export async function discover(provider:Provider,overrideCommand?:string,opts:{contract?:ContractMode}={}):Promise<Capability>{
+ const bin=overrideCommand||providerCommand(provider);const mode=opts.contract??'off';
+ // help text is read raw (byte-exact): redaction would mangle flags such as --ask-for-approval
+ const [version,help,execHelp]=await Promise.all([command(bin,['--version']),command(bin,['--help'],undefined,15000,undefined,true),mode!=='off'&&provider==='codex'?command(bin,['exec','--help'],undefined,15000,undefined,true):Promise.resolve(null)]);
  let health:Capability['health']=version.ok?'unknown':'unavailable';
  if(provider==='codex'){const r=await command(bin,['login','status']);health=r.ok&&/ChatGPT/i.test(r.stdout+r.stderr)?'healthy':'unavailable';}
  if(provider==='claude'){const r=await command(bin,['auth','status','--json']);try{const auth=JSON.parse(r.stdout);health=auth.loggedIn&&auth.authMethod==='claude.ai'?'healthy':'unavailable';}catch{health='unknown';}}
@@ -20,5 +24,7 @@ export async function discover(provider:Provider,overrideCommand?:string):Promis
  if(provider==='antigravity'){const r=await command(bin,['models']);if(r.ok){models=[...r.stdout.matchAll(/\b(?:gemini|claude|gpt)-[a-z0-9.]+(?:-[a-z0-9.]+)*/g)].map(m=>m[0]);for(const line of r.stdout.split('\n')){const [id,label]=line.split('\t');if(id&&label&&models.includes(id.trim()))metadata[id.trim()]={description:label.trim().slice(0,120)};}health='healthy';}}
  // Runtime provider defaults are valid fallback; no guessed model id is sent.
  const helpText=help.stdout+help.stderr;const efforts=helpText.includes('--effort')?['low','medium','high']:provider==='codex'?['low','medium','high']:[];
- return {provider,available:version.ok,version:version.stdout.trim().slice(0,120),efforts,models:[...new Set(models)],metadata,fullAccess:helpText.includes(provider==='codex'?'danger-full-access':'--dangerously-skip-permissions'),health};
+ const contract=mode==='off'||!version.ok?undefined:checkContract(provider,{version:version.stdout,help:helpText,execHelp:execHelp?execHelp.stdout+execHelp.stderr:undefined});
+ const broken=mode==='enforce'&&contract?.ok===false;
+ return {provider,available:version.ok&&!broken,version:version.stdout.trim().slice(0,120),efforts,models:[...new Set(models)],metadata,fullAccess:helpText.includes(provider==='codex'?'danger-full-access':'--dangerously-skip-permissions'),health,...(contract?{contract}:{}),...(broken?{reason:'provider_contract: '+contract!.problems.join('; ').slice(0,300)}:{})};
 }

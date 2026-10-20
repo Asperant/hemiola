@@ -32,7 +32,7 @@ export function controlTask(store:Store,id:string,action:string){
  }
  if(action==='retry'){
   if(!['BLOCKED','FAILED'].includes(s))throw new ControlError('Yalnızca engellenmiş/başarısız görev yeniden denenebilir.');
-  store.patch(id,'READY',{...JSON.parse(task.payload),reconciledByUserAt:Date.now()});return {status:'READY',applied:true};
+  store.patch(id,'READY',{...JSON.parse(task.payload),reconciledByUserAt:Date.now(),blocked:undefined});return {status:'READY',applied:true};
  }
  if(action==='cancel'){
   if([...NOT_EXECUTING,'PAUSED','BLOCKED'].includes(s)){if(!store.transition(id,[...NOT_EXECUTING,'PAUSED','BLOCKED'],'CANCELLED'))throw new ControlError('Görev durumu değişti; yenileyin.');return {status:'CANCELLED',applied:true};}
