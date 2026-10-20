@@ -146,4 +146,4 @@ RB-1 (misleading termination text; watchdog on by default without containment), 
 
 ## 10. Commit
 
-See `git log feat/sandbox-phase1`: `419660bda60cc7d30076ccbd7cccccdabc2c01ca`.
+See `git log feat/sandbox-phase1`: `419660bda60cc7d30076ccbd7cccccdabc2c01ca` (implementation); release-blocker fixes: `173eb834bf5c8cded6203a7ffcd654ad737f947f`.
