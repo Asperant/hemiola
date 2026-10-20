@@ -5,7 +5,7 @@ import {isAbsolute,join,relative,sep} from 'node:path';
 import {parseScope,compile,covers as scopeCovers,overlap,scopesOverlap,segMatches,type Compiled,type Seg} from '../scope-pattern.js';
 
 /** A write/read claim of a node on part of the project tree. `path` is project-root-relative (posix), '*' = the whole project. */
-export type Claim={path:string;/** Scheduling lock only: conflicts with every other write/read claim, never grants file access. */exclusive:boolean;/** The scope cannot safely authorize any file access. */unsafe?:boolean;note?:string;/** The compiled scope (literal or bounded pattern) every authorization, ownership and overlap decision uses; absent = parsed from `path`. */scope?:Compiled};
+export type Claim={path:string;/** Scheduling lock only: conflicts with every other write/read claim, never grants file access. */exclusive:boolean;/** The scope cannot safely authorize any file access. */unsafe?:boolean;note?:string;/** The compiled scope (literal or bounded pattern) every authorization, ownership and overlap decision uses; absent = parsed from `path`. */scope?:Compiled;/** Project-relative marker-excluded directories (pyvenv.cfg / signed CACHEDIR.TAG) found inside this wildcard claim's authorized area: the manifest does not track their content, so the claim does not cover it (the marker file itself stays covered). Claim-level bookkeeping, not isolation. */untracked?:string[]};
 export const overlapsPath=(a:string,b:string)=>scopesOverlap(a,b);
 const lits=(parts:string[]):Seg[]=>parts.map(t=>({k:'lit',t}) as Seg);
 const segText=(g:Seg)=>g.k==='any'?'**':g.t;
@@ -53,13 +53,15 @@ export function canonicalClaim(root:string,scope:string,prefix=''):Claim{
  *  - excluded areas INSIDE the authorized subtree are inspected for links that leave the project or dangle (an agent told it may write there could be
  *    sent out of the project), except the EXEMPT ones: virtualenvs (`.venv`, `pyvenv.cfg`: interpreter links out of the project are inherent) and
  *    `node_modules` (dependency trees: very large, legitimately link out via npm link / pnpm). Nothing inside exempt directories is inspected;
- *  - a literal prefix that resolves into an excluded area makes the scope unsafe (canonicalClaim).
+ *  - a literal prefix that resolves into an excluded area makes the scope unsafe (canonicalClaim);
+ *  - when `untracked` is given, every marker-excluded directory met inside the walked area is appended to it (the caller attaches it to the claim, so covers()
+ *    agrees with the manifest: tracked marker files stay covered, their directory's content is not claimed).
  * Manifest exclusion is NOT filesystem isolation: nothing here stops an agent from writing to an exempt or excluded directory, or through a link created or
  * retargeted after the check. Bounds: `limit` (default: the fingerprint file limit, which already stops tasks on larger projects) for files/links and,
  * separately, for directories, counted separately for tracked and excluded areas. Exceeding it, or failing to list a directory, REFUSES the scope.
  * Returns a diagnostic, or null. Point-in-time (TOCTOU) and not OS isolation.
  */
-export function patternSymlinkProblem(root:string,claim:Claim,limit:number=DEFAULT_FINGERPRINT_LIMITS.maxFiles):string|null{
+export function patternSymlinkProblem(root:string,claim:Claim,limit:number=DEFAULT_FINGERPRINT_LIMITS.maxFiles,untracked?:string[]):string|null{
  const sc=claim.scope;if(!sc||!sc.pattern||claim.unsafe)return null;
  let realRoot:string;try{realRoot=realpathSync(root);}catch{return 'project root cannot be resolved safely';}
  const segs=sc.segs;let k=0;while(k<segs.length&&segs[k]!.k==='lit')k++;
@@ -109,6 +111,10 @@ export function patternSymlinkProblem(root:string,claim:Claim,limit:number=DEFAU
   try{entries=readdirSync(join(realRoot,dir),{withFileTypes:true});}catch(err){if((err as NodeJS.ErrnoException).code==='ENOENT'||(err as NodeJS.ErrnoException).code==='ENOTDIR')continue;return `directory ${dir||'.'} cannot be listed safely; symlinks under it cannot be verified`;}
   if(dir){
    const m=markerKind(join(realRoot,dir),entries);
+   if(m&&s!==XSUBTREE&&untracked&&!untracked.includes(dir)){// the manifest does not track this directory's content: remember it so the claim does not cover it
+    if(untracked.length>=MAX_UNTRACKED_DIRS)return `more than ${MAX_UNTRACKED_DIRS} marker-excluded directories under the directories this pattern can reach; the untracked areas cannot be listed`;
+    untracked.push(dir);
+   }
    if(m==='virtualenv')continue;// exempt: interpreter links out of the project are inherent
    if(m==='cache-dir'&&s!==XSUBTREE){stack.push([dir,XSUBTREE]);continue;}// untracked, but inspected for links out of the project
   }
@@ -156,6 +162,10 @@ export function patternSymlinkProblem(root:string,claim:Claim,limit:number=DEFAU
  }
  return null;
 }
+const MARKER_FILES=new Set(['pyvenv.cfg','CACHEDIR.TAG']);
+/** Is `path` inside one of the marker-excluded directories `dirs`, other than their marker file (which the manifest does track)? */
+export const untrackedPath=(dirs:readonly string[]|undefined,path:string)=>!!dirs?.some(d=>path.startsWith(d+'/')&&!MARKER_FILES.has(path.slice(d.length+1)));
+const MAX_UNTRACKED_DIRS=1000;
 export const claimsOverlap=(a:Claim,b:Claim)=>{
  if(a.exclusive||b.exclusive)return true;
  const x=scopeOf(a),y=scopeOf(b);return !x||!y||overlap(x,y);
@@ -192,7 +202,7 @@ export type Violation=Change&{/** nodes that could have produced the change; emp
 export type SettleReport={accepted:Change[];deferred:Change[];violations:Violation[];ambiguous:boolean};
 
 export const diffManifests=(a:Manifest,b:Manifest):Change[]=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]!==b[p]).sort().map(p=>({path:p,change:a[p]===undefined?'added' as const:b[p]===undefined?'deleted' as const:'modified' as const}));
-const covers=(c:Claim,path:string)=>{if(c.unsafe)return false;const sc=scopeOf(c);return !!sc&&scopeCovers(sc,path);};
+const covers=(c:Claim,path:string)=>{if(c.unsafe)return false;const sc=scopeOf(c);return !!sc&&scopeCovers(sc,path)&&!untrackedPath(c.untracked,path);};
 
 /**
  * Accepted project state shared by concurrently running nodes. A global before/after comparison cannot tell WHICH node (or which

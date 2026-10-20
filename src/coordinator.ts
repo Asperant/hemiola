@@ -31,7 +31,7 @@ import {analyzePlan,type PNode} from './adaptive/plan-quality.js';
 import {classifyFailure,nextBoost,isCapabilityEvidence,NO_BOOST,type Boost} from './adaptive/escalation.js';
 import {ProviderCapacity,classifyProviderFailure,explainPressure} from './adaptive/provider-capacity.js';
 import {parseScope,covers as scopeCovers,type Compiled} from './scope-pattern.js';
-import {canonicalClaim,patternSymlinkProblem} from './adaptive/scopes.js';
+import {canonicalClaim,patternSymlinkProblem,untrackedPath} from './adaptive/scopes.js';
 import {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord} from './adaptive/violations.js';
 export {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord};
 export class Deferred extends Error{}
@@ -300,14 +300,19 @@ export class Coordinator {
  private projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd),this.fpLimits);}
  /** Records once per task which parts of the project the integrity fingerprint covers and which directories it excludes (and why), so a protection gap is never silent. */
  /** Batch mode has no per-claim scheduler, so wildcard scopes get the adaptive checks up front: unparseable patterns and patterns that would traverse (or end at) a symlink block the task before any agent runs. Literal scopes are unchanged. */
- private assertSafePatternScopes(task:Task,batch:any[]){
-  const root=projectRoot(task.cwd);const prefix=relative(root,realpathSync(task.cwd));
+ private assertSafePatternScopes(task:Task,batch:any[]):Map<string,string[]>{
+  const root=projectRoot(task.cwd);const prefix=relative(root,realpathSync(task.cwd));const untracked=new Map<string,string[]>();
   for(const n of batch){if(n.readOnly)continue;for(const s of (n.scopes as string[])){
    const p=parseScope(s,{prefix});if(!p.ok)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${s}: ${p.reason}; automatic execution and commit blocked; reconciliation required`);
    if(!p.scope.pattern)continue;
-   const claim=canonicalClaim(root,s,prefix);const problem=claim.unsafe?claim.note:patternSymlinkProblem(root,claim,this.config.fingerprintMaxFiles);
+   const claim=canonicalClaim(root,s,prefix);const dirs:string[]=[];const problem=claim.unsafe?claim.note:patternSymlinkProblem(root,claim,this.config.fingerprintMaxFiles,dirs);
    if(problem)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${s}: ${problem}; automatic execution and commit blocked; reconciliation required`);
-  }}
+   if(dirs.length)untracked.set(n.key+'\0'+s,dirs);// per wildcard scope: another scope of the node cannot re-authorize these directories
+  }
+   const all=[...new Set((n.scopes as string[]).flatMap(s=>untracked.get(n.key+'\0'+s)??[]))].sort();
+   if(all.length)this.store.event(task.id,'scope_untracked_areas',{node:n.key,dirs:all.slice(0,20),total:all.length,note:'marker-excluded (pyvenv.cfg / signed CACHEDIR.TAG) directories inside the authorized area are not tracked by the project manifest and are not covered by the scope; their content can still be written (no OS isolation) and changes there are not detected'});
+  }
+  return untracked;
  }
  private noteFingerprintScope(task:Task){
   const rep=lastManifestReport(projectRoot(task.cwd));if(!rep||this.store.events(task.id).some((e:any)=>e.type==='project_fingerprint_scope'))return;
@@ -522,7 +527,7 @@ export class Coordinator {
       this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:plan.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,uncertain,this.config.quotaWeeklyStopPercent));return;
      }
      const batch=readyNodes(nodes,plan.slots);
-     this.assertSafePatternScopes(task,batch);
+     const untracked=this.assertSafePatternScopes(task,batch);
      const beforeBatch=manifest(projectRoot(task.cwd),this.fpLimits);this.store.event(task.id,'batch_scheduled',{slots:plan.slots,nodes:batch.map(n=>n.key),parallelism:{limiting:plan.limiting,reason:plan.reason,resourceSlots:plan.resourceSlots,quotaSlots:plan.quotaSlots,providerSlots:plan.providerSlots,measurements:plan.measurements}});
      const outcomes=await Promise.allSettled(batch.map(async node=>{
       node.status='RUNNING';node.attempts++;this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution',node:node.key});
@@ -530,9 +535,9 @@ export class Coordinator {
       const prompt=this.nodePrompt(task,node,nodes,toolNotes);
       const before=this.projectFingerprint(task.cwd);try{const result=await this.invoke(task,prompt,node,'node');if(node.readOnly&&this.projectFingerprint(task.cwd)!==before)throw new Error('Read-only node modified files');/* The provider answered: the node stays RUNNING (result kept) until the whole batch passes the scope check below. */node.result=result.text;this.store.db.transaction(()=>{this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution',node:node.key,sessionId:result.sessionId});})();}catch(e){node.status='READY';this.store.saveNode(task.id,node);throw e;}
      }));
-     const afterBatch=manifest(projectRoot(task.cwd),this.fpLimits);const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const compiled:(Compiled|null)[]=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>{const c=parseScope(s,{prefix:scopePrefix});return c.ok?c.scope:null;}));// literal or bounded-pattern scopes, shared with the adaptive ledger; an unparseable scope authorizes nothing
-     const allowed=compiled.map(c=>c?(c.segs.length?c.segs.map(g=>g.k==='any'?'**':g.t).join('/'):'*'):'[invalid scope]');
-     const outside=changed.filter(p=>!compiled.some(c=>c!==null&&scopeCovers(c,p)));
+     const afterBatch=manifest(projectRoot(task.cwd),this.fpLimits);const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const compiled:{c:Compiled|null;u:string[]|undefined}[]=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>{const c=parseScope(s,{prefix:scopePrefix});return {c:c.ok?c.scope:null,u:untracked.get(n.key+'\0'+s)};}));// literal or bounded-pattern scopes, shared with the adaptive ledger; an unparseable scope authorizes nothing; a wildcard scope does not cover its marker-excluded directories
+     const allowed=compiled.map(({c})=>c?(c.segs.length?c.segs.map(g=>g.k==='any'?'**':g.t).join('/'):'*'):'[invalid scope]');
+     const outside=changed.filter(p=>!compiled.some(({c,u})=>c!==null&&scopeCovers(c,p)&&!untrackedPath(u,p)));
      // Batch acceptance: only nodes whose provider call succeeded AND whose batch passed the scope check become COMPLETED (nodes of an earlier accepted batch are untouched).
      const answered=batch.filter((_,i)=>outcomes[i]?.status==='fulfilled');
      if(outside.length){

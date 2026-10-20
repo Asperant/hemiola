@@ -441,3 +441,86 @@ test('batch: a link into an excluded area blocks before any agent runs; a plain 
  ok.after.node=(_p,cwd)=>w(cwd,'src/pkgOne/new.py','ok');const id2=ok.store.submit('write',ok.cwd);await ok.coordinator.tick();
  assert.equal(ok.store.get(id2)!.status,'COMPLETED',JSON.parse(ok.store.get(id2)!.payload).error);
 });
+
+// ---------------------------------------------------------------- audit finding 3: marker-excluded directories (pyvenv.cfg / signed CACHEDIR.TAG)
+// covers() is lexical, the manifest is not: it excludes the CONTENT of a directory holding pyvenv.cfg or a signed CACHEDIR.TAG. Wildcard claims therefore carry the
+// marker-excluded directories found inside their authorized area (pre-dispatch walk) and do not cover them (the marker file itself is tracked and stays covered).
+const markerWorld=(t:any,marker:'pyvenv.cfg'|'CACHEDIR.TAG',content:string)=>{
+ const root=tmp(t,'scope-marker-');w(root,`src/pkgOne/build-env/${marker}`,content);w(root,'src/pkgOne/build-env/lib/example.py','v1');w(root,'src/pkgOne/ok.py','v1');return root;
+};
+const collect=(root:string,scopeStr:string)=>{const claim=canonicalClaim(root,scopeStr);const untracked:string[]=[];const p=patternSymlinkProblem(root,claim,undefined,untracked);return {claim,untracked,p};};
+const withUntracked=(c:ReturnType<typeof canonicalClaim>,u:string[])=>({...c,untracked:u});
+test('marker case: a pyvenv.cfg or signed CACHEDIR.TAG directory inside src/pkg* is collected and no longer covered; its marker file stays covered',t=>{
+ for(const [marker,content] of [['pyvenv.cfg',''],['CACHEDIR.TAG',SIG]] as const){
+  const root=markerWorld(t,marker,content);const {claim,untracked,p}=collect(root,'src/pkg*');
+  assert.equal(p,null,marker+': still a legitimate scope (not refused)');assert.deepEqual(untracked,['src/pkgOne/build-env'],marker);
+  const m0=manifest(root);assert.ok(!('src/pkgOne/build-env/lib/example.py' in m0),'the manifest excludes the content');assert.ok(`src/pkgOne/build-env/${marker}` in m0,'but tracks the marker file');
+  // ledger: claim-level exclusion agrees with the manifest
+  const c=withUntracked(claim,untracked);
+  const rep=new Ledger({}).settle({'src/pkgOne/ok.py':'1',[`src/pkgOne/build-env/${marker}`]:'2','src/pkgOne/build-env/lib/example.py':'3'},[{key:'w',write:true,claims:[c],startedAt:0}],'w');
+  assert.deepEqual(rep.accepted.map(x=>x.path),['src/pkgOne/build-env/'+marker,'src/pkgOne/ok.py'].sort());assert.deepEqual(rep.violations.map(v=>[v.path,v.reason]),[['src/pkgOne/build-env/lib/example.py','outside_all_claims']],marker+': never silently authorized');
+  // removing the marker exposes the content to the manifest: fail closed
+  rmSync(join(root,'src','pkgOne','build-env',marker));const m1=manifest(root);
+  const rep2=new Ledger(m0).settle(m1,[{key:'w',write:true,claims:[c],startedAt:0}],'w');
+  assert.deepEqual(rep2.violations.map(v=>v.path),['src/pkgOne/build-env/lib/example.py'],marker+': exposed content is a violation');
+ }
+});
+test('marker case controls: an UNSIGNED CACHEDIR.TAG directory is tracked and stays authorized; ordinary scopes and literal scopes are unchanged',t=>{
+ const root=markerWorld(t,'CACHEDIR.TAG','not the signature');const {claim,untracked,p}=collect(root,'src/pkg*');
+ assert.equal(p,null);assert.deepEqual(untracked,[]);assert.equal(covers(claim.scope!,'src/pkgOne/build-env/lib/example.py'),true);
+ assert.ok('src/pkgOne/build-env/lib/example.py' in manifest(root),'tracked by the manifest');
+ // a literal scope naming the marker directory keeps its historical meaning (no claim-level exclusion exists for literals)
+ const r2=markerWorld(t,'pyvenv.cfg','');const lit=canonicalClaim(r2,'src/pkgOne/build-env');
+ assert.equal(patternSymlinkProblem(r2,lit,undefined,[]),null);assert.equal(covers(lit.scope!,'src/pkgOne/build-env/lib/example.py'),true);
+ assert.equal(collect(r2,'src/pkgOne/ok.*').untracked.length,0,'a pattern that does not reach the marker directory records nothing');
+});
+test('marker case: collected in every walk mode (** matches, nested, once per directory) and not for directories already excluded by name',t=>{
+ const root=tmp(t,'scope-marker2-');w(root,'src/a/env/pyvenv.cfg');w(root,'src/a/env/lib/x.py');w(root,'src/b/c/tool/CACHEDIR.TAG',SIG);w(root,'src/b/c/tool/obj.o');w(root,'src/b/.cache/deep/pyvenv.cfg');w(root,'src/b/ok.py');
+ assert.deepEqual(collect(root,'src/**/x.py').untracked.sort(),['src/a/env','src/b/c/tool'].sort(),'** walk');
+ assert.deepEqual(collect(root,'src/*').untracked.sort(),['src/a/env','src/b/c/tool'].sort(),'subtree walk; the pyvenv.cfg under .cache is inside a name-excluded directory and needs no entry');
+ const {claim,untracked}=collect(root,'src/*');const c=withUntracked(claim,untracked);
+ for(const [p,expected] of [['src/a/env/lib/x.py',false],['src/a/env/pyvenv.cfg',true],['src/b/c/tool/obj.o',false],['src/b/c/tool/CACHEDIR.TAG',true],['src/b/ok.py',true],['src/a/other.py',true],['src/a/env2/f.py',true]] as const){
+  const rep=new Ledger({}).settle({[p]:'1'},[{key:'w',write:true,claims:[c],startedAt:0}],'w');assert.equal(rep.accepted.length===1,expected,p);
+ }
+});
+test('adaptive: files in a marker-excluded directory are untracked (event records it); ordinary work completes; removing the marker is BLOCKED',async t=>{
+ const nodes=[node('w',{scopes:['src/pkg*']})];
+ const setup=(cwd:string)=>{w(cwd,'src/pkgOne/build-env/pyvenv.cfg');w(cwd,'src/pkgOne/build-env/lib/example.py','v1');w(cwd,'src/pkgOne/ok.py','v1');};
+ const ok=arig(t,{nodes,setup,onNode:(_g,cwd)=>{w(cwd,'src/pkgOne/ok.py','v2');w(cwd,'src/pkgOne/build-env/lib/example.py','v2-untracked');}});
+ const a=ok.run();await a.done;
+ assert.equal(ok.store.get(a.id)!.status,'COMPLETED',ok.payload(a.id).error);
+ const ev=ok.events(a.id,'scope_untracked_areas');assert.ok(ev.length>=1);assert.deepEqual(ev[0].dirs,['src/pkgOne/build-env']);assert.equal(ev[0].node,'w');
+ const bad=arig(t,{git:true,nodes,setup,onNode:(_g,cwd)=>{rmSync(join(cwd,'src','pkgOne','build-env','pyvenv.cfg'));}});
+ const b=bad.run();await b.done;
+ assert.equal(bad.store.get(b.id)!.status,'BLOCKED');assert.deepEqual(bad.events(b.id,'scope_violation')[0].files.map((f:any)=>f.path),['src/pkgOne/build-env/lib/example.py']);
+});
+test('batch: the same marker semantics, event and fail-closed behaviour',async t=>{
+ const mk=(write:(cwd:string)=>void)=>{const h=harness(t,{nodes:[{key:'write',goal:'write',scopes:['src/pkg*'],readOnly:false,kind:'code',complexity:2}],cwdSetup:cwd=>{w(cwd,'src/pkgOne/build-env/pyvenv.cfg');w(cwd,'src/pkgOne/build-env/lib/example.py','v1');w(cwd,'src/pkgOne/ok.py','v1');}});h.after.node=(_p,cwd)=>write(cwd);return h;};
+ const ok=mk(cwd=>{w(cwd,'src/pkgOne/ok.py','v2');w(cwd,'src/pkgOne/build-env/lib/example.py','v2-untracked');});
+ const a=ok.store.submit('write',ok.cwd);await ok.coordinator.tick();
+ assert.equal(ok.store.get(a)!.status,'COMPLETED',JSON.parse(ok.store.get(a)!.payload).error);
+ const ev=ok.store.events(a).filter((e:any)=>e.type==='scope_untracked_areas').map((e:any)=>JSON.parse(e.payload));assert.deepEqual(ev[0].dirs,['src/pkgOne/build-env']);
+ const bad=mk(cwd=>rmSync(join(cwd,'src','pkgOne','build-env','pyvenv.cfg')));const b=bad.store.submit('write',bad.cwd);await bad.coordinator.tick();
+ assert.equal(bad.store.get(b)!.status,'BLOCKED');
+ assert.deepEqual(bad.store.events(b).filter((e:any)=>e.type==='scope_violation').map((e:any)=>JSON.parse(e.payload))[0].files.map((f:any)=>f.path),['src/pkgOne/build-env/lib/example.py']);
+});
+test('marker case: several overlapping wildcard claims cannot re-authorize an excluded area; a scope that names it is refused; an explicit literal scope keeps its historical meaning',async t=>{
+ const root=markerWorld(t,'pyvenv.cfg','');const scopes=['src/pkg*','src/pkgOne/*/lib','src/p*/b*/lib/*'];
+ const claims=scopes.map(s=>{const {claim,untracked,p}=collect(root,s);assert.equal(p,null,s);assert.deepEqual(untracked,['src/pkgOne/build-env'],s+': each claim records the excluded directory itself');return withUntracked(claim,untracked);});
+ const exposed={'src/pkgOne/build-env/lib/example.py':'x','src/pkgOne/build-env/lib/sub/y.py':'y','src/pkgOne/ok.py':'z'};
+ const rep=new Ledger({}).settle(exposed,[{key:'w',write:true,claims,startedAt:0}],'w');
+ assert.deepEqual(rep.accepted.map(c=>c.path),['src/pkgOne/ok.py']);assert.deepEqual(rep.violations.map(v=>v.path).sort(),['src/pkgOne/build-env/lib/example.py','src/pkgOne/build-env/lib/sub/y.py']);
+ // a scope whose literal part is already inside the marker directory is refused outright (never silently narrowed)
+ assert.match(patternSymlinkProblem(root,canonicalClaim(root,'src/pkgOne/build-env/lib/*.py'))!,/scope resolves into src\/pkgOne\/build-env \(virtualenv\)/);
+ // another NODE's claims are independent: ownership comes from each claim's own coverage
+ const other=canonicalClaim(root,'src/pkgTwo/*.py');const r2=new Ledger({}).settle(exposed,[{key:'w',write:true,claims,startedAt:0},{key:'o',write:true,claims:[other],startedAt:0}],'w');
+ assert.deepEqual(r2.violations.map(v=>v.path).sort(),['src/pkgOne/build-env/lib/example.py','src/pkgOne/build-env/lib/sub/y.py'],'a second writer does not make the excluded content owned');
+ // explicit literal scope (unchanged semantics): naming the directory is a deliberate choice and covers it lexically
+ const lit=canonicalClaim(root,'src/pkgOne/build-env');
+ assert.equal(new Ledger({}).settle({'src/pkgOne/build-env/lib/example.py':'x'},[{key:'w',write:true,claims:[...claims,lit],startedAt:0}],'w').violations.length,0);
+ // adaptive end to end with all three claims: removing the marker is BLOCKED
+ const nodes=[node('w',{scopes})];
+ const r=arig(t,{git:true,nodes,setup:cwd=>{w(cwd,'src/pkgOne/build-env/pyvenv.cfg');w(cwd,'src/pkgOne/build-env/lib/example.py','v1');w(cwd,'src/pkgOne/build-env/lib/sub/y.py','y');w(cwd,'src/pkgOne/ok.py','v1');},onNode:(_g,cwd)=>{rmSync(join(cwd,'src','pkgOne','build-env','pyvenv.cfg'));}});
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');
+ assert.deepEqual(r.events(id,'scope_violation')[0].files.map((f:any)=>f.path),['src/pkgOne/build-env/lib/example.py','src/pkgOne/build-env/lib/sub/y.py']);
+});

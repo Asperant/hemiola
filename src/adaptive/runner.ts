@@ -55,14 +55,21 @@ export class AdaptiveRunner{
 
  private payload(){return JSON.parse(this.env.store.get(this.env.task.id)!.payload);}
  /** A read-only node without scopes reads whatever it needs: for SCHEDULING it takes a shared whole-project read claim (waits for writers, runs beside other readers). It grants no write access and adds nothing to the expansion envelope. */
- private claimsOf=(n:Pick<RNode,'scopes'|'readOnly'>):Claim[]=>n.scopes.length===0&&n.readOnly?[canonicalClaim(this.env.root,'*',this.env.scopePrefix||'')]:n.scopes.map(s=>canonicalClaim(this.env.root,s,this.env.scopePrefix||''));
+ /** Marker-excluded directories found in each node's wildcard scopes by the last pre-dispatch inspection (node key -> scope -> directories). */
+ private untracked=new Map<string,Map<string,string[]>>();private untrackedSeen=new Map<string,string>();
+ private claimsOf=(n:Pick<RNode,'key'|'scopes'|'readOnly'>):Claim[]=>n.scopes.length===0&&n.readOnly?[canonicalClaim(this.env.root,'*',this.env.scopePrefix||'')]:n.scopes.map(s=>{const claim=canonicalClaim(this.env.root,s,this.env.scopePrefix||'');const u=this.untracked.get(n.key)?.get(s);return u?.length?{...claim,untracked:u}:claim;});
  private assertSafeScopes(n:Pick<RNode,'key'|'scopes'|'readOnly'>){
   if(n.scopes.length===0&&!n.readOnly)throw new IncompleteWork(`Node ${n.key} has no file scopes and is not read-only; automatic execution blocked; reconciliation required`);
+  const found=new Map<string,string[]>();
   for(const scope of n.scopes){const claim=canonicalClaim(this.env.root,scope,this.env.scopePrefix||'');
    if(claim.unsafe)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${scope}: ${claim.note??'scope cannot be resolved safely'}; automatic execution and commit blocked; reconciliation required`);
-   const link=patternSymlinkProblem(this.env.root,claim,this.env.config.fingerprintMaxFiles);
+   const dirs:string[]=[];const link=patternSymlinkProblem(this.env.root,claim,this.env.config.fingerprintMaxFiles,dirs);
    if(link)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${scope}: ${link}; automatic execution and commit blocked; reconciliation required`);
+   if(dirs.length)found.set(scope,dirs);
   }
+  this.untracked.set(n.key,found);// each wildcard claim keeps its OWN list, so an overlapping claim of the same node can never re-authorize an excluded area
+  const all=dedupe([...found.values()].flat()).sort();const sig=JSON.stringify(all);
+  if(all.length&&this.untrackedSeen.get(n.key)!==sig){this.untrackedSeen.set(n.key,sig);this.env.store.event(this.env.task.id,'scope_untracked_areas',{node:n.key,dirs:all.slice(0,20),total:all.length,note:'marker-excluded (pyvenv.cfg / signed CACHEDIR.TAG) directories inside the authorized area are not tracked by the project manifest and are not covered by the scope; their content can still be written (no OS isolation) and changes there are not detected'});}
  }
  private budget():string|null{
   const e=this.env,c=e.config;const st=this.payload().adaptive?.startedAt??e.now();

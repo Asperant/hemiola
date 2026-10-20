@@ -72,7 +72,7 @@ dangling / bound; plan, `continuationScopes` and expansion envelopes; batch sche
 writes `BLOCKED`, overlapping serialised and disjoint parallel, unsafe persisted patterns and symlink traversal blocked before any call, envelope
 enforcement); batch end-to-end (authorized, `BLOCKED`, symlink traversal blocked before any call).
 
-Full run after the second audit fix: `npm test` = build (`tsc`) + 596 tests, 596 pass, 0 fail; typecheck and build clean (history: 553 existing, +25 feature, +11 first audit fix, +7 second audit fix net).
+Full run after the third audit fix: `npm test` = build (`tsc`) + 602 tests, 602 pass, 0 fail; typecheck and build clean (history: 553 existing, +25 feature, +11 first audit fix, +7 second, +6 third).
 
 ## Deployment status
 
@@ -150,3 +150,26 @@ Three different things, kept apart:
 **Tests added (8, `tests/scope-patterns.test.ts`; 7 fail on `899d0b1`, the exempt-directory test documents unchanged behaviour):** case 1 for every excluded kind (`.venv`, `node_modules`, `.cache`, `.git`, a `pyvenv.cfg` directory, a signed cache directory) plus the final-match form and the tracked-link control; case 2 for `.cache`, `.git` and a signed cache with escaping and dangling links, and an excluded name that is itself a link out; exempt `.venv` / `pyvenv.cfg` / `node_modules` contents (including a cache nested in `node_modules`); `covers()` vs ledger vs real `manifest()` agreement, literal scopes unchanged; literal-prefix alias into an excluded area (pattern refused, literal alias unchanged, non-existent prefix allowed); separate budget for excluded areas; adaptive (both cases) and batch BLOCKED before any provider call, with an ordinary tracked link still completing.
 
 Full run: `npm test` = build + 596 tests, 596 pass, 0 fail; typecheck and build clean. Inspection of 200 000 files / 2 000 directories still takes ~80 ms.
+
+## Marker-excluded directories: claim-level exclusion (third audit finding)
+
+**Finding (reproduced on `b00550b`).** `src/pkg*` with `src/pkgOne/build-env/{pyvenv.cfg,lib/example.py}` (and the same with a signed `CACHEDIR.TAG`): `canonicalClaim`
+safe, `patternSymlinkProblem` `null`, `covers(.../example.py)` `true`, but `manifest()` excludes the file, so modifying it produced neither an accepted change nor a
+violation. An unsigned `CACHEDIR.TAG` directory is tracked and behaved correctly (control).
+
+**Root cause.** `covers()` is purely lexical. Protected *names* (`.venv`, `node_modules`, `.git`, `.cache`) can be excluded lexically (previous fix), but a marker
+exclusion depends on filesystem state (a `pyvenv.cfg` or a signed `CACHEDIR.TAG` being present), which a path string cannot reveal. Authorization and manifest
+coverage therefore disagreed for those directories.
+
+**Correction (decision recorded: do not refuse such scopes; exclude from the claim and make it visible).**
+
+* The pre-dispatch walk (`patternSymlinkProblem`, new optional collector argument) records every marker-excluded directory it meets in the claim's authorized area, in every walk mode. Return value and checks are unchanged; more than 1 000 such directories fails closed.
+* A wildcard `Claim` carries them (`untracked`); claim-level `covers()` returns `false` for paths beneath them. **The marker file itself (`pyvenv.cfg`, `CACHEDIR.TAG` directly in that directory) stays tracked and covered.**
+* **Each wildcard scope keeps its own list.** Overlapping scopes of the same node cannot re-authorize an excluded area: every pattern that reaches the directory records it, and a pattern whose literal part is already inside it is refused (`scope resolves into <dir> (virtualenv|cache-dir)`). Another node's independent claim does not make the content owned. Literal scopes are unchanged: a literal scope that explicitly names the directory covers it lexically, as before.
+* **Removing a marker fails closed.** The directory's content then enters the manifest as added files; the claim does not cover them, so they are `outside_all_claims` violations and the task is BLOCKED. The marker-file deletion itself is a tracked, covered change.
+* **Adaptive and batch behave the same.** Adaptive: the runner caches the per-scope lists at `assertSafeScopes` (start, every dispatch re-check, expansion) and attaches them in `claimsOf`. Batch: the pre-dispatch check returns the per-scope lists and the batch scope check applies them. Both emit a bounded `scope_untracked_areas` event (`node`, up to 20 `dirs`, `total`, an explanatory note).
+* Unchanged: grammar, literal scopes, symlink checks, overlap/locks (conservative), scheduler, ordinary scopes.
+
+**What this does and does not do.** Claim exclusion is bookkeeping so that authorization does not claim what the manifest cannot track. It does **not** physically prevent writes: without OS-level isolation an agent can still write inside a marker-excluded directory, and such a change is neither prevented nor detected (it was invisible before, too). A marker added after the check, a marker removed during the run (detected as above only when the content then becomes tracked), and links created or retargeted at runtime remain TOCTOU limitations.
+
+**Tests added (6, `tests/scope-patterns.test.ts`; 5 fail on `b00550b`, the control test documents unchanged behaviour):** both marker kinds collected, content uncovered, marker file covered, ledger accepts the marker file and flags exposed content; marker removal exposes content as violations; unsigned `CACHEDIR.TAG` control and literal-scope compatibility; every walk mode (`**`, subtree, nested, once per directory, none for names already excluded); adaptive end to end (untracked write completes, event emitted, marker removal BLOCKED); batch end to end (same); several overlapping claims, second node, refused literal-prefix scope, explicit literal scope, BLOCKED when all three claims are active.
