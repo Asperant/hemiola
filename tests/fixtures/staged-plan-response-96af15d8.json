@@ -1,0 +1,215 @@
+{
+  "nodes": [
+    {
+      "key": "e01-artifact-validation",
+      "goal": "E-01'i uygulama değişikliklerinden önce tamamla. Tek yürütücü kullan ve tüm test koşularını seri çalıştır. Önce mevcut dist/ arşivlerinin verilen hash'lerini, eşleşen kaynak ağacını ve kurulu paketleri yeniden doğrula; arşivleri yeniden derleme, değiştirme veya değiştirilmiş paketlerle doğrulama. quality/e01-20261019/ altında mevcut arşivlerin, önceki .coverage* dosyalarının, .pytest-collection.txt dosyasının ve ilgili tarihsel raporların üzerine yazmayan kopyalarını ve SHA-256 envanterini oluştur. wheelhouse/ içeriğinin başlangıç ve bitiş envanterini karşılaştır; dosyalarını değiştirme. İlk tam testi .qa-venvs/audit3-wheel.orK8fc/bin/python ile .qa-venvs/audit3-source.f6jVvc/examplepkg-0.0.0.dev0/ çalışma dizininden python -I -B -m pytest tests -q kullanarak, iki mutlak --examplepkg-wheel/--examplepkg-sdist seçeneğiyle çalıştır. wheel-py312.xml ve wheel-py312-verification.json üret; mevcut verify_execution_evidence.py aracını eşleşen kaynak çıkarımından çalıştırarak sonucu doğrula. Ardından aynı işlemi .qa-venvs/audit3-sdist.HxEEM0/bin/python ile yap; sdist-py312.xml ve sdist-py312-verification.json üret. Daha sonra mevcut .qa-venvs/py311, py313 ve py314 ortamlarıyla kaynak testlerini ayrı ayrı çalıştır; source-py311.xml, source-py313.xml ve source-py314.xml üret. .venv ile ayrı bir güncel Python 3.12 kaynak koşusunda statement ve branch coverage ölç; source-py312.xml, source-py312-coverage.json ve coverage-gate.json üret. COVERAGE_FILE için yeni .coverage.e01-* adları kullan; eski ölçümleri yeni koşularla birleştirme. Alt süreç kapsamını ve tam üretim modülü envanterini koru. Her ortam için collect-<run-name>.txt, ortam/paket sürümleri, gerçek import konumu, çalıştırılan komut, çalışma dizini, başlangıç/bitiş zamanı, çıkış kodu ve rapor hash'lerini kaydet. Yeni .pytest-collection.txt, registry.json ve mevcut araçla per-id.json üret; eşlemeleri değiştirme. Tarihsel 1105 PASS sonucunu yeni kanıt sayma. Kaynak Python matrisi sonuçlarını temiz kurulum matrisi olarak sunma. Eksik altyapı veya başarısız test varsa tam nedeni ve etkilenen koşuyu kaydet; başarısız kanıtı koru, güvenli bağımsız koşulara devam et. Ürün replay/verification çalıştırma, TTY onayı üretme veya Docker iş yükü başlatma. Bu düğüm CODEX_PROGRESS.md ve CODEX_HANDOFF_REPORT.md dosyalarının tek yazarıdır: tarihsel içeriği koruyarak sonuçları, E-01'in gerçek durumunu ve E-02..E-20 devam listesini ekle. Beklenen son çıktı quality/e01-20261019/summary.json ile yeniden üretilebilir komutları içeren execution-log.json; genel durum IN_PROGRESS / NOT_READY olarak kalır.",
+      "dependsOn": [],
+      "scopes": [
+        "quality/e01-20261019",
+        ".qa-venvs",
+        ".coverage*",
+        ".pytest-collection.txt",
+        ".pytest_cache",
+        ".cache/uv",
+        ".cache/pip",
+        "src/examplepkg/**/__pycache__",
+        "tests/**/__pycache__",
+        "scripts/__pycache__",
+        "examples/**/__pycache__",
+        "CODEX_PROGRESS.md",
+        "CODEX_HANDOFF_REPORT.md"
+      ],
+      "priority": 100,
+      "effort": "medium",
+      "kind": "verify",
+      "complexity": 3,
+      "tools": [],
+      "readOnly": false,
+      "acceptance": "İki mevcut arşiv ve wheelhouse değişmemiştir; shipping source digest 9cc9e2edfceb2f8ba5c449522fd2adab0758dd2c852901855b693f419ede99b4 olarak kalır. Wheel ve sdist tam koşularında kaynak/kurulu paket/arşiv başlangıç-bitiş bağları doğrulanır; başarılı koşular STABLE_BYTES_MATCHED ve sıfır nonpassing test bildirir. Her koşunun gerçek test kimlikleri kendi toplama çıktısıyla birebir karşılaştırılır; skip/xfail/xpass/deselection PASS sayılmaz. Python 3.11/3.13/3.14 sonuçları ve yeni 3.12 coverage ölçümü ayrı raporlanır. Coverage 90/85 altında kalırsa gate başarısızlığı açıkça korunur ve E-02'ye taşınır. Eksik veya başarısız bir E-01 koşusu E-01 tamamlandı olarak işaretlenmez; somut engel ve sonraki güvenli görev kaydedilir. Hiçbir ürün kaynağı, test, mimari, eşleme, dist/ veya wheelhouse/ dosyası değiştirilmez."
+    },
+    {
+      "key": "e01-independent-review",
+      "goal": "E-01 çıktısını salt okunur bağımsız mühendislik incelemesiyle doğrula. Mevcut artifact inspector ve execution verifier araçlarını yeniden çalıştır; iki kurulu paket koşusundaki yedi binding alanını, beklenen arşiv hash'lerini, raporların gerçek test kimliklerini, toplama çıktısıyla tam eşitliği, ortam sürümlerini ve source/installed ayrımını kontrol et. Coverage raporunun tam modül envanterini ve ayrı 90/85 eşiklerini kontrol et; ölçüm yetersizliğini doğrulama başarısı olarak sunma. Başlangıç/bitiş wheelhouse envanterini ve korunmuş tarihsel raporları karşılaştır. CODEX_PROGRESS.md ile CODEX_HANDOFF_REPORT.md içindeki yeni iddiaların makine çıktılarıyla tutarlı olduğunu denetle. Dosya yazmadan yapılandırılmış inceleme sonucu, varsa düzeltme gerektiren bulgular, E-01 durumu ve sonraki faz için E-02..E-20 yükümlülüklerini döndür. Bu inceleme bağımsız insan release onayı değildir; E-01 başarıyla biterse orchestrator sonraki fazı planlamaya devam etmelidir.",
+      "dependsOn": [
+        "e01-artifact-validation"
+      ],
+      "scopes": [],
+      "priority": 95,
+      "effort": "medium",
+      "kind": "verify",
+      "complexity": 3,
+      "tools": [],
+      "readOnly": true,
+      "acceptance": "Her PASS iddiası gerçek tamamlanmış koşuya ve doğru aday kimliğine bağlıdır; tarihsel sonuçlar yeni kanıt olarak kullanılmamıştır. Eksik/başarısız koşular, coverage açığı, kaynak matrisi ile kurulum matrisi farkı ve insan/altyapı engelleri açıkça ayrılmıştır. İnceleme sonucu sonraki faza devam edilmesini veya belirli E-01 düzeltmesini belirtir; proje tamamlandı veya RELEASE_READY kararı vermez."
+    }
+  ],
+  "checks": [
+    {
+      "cmd": ".venv/bin/python",
+      "args": [
+        "-I",
+        "-B",
+        "-c",
+        "import hashlib; from pathlib import Path; expected={'dist/examplepkg-0.0.0.dev0-py3-none-any.whl':'af21c2a65e5f3a25fb0055b94e7578ad0c6ae45b5946b49f96ccc782817053b3','dist/examplepkg-0.0.0.dev0.tar.gz':'ae47e23e3a2d72fe20f5a3da87973584f5159a7c39599d38d090e1d4b3c16691'}; assert not Path('.git').exists(); actual={p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in expected}; assert actual==expected, actual; print('ORIGINAL_ARTIFACT_HASHES_MATCH; NO_PROJECT_GIT_REPOSITORY')"
+      ]
+    },
+    {
+      "cmd": ".venv/bin/python",
+      "args": [
+        "-I",
+        "-B",
+        "scripts/inspect_artifacts.py",
+        "--wheel",
+        "dist/examplepkg-0.0.0.dev0-py3-none-any.whl",
+        "--sdist",
+        "dist/examplepkg-0.0.0.dev0.tar.gz"
+      ]
+    },
+    {
+      "cmd": ".venv/bin/python",
+      "args": [
+        "-I",
+        "-B",
+        "-c",
+        "import json,subprocess,sys; from pathlib import Path; root=Path.cwd(); extracted=root/'.qa-venvs/audit3-source.f6jVvc/examplepkg-0.0.0.dev0'; reports=root/'quality/e01-20261019'; sys.path.insert(0,str(root/'scripts')); from verify_execution_evidence import parse_outcomes; from check_acceptance import parse_collected_nodeids; names=['wheel-py312','sdist-py312','source-py311','source-py312','source-py313','source-py314'];\nfor name in names:\n outcomes=parse_outcomes(reports/(name+'.xml')); collected=parse_collected_nodeids((reports/('collect-'+name+'.txt')).read_text()); assert set(outcomes)==set(collected),(name,'COLLECTION_EXECUTION_MISMATCH'); assert outcomes and all(value=='passed' for value in outcomes.values()),(name,'NONPASSING_OUTCOMES'); print(name,len(outcomes),'EXACT_COLLECTION_PASSED')\nfor name in names[:2]:\n command=[sys.executable,'-I','-B',str(extracted/'scripts/verify_execution_evidence.py'),'--junit',str(reports/(name+'.xml')),'--wheel',str(root/'dist/examplepkg-0.0.0.dev0-py3-none-any.whl'),'--sdist',str(root/'dist/examplepkg-0.0.0.dev0.tar.gz')]; result=subprocess.run(command,cwd=extracted,capture_output=True,text=True); assert result.returncode==0,(name,result.returncode); payload=json.loads(result.stdout); assert payload['source_and_artifact_binding']=='STABLE_BYTES_MATCHED'; assert payload['nonpassing_test_count']==0; assert payload['release_ready'] is False; print(name,'STABLE_BYTES_MATCHED')"
+      ]
+    },
+    {
+      "cmd": ".venv/bin/python",
+      "args": [
+        "-I",
+        "-B",
+        "scripts/check_acceptance.py",
+        "--collect-output",
+        ".pytest-collection.txt",
+        "--parent-ledger",
+        "quality/parent_requirements.toml"
+      ]
+    },
+    {
+      "cmd": ".venv/bin/python",
+      "args": [
+        "-I",
+        "-B",
+        "-c",
+        "import json,subprocess,sys; result=subprocess.run([sys.executable,'-I','-B','scripts/check_coverage.py','--coverage','quality/e01-20261019/source-py312-coverage.json'],capture_output=True,text=True); payload=json.loads(result.stdout); assert result.returncode in (0,1),payload; assert payload['status'] in ('FLOORS_MET','INSUFFICIENT_COVERAGE'); assert payload['statement_floor']==90 and payload['branch_floor']==85; assert payload['release_ready'] is False; print(json.dumps({'measurement_validated':True,'coverage_gate_exit':result.returncode,'coverage_gate':payload},sort_keys=True))"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "key": "e01-exclusive-validation",
+      "decision": "İlk faz yalnızca E-01 ve onun bağımsız salt okunur incelemesidir. Wheel, sdist ve Python koşuları tek yazarlı, seri bir doğrulama düğümünde çalışır; uygulama değişiklikleri sonraki faza bırakılır.",
+      "rationale": "Aday kimliği ve test ortamı sabit kalmalıdır. Devir belgesi ayrıca eşzamanlı yoğun test yükü altında tarihsel performans başarısızlığı kaydeder."
+    },
+    {
+      "key": "e01-separate-evidence",
+      "decision": "Yeni kanıtlar quality/e01-20261019/ altında tutulur; coverage için .coverage.e01-* kullanılır. Mevcut coverage, collection ve tarihsel raporlar korunur. Kaynak matrisi ile kurulu artifact testleri ayrı sınıflandırılır.",
+      "rationale": "Eski veya farklı kurulum türüne ait sonuçların yeni adayın doğrulaması gibi sunulmasını ve ölçümlerin yanlışlıkla birleştirilmesini önler."
+    },
+    {
+      "key": "e01-no-code-repair-during-binding",
+      "decision": "E-01 sırasında ortaya çıkan ürün/test kusurları korunmuş başarısız kanıtla kaydedilir; bu fazda shipping dosyaları değiştirilmez. Onarımlar sonraki fazda yapılır ve yeni aday kendi doğrulamasını alır.",
+      "rationale": "Orijinal hash'lere bağlı test geçmişi, sonradan değiştirilen kodu doğrulamak için kullanılamaz."
+    },
+    {
+      "key": "single-progress-writer",
+      "decision": "Bu fazda CODEX_PROGRESS.md ve CODEX_HANDOFF_REPORT.md yalnızca e01-artifact-validation tarafından güncellenir; inceleme düğümü dosya yazmaz.",
+      "rationale": "Paylaşılan devir belgelerinde eşzamanlı yazma ve çelişkili kanıt kayıtlarını önler."
+    },
+    {
+      "key": "phase-completion-not-product-completion",
+      "decision": "E-01 sonrasında orchestrator remainingWork listesinden sonraki fazı başlatır. Coverage yetersizliği, eksik kabul kanıtı veya gerçek dış bağımlılık proje tamamlandı şeklinde yorumlanmaz.",
+      "rationale": "E-01 yalnızca mevcut aday doğrulamasıdır; kullanıcı tüm bağımsız yürütülebilir mühendislik işlerinin devamını istemektedir."
+    }
+  ],
+  "memory": [
+    {
+      "kind": "decision",
+      "key": "normative-product-contract",
+      "content": "EXAMPLEPKG_PRODUCT_ARCHITECTURE.md, onaylı D-001–D-014 kararlarıyla tek normatif ürün sözleşmesidir; D-014 §16.1 öncelik sırasını tanımlar."
+    },
+    {
+      "kind": "architecture",
+      "key": "artifact-byte-binding",
+      "content": "tests/conftest.py, iki artifact seçeneği verildiğinde kaynak ve kurulu paket başlangıç/bitiş digest'lerini ve wheel/sdist kimliklerini JUnit'e kaydeder. scripts/verify_execution_evidence.py bu bağları denetler; doğrulama bağımsız insan release onayı değildir."
+    },
+    {
+      "kind": "architecture",
+      "key": "distribution-boundaries",
+      "content": "Proje Hatchling kullanan src/examplepkg dağıtımıdır; Python gereksinimi >=3.11, geliştirme sürümü 0.0.0.dev0 ve tek isteğe bağlı ürün extra'sı mcp'dir."
+    },
+    {
+      "kind": "decision",
+      "key": "coverage-floors",
+      "content": "scripts/check_coverage.py statement >=90% ve branch >=85% eşiklerini ayrı ayrı uygular; ölçülen üretim dosyaları tam kaynak envanteriyle eşleşmelidir."
+    }
+  ],
+  "remainingWork": [
+    "E-02: Coverage and critical safety assertions. Meaningful negative, exception, lifecycle, storage/proof and public CLI tests; fix real defects they expose. Statement coverage >= 90%. Branch coverage >= 85%. Preserve full inventory, direct safety assertions and reported exclusions; never fake confinement or human grants for coverage.",
+    "E-03: Individual acceptance requirements and mappings. The 308 unmapped acceptance obligations must be reviewed individually. Unmapped does not automatically mean unimplemented. Inspect every open row and all required assertions; reuse existing evidence only when it proves the specific obligation; register exact collected witnesses, implement missing tests/functionality and record individually scoped environment/human blockers. Do not inflate coverage or acceptance mappings.",
+    "E-04: Parent FR semantic review. All 14 parent FR requirements require genuine semantic verification. Complete FR-01 public sample activation/deactivation, FR-05 no outbound upload during actual capture/inspection, FR-12 tested MCP setup/provider disclosure docs and FR-14 context/assertion/infrastructure classification comparisons. Review existing ledger rationales; derive parent results from genuine child outcomes.",
+    "E-05: Fixture-readiness contract assessment and fixes. Assess D-006 §§8.3/8.4/8.7, FR-06, AT-04, REPLAY-07 and CLI-21. Establish nonexecuting declarative checks, distinguish missing/unsupported prerequisites from execution-pending checks, test precedence and all reasons, and document any exact approved-schema conflict without host app/hook imports.",
+    "E-06: Trusted release-evidence verification. Complete strict evidence/provenance ingestion for capability, outcomes, numeric benchmarks, canary/security/legal/reviewer/support evidence and scoped blockers. Preserve immutable reads and initial/report/final candidate binding; require genuine independent trust inputs rather than caller-controlled approval flags.",
+    "E-07: Evidence verifier fault testing. Exercise report crash/loss/corruption/deselection, skipped/xfail/xpass outcomes, failures across reports, benchmark/support/capability reference branches and generator final-snapshot faults. Invalid or missing evidence must never produce PASS.",
+    "E-08: Complete performance measurements. Refresh all PERF-T1..T5 full candidate-bound profiles serially after other test load settles; retain counts, durations, reference-host/GC/load metadata, real failures, numeric targets and response/queue/commit/output bounds. Independently assess memory plateau and reference-profile suitability.",
+    "E-09: Performance instability investigation. Preserve quality/audit-py314-under-load.xml and its exact conditions; determine whether the retained p99 failure is environmental, a harness defect or a product regression. Establish reproducible execution policy without retry-until-green, deleting evidence, skipping tests or lowering thresholds.",
+    "E-10: MCP transport and resource boundaries. Qualify SDK 2.3 private-helper compatibility, actual FD diversion and AnyIO readline bounds, disconnect/short unterminated reads, blocked native calls, repeated sessions and sustained resource cleanup. Preserve preparse/secondary-allocation caps and truthful cooperative-deadline limits.",
+    "E-11: Sandbox harness and security validation. Extend safely gated real network/host-filesystem denial, effective CPU/memory/PID/tmpfs/seccomp/UID checks, fixture independence, timeout/cancellation, ownership-only cleanup and isolated pytest modes. Integrate explicit outcomes and artifact/capability bindings; keep default collection nonexecuting.",
+    "E-12: Establish a genuinely safe reference runtime. Prepare everything independently possible for E-12. Actual independently reviewed local rootless daemon, user namespaces, cgroup delegation and security enforcement require available verified infrastructure and separately authorized operator setup. Recheck before each real operation; no sudo, system-wide changes, daemon/context changes or rootful fallback.",
+    "E-13: Attend real consent and complete public journey. Prepare everything independently possible for E-13. A present human must independently review oracle/image/plan and approve each operation. Obtain separate persisted REPRODUCED replay, valid failed red baseline and same-scenario changed-image green proof; genuinely test decline/cancel/stale/one-shot behavior and approved managed-state mutations. Never fabricate TTY approval.",
+    "E-14: Native-platform implementation assessment. Audit and implement equivalent safe native filesystem/storage/config/TTY/stdio operations without weakening ownership or race protections. Obtain genuine macOS/Windows and conditional Docker Desktop evidence; Linux simulations and py3-none-any tags do not establish native support.",
+    "E-15: Documentation and example verification. Audit D-013 §15.3 topic coverage, internal links, exact CLI/tool options, MCP/provider disclosure, Skill instructions and safe runnable snippets against installed base and optional packages. Verify capture/cases/replay/verification/security/privacy/compatibility guidance. Attended or unsafe snippets remain unexecuted until legitimately authorized.",
+    "E-16: Dependency, SBOM, license and security evidence. Refresh actual resolved base/MCP/dev inventories, current advisory scans, SBOM and license metadata. Implement and validate canary scanner negative controls and bounded artifact/report disclosure; triage findings without suppression. Human legal/notice clearance remains separate.",
+    "E-17: Safe CI/release preparation. Complete local nonpublishing trusted-candidate and separately protected publication-boundary templates/tests, immutable inputs, version/ref checks, duplicate/partial failure handling and evidence flow. Preserve public-PR isolation and inactive publication. Real owner/ruleset/environment/publisher configuration must not be invented.",
+    "E-18: Maintainer/source identity, governance and legal review. Prepare everything independently possible for E-18. Preserve the current instruction not to initialize Git. Actual source identity, owner/contact/rights, namespace/name/license/notice review and enforceable reviewers require genuine owner/legal/reviewer authority; do not fabricate identities, legal approval or source commits.",
+    "E-19: Artifact reproducibility and final reviewer gate. Prepare everything independently possible for E-19. Once changed source is qualified, create a new candidate separately from the preserved E-01 pair, compare controlled double builds and test exact distributable bytes. Complete clean wheel installation checks on CPython 3.11/3.12/3.13/3.14 and clean sdist validation; E-01 source matrix alone does not prove DIST-06. Obtain independent fresh-machine documentation journey and security/release review; keep the development version until all gates genuinely pass.",
+    "E-20: Accurate progress and technical documentation. Continue single-writer updates of CODEX_PROGRESS.md, CODEX_HANDOFF_REPORT.md and project map/risk/test/quality documents after later engineering. Preserve historical and failed evidence; record exact IDs, commands, exits, hashes, blockers and next executable actions. Repository-specific knowledge belongs in project documents.",
+    "FINAL VERIFICATION 1: Execute all locally feasible tests.",
+    "FINAL VERIFICATION 2: Measure statement and branch coverage.",
+    "FINAL VERIFICATION 3: Verify individual acceptance requirements.",
+    "FINAL VERIFICATION 4: Review parent FR requirements.",
+    "FINAL VERIFICATION 5: Complete supported Python version checks.",
+    "FINAL VERIFICATION 6: Verify packaging and artifact identity.",
+    "FINAL VERIFICATION 7: Validate security and sandbox boundaries.",
+    "FINAL VERIFICATION 8: Complete available performance measurements.",
+    "FINAL VERIFICATION 9: Check documentation and examples.",
+    "FINAL VERIFICATION 10: Update the progress and handoff reports.",
+    "FINAL REPORT: Report separately Completed work; Verified evidence; Unverified requirements; External blockers; Remaining engineering defects; Coverage results; Supported Python validation; Artifact hashes; Final Git state. Do not claim READY unless the actual evidence supports that classification.",
+    "CONTINUATION AND COMPLETION: Continue until all independently executable local engineering work is complete or a genuine execution limitation prevents further progress. Record exact human/infrastructure blockers and continue unrelated executable work. Do not declare COMPLETED because a phase or execution budget ended. GitHub, PyPI and TestPyPI publication remain intentionally excluded."
+  ],
+  "continuationScopes": [
+    "src/examplepkg",
+    "tests",
+    "scripts",
+    "docs",
+    "examples",
+    "skills/examplepkg-debugging",
+    "quality",
+    ".github",
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    ".gitignore",
+    ".gitattributes",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "GOVERNANCE.md",
+    "SECURITY.md",
+    "SUPPORT.md",
+    "CODEX_PROGRESS.md",
+    "CODEX_HANDOFF_REPORT.md",
+    ".qa-venvs",
+    ".venv",
+    ".cache",
+    ".tools",
+    ".bootstrap",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache"
+  ]
+}

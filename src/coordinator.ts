@@ -10,7 +10,7 @@ import {FileSnapshotManager,saveManifest,loadManifest,type RollbackResult} from 
 import {fingerprint,fingerprintOf,manifest,lastManifestReport,type FingerprintLimits} from './execution/checkpoints.js';
 import {verify,projectChecks} from './execution/verifier.js';
 import {Memory} from './memory/memory.js';
-import {parsePlan,planningPrompt} from './planner.js';
+import {parsePlanDetailed,planningPrompt,type Plan} from './planner.js';
 import {readyNodes} from './scheduler.js';
 import {rankProviders,classifyError,nextQuotaCheck} from './router.js';
 import {QuotaGuard,ALL_SCOPE,type QuotaScope} from './quota/quota-guard.js';
@@ -218,7 +218,7 @@ export class Coordinator {
    +`\nWork-size guidance (soft, not a limit): this subtask should take ${steps} tool steps. Write each file once in full, run the project's tests once, then fix only what fails.${toolNotes}`;
  }
  /** Adaptive mode: deterministic plan quality control (no model call). Safe repairs are applied and recorded; hazards that cannot be repaired block the plan. */
- private reviewPlan(task:Task,plan:ReturnType<typeof parsePlan>):ReturnType<typeof parsePlan>{
+ private reviewPlan(task:Task,plan:Plan):Plan{
   const report=analyzePlan(plan.nodes as PNode[],{maxNodes:this.config.adaptiveMaxNodes,optimize:this.config.adaptiveOptimizePlan,strict:this.config.adaptiveStrictPlan});
   this.store.event(task.id,'plan_quality',{before:plan.nodes.length,after:report.nodes.length,findings:report.findings.slice(0,40).map(f=>({code:f.code,severity:f.severity,nodes:f.nodes.slice(0,6),message:f.message,fixed:!!f.fixed})),merged:report.merged,droppedDuplicates:report.dropped,removedEdges:report.removedEdges.slice(0,30),valid:report.valid});
   if(!report.valid)throw new Error('Plan rejected by quality control: '+report.findings.filter(f=>f.severity==='error').map(f=>f.message).join('; ').slice(0,600));
@@ -467,7 +467,7 @@ export class Coordinator {
    if(payload.phase==='planning'){
     const adaptiveMode=this.config.schedulerMode==='adaptive';const mkPlanPrompt=(staged:boolean)=>planningPrompt(task.prompt,this.memory.retrieve(task.cwd,task.prompt),adaptiveMode,staged);const result=await this.invoke(task,mkPlanPrompt(this.planningStaged(task)),undefined,'plan',undefined,{promptFor:mkPlanPrompt});payload={...payload,planning:JSON.parse(this.store.get(task.id)!.payload).planning};// keep the attempt history that invoke() recorded
     if(this.projectFingerprint(task.cwd)!==currentFingerprint)throw new Error('Planner modified project; review required');
-    let plan=parsePlan(result.text,adaptiveMode?{maxNodes:this.config.adaptiveMaxNodes}:{});if(adaptiveMode)plan=this.reviewPlan(task,plan);payload={...payload,plan,leaderSessionId:result.sessionId,leader:{...(result.routed||{}),status:'planned',plannedAt:Date.now()},phase:'execution'};
+    const parsedPlan=parsePlanDetailed(result.text,adaptiveMode?{maxNodes:this.config.adaptiveMaxNodes}:{});let plan=parsedPlan.plan;if(parsedPlan.repairs.length)this.store.event(task.id,'plan_repaired',{source:'planning',repairs:parsedPlan.repairs});if(adaptiveMode)plan=this.reviewPlan(task,plan);payload={...payload,plan,leaderSessionId:result.sessionId,leader:{...(result.routed||{}),status:'planned',plannedAt:Date.now()},phase:'execution'};
     this.store.db.transaction(()=>{for(const node of plan.nodes)this.store.saveNode(task.id,{...node,id:task.id+':'+node.key,status:'READY',attempts:0});this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});})();
    }
    if(payload.phase==='execution'){

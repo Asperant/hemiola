@@ -118,3 +118,12 @@ Task detail gains: live pool card (active agents with provider/model/effort, rea
 ## Audit corrections — 2026-10-18
 
 The four independent-audit findings and deterministic regression evidence are documented in [adaptive-audit-fixes.md](adaptive-audit-fixes.md). With `remainingWork`, exhausted budgets, unreadable continuation JSON or rejected continuation nodes preserve that work and block verification, automatic commit and final success. Later areas must be declared as explicit bounded `continuationScopes` in the initial plan. Hash equality alone never proves a move: stable file identity proves a rename; equal-content delete/create without actor-operation evidence remains `ambiguous_move` and BLOCKED.
+
+## Staged-plan response validation (format-only local repair)
+
+A staged plan may legitimately defer dozens of items and include read-only inspection nodes. `src/plan-repair.ts` normalizes two recognized format-only deviations in the **already received** planning (and continuation) response, with no provider call and no retry:
+
+* `remainingWork` as a list of strings is stored in the existing string format, one item per line, in order, nothing dropped (blank entries are the only thing discarded; `[]` means no deferred work). Bounds: at most 200 items, 4000 characters per item and 32000 characters in total. Input beyond a bound or with a non-string entry is **rejected, never truncated**. A non-empty `remainingWork` still blocks verification, commit and COMPLETED.
+* `scopes: []` is accepted **only** for `readOnly: true` nodes. A node that writes must still name at least one explicit scope (schema and runner both refuse it). The stored scopes stay `[]`; for scheduling only, such a node holds a shared whole-project read claim (it waits for writers, runs beside other readers). It grants no write access and adds nothing to the continuation envelope. Read-only is enforced by the manifest comparison: any file change while it runs is a `scope_violation`.
+
+Every repair is recorded as a `plan_repaired` event (rule names and counts, never the model's text). Path, symlink, dependency and ownership validation run unchanged after the repair. Regression fixture: `tests/fixtures/staged-plan-response-96af15d8.json` (the real provider response of the failed 2026-10-19 planning call).

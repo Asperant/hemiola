@@ -1,10 +1,11 @@
 import {z} from 'zod';
 import {hasCycle} from './graph.js';
 import {similarity} from './plan-quality.js';
+import {scopesAllowed,SCOPELESS_MESSAGE,REMAINING_WORK_MAX_CHARS} from '../plan-repair.js';
 /** Controlled growth of the task graph. An agent (or the leader) may PROPOSE extra nodes; the orchestrator validates every rule deterministically and applies them atomically or not at all. */
 export const MAX_DEPTH=2;
-export const proposedNode=z.object({key:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/),goal:z.string().min(15).max(4000),dependsOn:z.array(z.string()).max(20).default([]),scopes:z.array(z.string()).min(1).max(50),priority:z.number().int().min(0).max(100).optional(),kind:z.enum(['mechanical','summarize','classify','code','debug','architecture','verify','research']).optional(),complexity:z.number().int().min(1).max(5).optional(),readOnly:z.boolean().default(false),acceptance:z.string().min(1).max(1000).optional(),tools:z.array(z.string()).max(8).optional()});
-export const expansionSchema=z.object({reason:z.string().min(5).max(500),nodes:z.array(proposedNode).min(1).max(50),before:z.array(z.string()).max(20).default([]),remainingWork:z.string().max(2000).optional()});
+export const proposedNode=z.object({key:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/),goal:z.string().min(15).max(4000),dependsOn:z.array(z.string()).max(20).default([]),scopes:z.array(z.string()).max(50),priority:z.number().int().min(0).max(100).optional(),kind:z.enum(['mechanical','summarize','classify','code','debug','architecture','verify','research']).optional(),complexity:z.number().int().min(1).max(5).optional(),readOnly:z.boolean().default(false),acceptance:z.string().min(1).max(1000).optional(),tools:z.array(z.string()).max(8).optional()}).refine(scopesAllowed,{message:SCOPELESS_MESSAGE,path:['scopes']});
+export const expansionSchema=z.object({reason:z.string().min(5).max(500),nodes:z.array(proposedNode).min(1).max(50),before:z.array(z.string()).max(20).default([]),remainingWork:z.string().max(REMAINING_WORK_MAX_CHARS).optional()});
 export type Expansion=z.infer<typeof expansionSchema>;
 const MARKER=/ORCHESTRATOR_EXPANSION\s*:?\s*(?:```(?:json)?\s*)?(\{[\s\S]*\})\s*(?:```)?\s*$/;
 /** Looks for the marker block at the end of an agent's answer. No marker = no expansion (never an error). */
