@@ -12,6 +12,9 @@ import {recoverInterruptedUpdate} from './updates/update-manager.js';
 import {maintenanceActive} from './updates/maintenance.js';
 import {runScheduledUpdate} from './updates/update-scheduler.js';
 import {redact} from './security.js';
+import {createExecutor} from './claw/claw-client.js';
+import {probeSandbox} from './sandbox/capability.js';
+import type {SandboxSettings} from './sandbox/launch.js';
 initDirs();const lock=join(dataDir,'service.pid');
 try{writeFileSync(lock,String(process.pid),{mode:0o600,flag:'wx'});}catch(error:any){
  if(error.code!=='EEXIST')throw error;
@@ -28,7 +31,9 @@ let schedulerStatus:()=>unknown=()=>null;let activitySnapshot:()=>unknown=()=>nu
 const heartbeat=()=>writeFileSync(join(dataDir,'heartbeat.json'),beat(),{mode:0o600});heartbeat();const heartbeatTimer=setInterval(heartbeat,2000);
 const caps=await Promise.all(config.providers.map(provider=>discover(provider)));const base=resolve(fileURLToPath(new URL('../..',import.meta.url)),'..');
 const quotaBin=resolve(fileURLToPath(new URL('../../node_modules/.bin/cclimits',import.meta.url)));
-const coordinator=new Coordinator(store,config,caps,dataDir,undefined,(providers)=>readQuotas(quotaBin,providerCommand('antigravity'),providers));
+const sandbox:SandboxSettings={mode:config.sandboxMode,dataDir,readOnlyPaths:config.sandboxReadOnlyPaths};
+if(sandbox.mode!=='off')void probeSandbox().then(p=>p.available?logger.info({event:'sandbox_ready',mode:sandbox.mode,bwrap:p.version}):logger.error({event:'sandbox_unavailable',mode:sandbox.mode,reason:p.reason,note:'enforcement is requested: read-only agents will fail closed, never run unsandboxed'}));
+const coordinator=new Coordinator(store,config,caps,dataDir,sandbox.mode==='off'?undefined:createExecutor(undefined,sandbox),(providers)=>readQuotas(quotaBin,providerCommand('antigravity'),providers));
 coordinator.recover();schedulerStatus=()=>coordinator.schedulerStatus();activitySnapshot=()=>coordinator.activitySnapshot();workerState='running';heartbeat();let stopping=false;let lastBackup=0;let lastCapabilities=Date.now();let lastUpdateCheck=Date.now();try{lastUpdateCheck=Number(readFileSync(join(dataDir,'last-update-check'),'utf8'));}catch{writeFileSync(join(dataDir,'last-update-check'),String(lastUpdateCheck),{mode:0o600});}
 // Zero-inference quota observations for the panel/router, independent of long-running task ticks.
 const pollQuota=()=>coordinator.refreshQuota(true).catch((e:any)=>logger.error({quotaPollError:redact(String(e?.message||e))}));void pollQuota();const quotaTimer=setInterval(pollQuota,120000);
