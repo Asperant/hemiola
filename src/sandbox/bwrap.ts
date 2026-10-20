@@ -41,7 +41,7 @@ export function sandboxEnv(base:NodeJS.ProcessEnv,home:string):NodeJS.ProcessEnv
 }
 
 const fail=(code:string,message:string):never=>{throw new SandboxError(`Sandbox profile refused (${code}): ${message}`,code);};
-function shape(p:unknown,label:string):string{
+export function shape(p:unknown,label:string):string{
  if(typeof p!=='string'||!p)return fail('path',`${label} is not a path`);
  if(!p.startsWith('/'))return fail('path',`${label} must be absolute: ${JSON.stringify(p)}`);
  if(/[\u0000-\u001f\u007f]/.test(p))return fail('path',`${label} contains control characters`);

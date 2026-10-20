@@ -46,3 +46,18 @@ export function assertMockWorker(workerPath:string):void{
  const text=readFileSync(real,'utf8');
  if(/claw-orchestrator|provider-worker|providerCommand|spawnEngine/.test(text))refuse(`the worker ${real} references the provider SDK`);
 }
+
+/** The REAL provider worker (and through it the real SDK) may be started by a test only against a marked mock CLI: the worker must be this repository's own provider-worker.js,
+ *  and the stubs for every provider must be marked mocks that will run nothing but the named, marked mock script. */
+export function assertRealWorkerWithMockCli(workerPath:string,env:NodeJS.ProcessEnv,mockBin:string):void{
+ const own=realpathSync(new URL('../src/claw/provider-worker.js',import.meta.url).pathname);
+ let real:string;try{real=realpathSync(workerPath);}catch{return refuse(`the worker ${workerPath} does not exist`);}
+ if(real!==own)return refuse(`${real} is not this repository's provider-worker.js`);
+ const script=env.ORCHESTRATOR_MOCK_SCRIPT;
+ if(!script)return refuse('ORCHESTRATOR_MOCK_SCRIPT is not set: the provider stubs would only trip the wire');
+ let text:string;try{text=readFileSync(realpathSync(script),'utf8');}catch{return refuse(`the mock CLI ${script} does not exist`);}
+ if(!text.includes(MOCK_MARKER))return refuse(`the mock CLI ${script} is not marked as a mock`);
+ if(!realpathSync(script).startsWith(realpathSync(tmpdir())+sep))return refuse('the mock CLI is not inside the temp area');
+ if(/spawn\(|exec(File|Sync)?\(/.test(text.replace(/cp\.spawn\('(sleep|sh|setsid)'/g,'').replace(/spawn\('(sleep|sh)'/g,'')))return refuse('the mock CLI may only start sleep/sh helper processes');
+ for(const b of Object.values(PROVIDER_BINARIES)){let t='';try{t=readFileSync(join(mockBin,b),'utf8');}catch{return refuse(`the stub for ${b} is missing`);}if(!t.includes(MOCK_MARKER))return refuse(`the stub for ${b} is not a marked mock`);}
+}

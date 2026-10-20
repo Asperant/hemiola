@@ -6,9 +6,10 @@ import {dirname,basename,join,resolve} from 'node:path';
 import {buildBwrapArgs,sandboxEnv,SandboxError,within,type SandboxProfile} from './bwrap.js';
 import {resolveTrustedBwrap,type TrustedExecutable,type TrustFs} from './trust.js';
 import {sensitiveProblem} from './sensitive.js';
+import type {Supervision} from './contain.js';
 
 export type SandboxMode='off'|'enforce-readonly';
-export type SandboxSettings={
+export type SandboxSettings=Supervision&{
  /** `off`: nothing changes. `enforce-readonly`: read-only agents run inside bwrap or do not run at all; writers are NOT sandboxed in this phase (and are reported as such). */
  mode:SandboxMode;
  /** Orchestrator state directory: never mounted, and no operator extra may live inside it. */
@@ -17,8 +18,6 @@ export type SandboxSettings={
  readOnlyPaths?:string[];
  /** Pinned absolute path of bwrap (default /usr/bin/bwrap). Never looked up through PATH; must pass the trust checks in trust.ts. */
  bwrapPath?:string;
- /** How long to wait for the host-side proof that the worker is inside the sandbox. */
- verifyTimeoutMs?:number;
  home?:string;node?:string;
  /** TEST SEAMS ONLY. They are not part of the configuration schema and nothing in the service sets them. They let tests exercise broken or weakened launches without a privileged binary. */
  testing?:{trustedOwners?:number[];trustFs?:TrustFs;mutateArgs?:(args:string[])=>string[]};

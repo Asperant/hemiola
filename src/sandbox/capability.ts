@@ -1,7 +1,7 @@
 // Can this host run the sandbox, and does it really enforce read-only? A positive answer needs an actual write attempt that the kernel refuses.
 // The probe runs the SAME trusted bwrap binary the launcher uses (trust.ts), never one found through PATH.
 import {execFile} from 'node:child_process';
-import {existsSync,mkdtempSync,rmSync} from 'node:fs';
+import {existsSync,mkdtempSync,readlinkSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {SandboxError} from './bwrap.js';
@@ -39,4 +39,16 @@ export async function probeSandbox(opts:{bwrapPath?:string;timeoutMs?:number;tes
   const why=r.code===0?'the probe did not report a refused write (bwrap did not run it)':r.code===3||leaked?'a write into a read-only bind succeeded; the sandbox does not enforce read-only here':r.code===4?'the probe could not write for a reason other than EROFS':`bwrap could not start the probe (${r.code}): ${r.stderr.trim().slice(0,300)}`;
   return {...b,version,reason:why};
  }finally{rmSync(dir,{recursive:true,force:true});}
+}
+
+export type ContainmentProbe={available:boolean;bwrap:string;executable:string|null;reason:string|null};
+/** Can the PID-only containment profile run on this host? Runs the real profile once with a harmless program that must find itself in a child pid namespace. */
+export async function probeContainment(opts:{bwrapPath?:string;timeoutMs?:number;testing?:{trustedOwners?:number[];trustFs?:TrustFs}}={}):Promise<ContainmentProbe>{
+ const timeout=opts.timeoutMs??10000;const requested=opts.bwrapPath??DEFAULT_BWRAP;const base={available:false,bwrap:requested,executable:null as string|null};
+ let exe;try{exe=resolveTrustedBwrap(opts.bwrapPath,{owners:opts.testing?.trustedOwners,fs:opts.testing?.trustFs});}catch(e:any){if(e instanceof SandboxError)return {...base,reason:e.message};throw e;}
+ // seen from inside a child pid namespace NSpid has a single level; the proof is that the namespace identity differs from the host's (passed in as an argument)
+ const code=`const f=require('fs');process.exit(f.readlinkSync('/proc/self/ns/pid')!==process.argv[1]?0:3)`;
+ const r=await run(exe.realPath,['--die-with-parent','--unshare-pid','--bind','/','/','--dev-bind','/dev','/dev','--proc','/proc','--',process.execPath,'-e',code,readlinkSync('/proc/self/ns/pid')],timeout);
+ if(r.code===0)return {...base,executable:exe.realPath,available:true,reason:null};
+ return {...base,executable:exe.realPath,reason:r.code===3?'the probe program did not end up in a child pid namespace':`bwrap could not start the containment probe (${r.code}): ${r.stderr.trim().slice(0,300)}`};
 }

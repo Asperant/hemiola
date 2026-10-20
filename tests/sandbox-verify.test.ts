@@ -33,7 +33,7 @@ const exp:VerifyExpectation={supervisorPid:100,executable:EXE,profile:PROFILE};
 const run=(root:string,e:Partial<VerifyExpectation>={})=>verifySandbox({...exp,...e},{procRoot:root,timeoutMs:150,pollMs:5});
 
 test('V1 a worker that is really inside the sandbox is accepted, and its pid inside the namespace is reported',async t=>{
- const r=tmp(t);build(r);const v=await run(r);assert.deepEqual(v,{workerPid:102,nspid:2});
+ const r=tmp(t);build(r);const v=await run(r);assert.deepEqual(v,{workerPid:102,nspid:2,pidNs:'pid:[10]'});
 });
 
 test('V2 each missing guarantee is refused with a specific reason, as a SandboxError(verify) that ends the task as BLOCKED',async t=>{

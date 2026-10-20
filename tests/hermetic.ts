@@ -17,7 +17,8 @@ process.on('exit',()=>{try{rmSync(root,{recursive:true,force:true});}catch{/* be
 mkdirSync(HERMETIC.mockBin,{recursive:true});mkdirSync(join(root,'home'));mkdirSync(join(root,'data'));mkdirSync(join(root,'xdg'));
 for(const bin of Object.values(PROVIDER_BINARIES)){
  const p=join(HERMETIC.mockBin,bin);
- writeFileSync(p,`#!/bin/sh\n# ${MOCK_MARKER}\necho "$0 $*" >> '${HERMETIC.tripwire}'\nexit 97\n`);chmodSync(p,0o755);
+ // A stub does nothing but trip the wire, UNLESS the test names a mock script that itself carries the marker: then it runs that script (a mock provider CLI) and nothing else.
+ writeFileSync(p,`#!/bin/sh\n# ${MOCK_MARKER}\nif [ -n "$ORCHESTRATOR_MOCK_SCRIPT" ] && [ -f "$ORCHESTRATOR_MOCK_SCRIPT" ] && /usr/bin/grep -q ${MOCK_MARKER} "$ORCHESTRATOR_MOCK_SCRIPT"; then exec '${process.execPath}' "$ORCHESTRATOR_MOCK_SCRIPT" "$@"; fi\necho "$0 $*" >> '${HERMETIC.tripwire}'\nexit 97\n`);chmodSync(p,0o755);
 }
 const env=process.env;
 for(const k of Object.keys(env))if(/^(ANTHROPIC|OPENAI|GEMINI|GOOGLE|CODEX|CLAUDE|AGY|ANTIGRAVITY)_/i.test(k))delete env[k];
@@ -25,7 +26,7 @@ Object.assign(env,{
  HOME:join(root,'home'),XDG_CONFIG_HOME:join(root,'xdg'),XDG_DATA_HOME:join(root,'xdg'),XDG_CACHE_HOME:join(root,'xdg'),
  ORCHESTRATOR_DATA_DIR:join(root,'data'),ORCHESTRATOR_CONFIG:join(root,'config.json'),
  PATH:[HERMETIC.mockBin,'/usr/bin','/bin'].join(':'),
- CODEX_BIN:join(HERMETIC.mockBin,'codex'),AGY_BIN:join(HERMETIC.mockBin,'agy'),CLAUDE_BIN:join(HERMETIC.mockBin,'claude'),
+ ORCHESTRATOR_CODEX_BIN:join(HERMETIC.mockBin,'codex'),CODEX_BIN:join(HERMETIC.mockBin,'codex'),AGY_BIN:join(HERMETIC.mockBin,'agy'),CLAUDE_BIN:join(HERMETIC.mockBin,'claude'),
 });
 {// verify with the orchestrator's own resolution, now that the environment is final
  const {agentEnv}=await import('../src/security.js');

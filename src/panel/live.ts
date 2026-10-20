@@ -97,7 +97,7 @@ const EVENT_BRIEF=(e:{type:string;p:any}):string=>{const p=e.p||{};switch(e.type
  case'task_retry_scheduled':return `attempt ${p.attempt}/${p.max} at ${new Date(p.nextAt).toISOString().slice(11,19)}Z: ${clip(p.reason,120)}`;
  case'control_requested':return p.action;
  case'control_signal_dispatched':return `${p.action} → ${p.provider}/${p.model??'default'} pid ${p.pid??'?'}`;
- case'provider_terminated':return p.confirmed?`confirmed (${p.signal??'exited'}) in ${p.terminationMs} ms`:'NOT confirmed';
+ case'provider_terminated':return p.confirmed?`confirmed (${p.signal??'exited'}) in ${p.terminationMs} ms${p.treeTerminated===true?'; process tree verified gone':''}`:'NOT confirmed';
  case'control_applied':return `${p.action} → ${p.state}${p.by?` (${p.by})`:''}`;
  case'control_warning':return clip(p.warning,200);
  case'recovery_paused':return clip(p.reason,200);

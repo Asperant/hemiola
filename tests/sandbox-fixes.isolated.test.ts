@@ -48,7 +48,7 @@ function fx(t:any,hang=false):Fx{
  mkdirSync(data,{recursive:true});mkdirSync(proj);writeFileSync(join(proj,'a.txt'),'A\n');
  const marker=`worker-${randomUUID().slice(0,8)}.mjs`;const witnessRan=join(base,'WORKER-RAN-UNSANDBOXED'),witnessFake=join(base,'FAKE-EXECUTED');
  const worker=join(base,'w',marker);mkdirSync(join(base,'w'));writeFileSync(worker,WORKER(marker,witnessRan,hang));
- return {base,home,data,proj,worker,marker,witnessRan,witnessFake,settings:{mode:'enforce-readonly',dataDir:data,home}};
+ return {base,home,data,proj,worker,marker,witnessRan,witnessFake,settings:{mode:'enforce-readonly',dataDir:data,home,stopGraceMs:700,hardWaitMs:2000}};
 }
 type Opts={readOnly?:boolean;signal?:AbortSignal;timeout?:number;hooks?:any;settings?:SandboxSettings|undefined};
 const call=(f:Fx,o:Opts={},body='x')=>{assertMockWorker(f.worker);return createExecutor(pathToFileURL(f.worker),'settings' in o?o.settings:f.settings)({id:'t',provider:'codex',cwd:f.proj,prompt:body,readOnly:'readOnly' in o?o.readOnly:true,signal:o.signal,timeout:o.timeout,hooks:o.hooks});};

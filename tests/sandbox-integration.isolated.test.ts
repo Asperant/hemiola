@@ -41,7 +41,7 @@ function fx(t:any):Fx{
  // symlinks that exist BEFORE the agent starts
  symlinkSync(victim,join(proj,'out-file'));symlinkSync(outside,join(proj,'out-dir'));symlinkSync(join(home,'.ssh'),join(proj,'to-ssh'));symlinkSync('..',join(proj,'up'));
  symlinkSync(join(proj,'real.txt'),join(proj,'in-file'));symlinkSync(join(outside,'not-yet'),join(proj,'dangling'));symlinkSync(other,join(proj,'to-other'));
- return {base,home,data,proj,outside,victim,other,tools,worker,witness,settings:{mode:'enforce-readonly',dataDir:data,home,readOnlyPaths:[tools]}};
+ return {base,home,data,proj,outside,victim,other,tools,worker,witness,settings:{mode:'enforce-readonly',dataDir:data,home,readOnlyPaths:[tools],stopGraceMs:700,hardWaitMs:2000}};
 }
 /** Deep fingerprint of a tree (contents, link targets, sizes, mtimes): equality before/after proves the host was not touched. */
 function snap(root:string){const out:Record<string,string>={};const walk=(d:string)=>{for(const e of readdirSync(d,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:1)){const p=join(d,e.name),st=lstatSync(p);if(st.isSymbolicLink())out[p]='L:'+readlinkSync(p);else if(st.isDirectory()){out[p]='D:'+(st.mode&0o7777);walk(p);}else out[p]=`F:${st.size}:${st.mtimeMs}:${st.mode&0o7777}:${readFileSync(p).toString('base64')}`;}};walk(root);return out;}

@@ -13,7 +13,8 @@ import {maintenanceActive} from './updates/maintenance.js';
 import {runScheduledUpdate} from './updates/update-scheduler.js';
 import {redact} from './security.js';
 import {createExecutor} from './claw/claw-client.js';
-import {probeSandbox} from './sandbox/capability.js';
+import {probeSandbox,probeContainment} from './sandbox/capability.js';
+import type {ContainmentSettings} from './sandbox/contain.js';
 import type {SandboxSettings} from './sandbox/launch.js';
 initDirs();const lock=join(dataDir,'service.pid');
 try{writeFileSync(lock,String(process.pid),{mode:0o600,flag:'wx'});}catch(error:any){
@@ -33,7 +34,9 @@ const caps=await Promise.all(config.providers.map(provider=>discover(provider)))
 const quotaBin=resolve(fileURLToPath(new URL('../../node_modules/.bin/cclimits',import.meta.url)));
 const sandbox:SandboxSettings={mode:config.sandboxMode,dataDir,readOnlyPaths:config.sandboxReadOnlyPaths,bwrapPath:config.sandboxBwrapPath};
 if(sandbox.mode!=='off')void probeSandbox({bwrapPath:sandbox.bwrapPath}).then(p=>p.available?logger.info({event:'sandbox_ready',mode:sandbox.mode,bwrap:p.version,executable:p.executable}):logger.error({event:'sandbox_unavailable',mode:sandbox.mode,reason:p.reason,note:'enforcement is requested: read-only agents will fail closed, never run unsandboxed'}));
-const coordinator=new Coordinator(store,config,caps,dataDir,sandbox.mode==='off'?undefined:createExecutor(undefined,sandbox),(providers)=>readQuotas(quotaBin,providerCommand('antigravity'),providers));
+const containment:ContainmentSettings={mode:config.processContainment,bwrapPath:config.sandboxBwrapPath,stopGraceMs:config.processStopGraceMs};
+if(containment.mode!=='off')void probeContainment({bwrapPath:containment.bwrapPath}).then(p=>p.available?logger.info({event:'containment_ready',mode:containment.mode,executable:p.executable,note:'process containment only: no filesystem or network isolation'}):logger.error({event:'containment_unavailable',mode:containment.mode,reason:p.reason,note:containment.mode==='pidns-required'?'required: provider calls will fail closed':'best effort: workers run WITHOUT containment and their termination cannot be confirmed'}));
+const coordinator=new Coordinator(store,config,caps,dataDir,sandbox.mode==='off'&&containment.mode==='off'?undefined:createExecutor(undefined,sandbox.mode==='off'?undefined:{...sandbox,stopGraceMs:config.processStopGraceMs},containment.mode==='off'?undefined:containment),(providers)=>readQuotas(quotaBin,providerCommand('antigravity'),providers));
 coordinator.recover();schedulerStatus=()=>coordinator.schedulerStatus();activitySnapshot=()=>coordinator.activitySnapshot();workerState='running';heartbeat();let stopping=false;let lastBackup=0;let lastCapabilities=Date.now();let lastUpdateCheck=Date.now();try{lastUpdateCheck=Number(readFileSync(join(dataDir,'last-update-check'),'utf8'));}catch{writeFileSync(join(dataDir,'last-update-check'),String(lastUpdateCheck),{mode:0o600});}
 // Zero-inference quota observations for the panel/router, independent of long-running task ticks.
 const pollQuota=()=>coordinator.refreshQuota(true).catch((e:any)=>logger.error({quotaPollError:redact(String(e?.message||e))}));void pollQuota();const quotaTimer=setInterval(pollQuota,120000);
