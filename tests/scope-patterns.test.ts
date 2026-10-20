@@ -149,7 +149,7 @@ test('symlink checks: a literal prefix through a link is canonicalised or refuse
 });
 test('pattern symlink verification is bounded and fails closed',t=>{
  const root=tmp(t,'scope-bound-');for(let i=0;i<30;i++)w(root,`pkg/d${i}/f.txt`);
- assert.match(patternSymlinkProblem(root,canonicalClaim(root,'pkg/**/f.txt'),20)!,/exceed 20 entries/);
+ assert.match(patternSymlinkProblem(root,canonicalClaim(root,'pkg/**/f.txt'),20)!,/inspection incomplete: more than 20 .*cannot be verified/);
  assert.equal(patternSymlinkProblem(root,canonicalClaim(root,'pkg/**/f.txt')),null);
 });
 test('claims reject unparseable scopes explicitly instead of treating them as literal paths',t=>{
@@ -264,4 +264,92 @@ test('batch: a wildcard scope that would traverse a symlink blocks before any ag
  assert.equal(h.store.get(id)!.status,'BLOCKED');assert.match(JSON.parse(h.store.get(id)!.payload).error,/Unsafe file scope.*src\/\*\/gen\.txt.*traverse symlink src\/link/);
  assert.equal(h.calls.filter(c=>!c.prompt.startsWith('You are the planner')).length,0,'no node or final agent call');
  assert.throws(()=>readFileSync(join(h.dir,'outside','gen.txt')),/ENOENT/);
+});
+
+// ---------------------------------------------------------------- audit finding: symlinks inside a wildcard-matched SUBTREE
+// A pattern authorizes the whole subtree of every directory it matches (covers() is subtree-closed), so the pre-dispatch inspection has to reach it too.
+const problem=(root:string,s:string,limit?:number)=>patternSymlinkProblem(root,canonicalClaim(root,s),limit);
+test('audit finding: the exact reported case (src/pkg* with src/pkgOne/inner-link -> /etc) is refused, not authorized',t=>{
+ const root=tmp(t,'scope-subtree-');mkdirSync(join(root,'src','pkgOne'),{recursive:true});symlinkSync('/etc',join(root,'src','pkgOne','inner-link'));
+ const claim=canonicalClaim(root,'src/pkg*');
+ assert.equal(claim.unsafe,undefined,'the claim itself is a valid pattern');assert.equal(covers(claim.scope!,'src/pkgOne/inner-link/x'),true,'subtree-closed semantics are unchanged');
+ assert.match(patternSymlinkProblem(root,claim)!,/symlink src\/pkgOne\/inner-link .*leaves the project/);
+});
+test('subtree inspection: nested escapes, dangling and looping links at depth are refused; ordinary content and in-project links are accepted',t=>{
+ const base=tmp(t,'scope-subtree2-'),root=join(base,'project'),outside=join(base,'outside');mkdirSync(root);mkdirSync(outside);
+ w(root,'src/pkgOne/a/b/c/mod.py');w(root,'src/pkgOne/data.txt');w(root,'src/other/x.py');
+ assert.equal(problem(root,'src/pkg*'),null,'legitimate wildcard match with regular content');
+ assert.equal(problem(root,'src/*'),null);assert.equal(problem(root,'src/**/c'),null);
+ symlinkSync('../data.txt',join(root,'src','pkgOne','a','inner.txt'));symlinkSync('../other',join(root,'src','pkgOne','otherlink'));
+ assert.equal(problem(root,'src/pkg*'),null,'in-project links (file or directory) are allowed: writes through them land on their target path, which the ledger owns or flags');
+ symlinkSync(outside,join(root,'src','pkgOne','a','b','c','deep-escape'));
+ assert.match(problem(root,'src/pkg*')!,/src\/pkgOne\/a\/b\/c\/deep-escape .*leaves the project/,'escape at depth 5');
+ assert.match(problem(root,'src/*')!,/deep-escape/);assert.match(problem(root,'src/pkgO?e')!,/deep-escape/);
+ assert.equal(problem(root,'src/other*'),null,'a sibling subtree is unaffected');
+ assert.equal(problem(root,'src/pkgOne/a/b/c/m*'),null,'a final match that is a regular file never inspects unrelated links');
+});
+test('subtree inspection: a ** match whose final directory contains an escaping link is refused (** keeps refusing every link it would walk through)',t=>{
+ const base=tmp(t,'scope-subtree2b-'),root=join(base,'project'),outside=join(base,'outside');mkdirSync(root);mkdirSync(outside);w(root,'src/pkgOne/a/b/c/mod.py');
+ assert.equal(problem(root,'src/**/c'),null);
+ symlinkSync(outside,join(root,'src','pkgOne','a','b','c','deep-escape'));
+ assert.match(problem(root,'src/**/c')!,/deep-escape/);assert.match(problem(root,'src/pkgOne/*/b/c')!,/deep-escape .*leaves the project/);
+});
+test('subtree inspection: dangling, looping and unresolvable links fail closed',t=>{
+ for(const [name,target] of [['dangling','missing-target'],['loop','loop'],['absolute-missing','/nonexistent/zzz']] as const){
+  const root=tmp(t,'scope-subtree3-');w(root,'src/pkgOne/ok.py');symlinkSync(target,join(root,'src','pkgOne',name));
+  assert.match(problem(root,'src/pkg*')!,new RegExp(`dangling or unresolvable symlink src/pkgOne/${name}$`),name);
+ }
+});
+test('subtree inspection mirrors the manifest exclusions: .venv, node_modules, .git, pyvenv.cfg and CACHEDIR.TAG directories are not walked',t=>{
+ const base=tmp(t,'scope-subtree4-'),root=join(base,'project'),outside=join(base,'outside');mkdirSync(root);mkdirSync(outside);
+ for(const d of ['.venv','node_modules','.git','.cache'])mkdirSync(join(root,'src','pkgOne',d),{recursive:true}),symlinkSync(outside,join(root,'src','pkgOne',d,'escape'));
+ w(root,'src/pkgOne/env/pyvenv.cfg');symlinkSync('/usr/bin/python3',join(root,'src','pkgOne','env','python'));
+ w(root,'src/pkgOne/tool-cache/CACHEDIR.TAG','Signature: 8a477f597d28d172789f06886806bc55\n');symlinkSync(outside,join(root,'src','pkgOne','tool-cache','escape'));
+ assert.equal(problem(root,'src/pkg*'),null,'untracked, re-creatable directories are not inspected (venvs legitimately link to the system interpreter)');
+ w(root,'src/pkgOne/fake-cache/CACHEDIR.TAG','not the signature');symlinkSync(outside,join(root,'src','pkgOne','fake-cache','escape'));
+ assert.match(problem(root,'src/pkg*')!,/fake-cache\/escape/,'a CACHEDIR.TAG without the official signature does not exempt a directory');
+});
+test('subtree inspection fails closed with an explicit diagnostic when the bound is exceeded, and the default follows the fingerprint limit',t=>{
+ const root=tmp(t,'scope-subtree5-');for(let i=0;i<12;i++)w(root,`src/pkgOne/d${i}/f.txt`);
+ assert.match(problem(root,'src/pkg*',5)!,/inspection incomplete.*more than 5 .*cannot be verified/);
+ assert.match(problem(root,'src/pkg*',11)!,/more than 11 directories|more than 11 files/);
+ assert.equal(problem(root,'src/pkg*',100),null);assert.equal(problem(root,'src/pkg*'),null,'default = DEFAULT fingerprint file limit');
+ // a regular-file-only subtree larger than the old fixed 20 000 bound is now inspectable
+ const big=tmp(t,'scope-subtree6-');mkdirSync(join(big,'src','pkgOne'),{recursive:true});for(let i=0;i<21000;i++)writeFileSync(join(big,'src','pkgOne',`f${i}.txt`),'');
+ assert.equal(problem(big,'src/pkg*'),null);
+});
+test('literal scopes are unchanged by the subtree inspection (compatibility)',t=>{
+ const root=tmp(t,'scope-subtree7-');mkdirSync(join(root,'src'));symlinkSync('/etc',join(root,'src','inner-link'));
+ assert.equal(canonicalClaim(root,'src').unsafe,undefined);assert.equal(problem(root,'src'),null,'literal directory scopes keep their historical behaviour (documented limitation)');
+ assert.equal(claimsOverlap(canonicalClaim(root,'src'),canonicalClaim(root,'src/pkg*')),true,'locking decisions are unaffected');
+});
+test('adaptive: a nested link escape inside a wildcard-matched directory blocks before any provider call',async t=>{
+ const nodes=[node('w',{scopes:['src/pkg*']})];
+ const r=arig(t,{git:true,nodes,setup:cwd=>{mkdirSync(join(cwd,'src','pkgOne','deep'),{recursive:true});mkdirSync(join(cwd,'..','outside'));symlinkSync('../../../../outside',join(cwd,'src','pkgOne','deep','inner-link'));},
+  onNode:(_g,cwd)=>{w(cwd,'src/pkgOne/deep/inner-link/gen.txt','LEAK');}});
+ const id=r.store.submit('Execute the persisted adaptive graph',r.cwd);r.store.saveNode(id,{...nodes[0],id:id+':w',status:'READY',attempts:0});
+ r.store.patch(id,'READY',{phase:'execution',plan:{nodes,checks:[]},adaptive:{startedAt:Date.now(),expansions:0}});
+ await r.coordinator.tick();
+ assert.equal(r.store.get(id)!.status,'BLOCKED');assert.match(r.payload(id).error,/Unsafe file scope.*src\/pkg\*.*src\/pkgOne\/deep\/inner-link .*leaves the project/);
+ assert.equal(r.calls.length,0);assert.equal(r.started.length,0);assert.throws(()=>readFileSync(join(r.dir,'outside','gen.txt')),/ENOENT/);
+});
+test('adaptive: legitimate wildcard directories containing ordinary files and in-project links still run',async t=>{
+ const nodes=[node('w',{scopes:['src/pkg*']})];
+ const r=arig(t,{git:true,nodes,setup:cwd=>{w(cwd,'src/pkgOne/a.py');w(cwd,'src/shared/s.py');symlinkSync('../shared',join(cwd,'src','pkgOne','shared-link'));},onNode:(_g,cwd)=>{w(cwd,'src/pkgOne/new.py','ok');}});
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.events(id,'scope_violation').length,0);
+});
+test('adaptive: a write through an allowed in-project link to an unauthorized target is still a scope violation',async t=>{
+ const nodes=[node('w',{scopes:['src/pkg*']})];
+ const r=arig(t,{git:true,nodes,setup:cwd=>{w(cwd,'secrets/key.txt','k');mkdirSync(join(cwd,'src'));symlinkSync('../secrets',join(cwd,'src','pkgOne'));},onNode:()=>{}});
+ // a directory symlink matched by the final segment is a link entry, not a subtree: the in-project target is not authorized by the pattern
+ const claim=canonicalClaim(r.cwd,'src/pkg*');assert.equal(patternSymlinkProblem(r.cwd,claim),null);
+ const rep=new Ledger({}).settle({'secrets/key.txt':'tampered'},[{key:'w',write:true,claims:[claim],startedAt:0}],'w');
+ assert.deepEqual(rep.violations.map(v=>[v.path,v.reason]),[['secrets/key.txt','outside_all_claims']],'the ledger backstop flags writes landing outside the claims');
+});
+test('batch: a nested link escape inside a wildcard-matched directory blocks before any agent runs',async t=>{
+ const h=harness(t,{nodes:[{key:'write',goal:'write',scopes:['src/pkg*'],readOnly:false,kind:'code',complexity:2}],cwdSetup:cwd=>{mkdirSync(join(cwd,'src','pkgOne'),{recursive:true});mkdirSync(join(cwd,'..','outside'));symlinkSync('../../../outside',join(cwd,'src','pkgOne','inner-link'));}});
+ h.after.node=(_p,cwd)=>w(cwd,'src/pkgOne/inner-link/gen.txt','LEAK');
+ const id=h.store.submit('write',h.cwd);await h.coordinator.tick();
+ assert.equal(h.store.get(id)!.status,'BLOCKED');assert.match(JSON.parse(h.store.get(id)!.payload).error,/Unsafe file scope.*src\/pkg\*.*src\/pkgOne\/inner-link .*leaves the project/);
+ assert.equal(h.calls.filter(c=>!c.prompt.startsWith('You are the planner')).length,0);assert.throws(()=>readFileSync(join(h.dir,'outside','gen.txt')),/ENOENT/);
 });

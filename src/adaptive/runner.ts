@@ -60,7 +60,7 @@ export class AdaptiveRunner{
   if(n.scopes.length===0&&!n.readOnly)throw new IncompleteWork(`Node ${n.key} has no file scopes and is not read-only; automatic execution blocked; reconciliation required`);
   for(const scope of n.scopes){const claim=canonicalClaim(this.env.root,scope,this.env.scopePrefix||'');
    if(claim.unsafe)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${scope}: ${claim.note??'scope cannot be resolved safely'}; automatic execution and commit blocked; reconciliation required`);
-   const link=patternSymlinkProblem(this.env.root,claim);
+   const link=patternSymlinkProblem(this.env.root,claim,this.env.config.fingerprintMaxFiles);
    if(link)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${scope}: ${link}; automatic execution and commit blocked; reconciliation required`);
   }
  }

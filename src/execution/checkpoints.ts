@@ -21,7 +21,7 @@ import {createHash} from 'node:crypto';
  */
 export type FingerprintLimits={maxBytes:number;maxFiles:number};
 export const DEFAULT_FINGERPRINT_LIMITS:FingerprintLimits={maxBytes:2*1024**3,maxFiles:250_000};
-const NAME_EXCLUDED=new Set(['node_modules','.git','.cache','.venv']);
+export const NAME_EXCLUDED:ReadonlySet<string>=new Set(['node_modules','.git','.cache','.venv']);
 const CACHE_TAG_SIGNATURE='Signature: 8a477f597d28d172789f06886806bc55';
 const CHUNK=1024*1024;
 export type Exclusion={path:string;kind:'name'|'virtualenv'|'cache-dir'};
@@ -43,6 +43,10 @@ export function hashFileStreaming(path:string,mode:number,buf:Buffer=Buffer.allo
 }
 function cacheTag(path:string):boolean{
  try{const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);try{const b=Buffer.alloc(CACHE_TAG_SIGNATURE.length);const n=readSync(fd,b,0,b.length,0);return n===b.length&&b.toString('latin1')===CACHE_TAG_SIGNATURE;}finally{closeSync(fd);}}catch{return false;}
+}
+/** Is `dir` (whose entries are `entries`) a directory the manifest excludes by marker (Python virtualenv or signed tool cache)? Same rule as manifest(); used by the scope symlink inspection so both agree on what is untracked. */
+export function isMarkerDirectory(dir:string,entries:readonly {name:string;isFile():boolean}[]):boolean{
+ return entries.some(e=>e.name==='pyvenv.cfg'&&e.isFile())||entries.some(e=>e.name==='CACHEDIR.TAG'&&e.isFile()&&cacheTag(join(dir,'CACHEDIR.TAG')));
 }
 const last=new Map<string,ManifestReport>();
 /** What the most recent manifest() of this root scanned and excluded (for task events). */

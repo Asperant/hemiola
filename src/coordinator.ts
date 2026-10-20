@@ -305,7 +305,7 @@ export class Coordinator {
   for(const n of batch){if(n.readOnly)continue;for(const s of (n.scopes as string[])){
    const p=parseScope(s,{prefix});if(!p.ok)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${s}: ${p.reason}; automatic execution and commit blocked; reconciliation required`);
    if(!p.scope.pattern)continue;
-   const claim=canonicalClaim(root,s,prefix);const problem=claim.unsafe?claim.note:patternSymlinkProblem(root,claim);
+   const claim=canonicalClaim(root,s,prefix);const problem=claim.unsafe?claim.note:patternSymlinkProblem(root,claim,this.config.fingerprintMaxFiles);
    if(problem)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${s}: ${problem}; automatic execution and commit blocked; reconciliation required`);
   }}
  }

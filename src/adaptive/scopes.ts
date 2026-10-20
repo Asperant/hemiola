@@ -1,6 +1,6 @@
 import {lstatSync,realpathSync,readdirSync,readlinkSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {hashFileStreaming} from '../execution/checkpoints.js';
+import {hashFileStreaming,DEFAULT_FINGERPRINT_LIMITS,NAME_EXCLUDED,isMarkerDirectory} from '../execution/checkpoints.js';
 import {isAbsolute,join,relative,sep} from 'node:path';
 import {parseScope,compile,covers as scopeCovers,overlap,scopesOverlap,segMatches,type Compiled,type Seg} from '../scope-pattern.js';
 
@@ -41,23 +41,46 @@ export function canonicalClaim(root:string,scope:string,prefix=''):Claim{
  return {path:segs.map(segText).join('/'),exclusive:false,scope:{raw:sc.raw,segs,pattern:sc.pattern}};
 }
 /**
- * A wildcard never follows a link, but the directories it can reach are checked once, bounded: a pattern that would traverse a symlink (or
- * whose final match is a dangling/outside-the-project link) cannot be verified and is refused, exactly like a literal scope through a link.
- * Returns a diagnostic, or null when the pattern's reachable tree is link-free. Visiting more than `limit` directory entries fails closed.
+ * Pre-dispatch symlink inspection of a wildcard scope. A wildcard never follows a link, and (policy):
+ *  - a link a wildcard would TRAVERSE (matched before the last segment, or by `**`) refuses the scope;
+ *  - a link that is itself the final match, or that sits ANYWHERE inside the subtree of a directory the final segment matches (the subtree is authorized,
+ *    see scope-pattern.ts), refuses the scope when it is dangling, unresolvable, looping or leaves the project; a link whose target stays inside the
+ *    project is accepted (its writes land on the target path, which the ledger owns or reports as a violation).
+ * Directories the project manifest excludes (.git, node_modules, .cache, .venv, pyvenv.cfg / signed CACHEDIR.TAG directories) are not inspected: nothing
+ * in them is tracked, so a link there changes neither detection nor authorization.
+ * The walk is bounded by `limit` (default: the fingerprint file limit, which already stops tasks on larger projects) for files/links and, separately, for
+ * directories. Exceeding it, or failing to list a directory, REFUSES the scope: "cannot verify" is never "safe".
+ * Returns a diagnostic, or null. This is a point-in-time check (no TOCTOU guarantee) and is not OS isolation.
  */
-export function patternSymlinkProblem(root:string,claim:Claim,limit=20000):string|null{
+export function patternSymlinkProblem(root:string,claim:Claim,limit:number=DEFAULT_FINGERPRINT_LIMITS.maxFiles):string|null{
  const sc=claim.scope;if(!sc||!sc.pattern||claim.unsafe)return null;
  let realRoot:string;try{realRoot=realpathSync(root);}catch{return 'project root cannot be resolved safely';}
  const segs=sc.segs;let k=0;while(k<segs.length&&segs[k]!.k==='lit')k++;
- const rel=(dir:string,name?:string)=>[dir,name].filter(Boolean).join('/');
- let visited=0;const seen=new Set<string>();const stack:[string,number][]=[[segs.slice(0,k).map(segText).join('/'),k]];
+ const rel=(dir:string,name:string)=>dir?dir+'/'+name:name;
  const outside=(path:string)=>{const r=relative(realRoot,path);return r==='..'||r.startsWith('..'+sep)||isAbsolute(r);};
+ let files=0,dirs=0;const SUBTREE=-1;
+ const seen=new Set<string>();const stack:[string,number][]=[[segs.slice(0,k).map(segText).join('/'),k]];
+ const incomplete=(what:string)=>`symlink inspection incomplete: more than ${limit} ${what} under the directories this pattern can reach (limit follows fingerprintMaxFiles); its symlinks cannot be verified`;
+ /** a link that is the final match or lies in an authorized subtree */
+ const linkProblem=(path:string,where:string):string|null=>{
+  let target:string;try{target=realpathSync(join(realRoot,path));}catch{return `${where} dangling or unresolvable symlink ${path}`;}
+  return outside(target)?`${where} symlink ${path} that leaves the project`:null;
+ };
  while(stack.length){
   const [dir,s]=stack.pop()!;const key=dir+'\0'+s;if(seen.has(key))continue;seen.add(key);
-  if(s>=segs.length)continue;
+  if(s!==SUBTREE&&s>=segs.length)continue;
   let entries:import('node:fs').Dirent[];
-  try{entries=readdirSync(join(realRoot,dir),{withFileTypes:true});}catch(err){if((err as NodeJS.ErrnoException).code==='ENOENT'||(err as NodeJS.ErrnoException).code==='ENOTDIR')continue;return `directory ${dir||'.'} cannot be listed safely`;}
-  visited+=entries.length;if(visited>limit)return `the directories reachable by this pattern exceed ${limit} entries; its symlinks cannot be verified`;
+  try{entries=readdirSync(join(realRoot,dir),{withFileTypes:true});}catch(err){if((err as NodeJS.ErrnoException).code==='ENOENT'||(err as NodeJS.ErrnoException).code==='ENOTDIR')continue;return `directory ${dir||'.'} cannot be listed safely; symlinks under it cannot be verified`;}
+  if(dir&&isMarkerDirectory(join(realRoot,dir),entries))continue;// untracked by the manifest
+  for(const e of entries){if(NAME_EXCLUDED.has(e.name))continue;if(e.isDirectory()){if(++dirs>limit)return incomplete('directories');}else if(++files>limit)return incomplete('files and links');}
+  if(s===SUBTREE){
+   for(const e of entries){
+    if(NAME_EXCLUDED.has(e.name))continue;const path=rel(dir,e.name);
+    if(e.isSymbolicLink()){const p=linkProblem(path,'directory authorized by this pattern contains');if(p)return p;}
+    else if(e.isDirectory())stack.push([path,SUBTREE]);
+   }
+   continue;
+  }
   const seg=segs[s]!,last=s===segs.length-1;
   if(seg.k==='any')stack.push([dir,s+1]);
   for(const e of entries){
@@ -65,12 +88,11 @@ export function patternSymlinkProblem(root:string,claim:Claim,limit=20000):strin
    const path=rel(dir,e.name);
    if(e.isSymbolicLink()){
     if(!last||seg.k==='any')return `pattern would traverse symlink ${path}; wildcard scopes never follow links`;
-    let target:string;try{target=realpathSync(join(realRoot,path));}catch{return `pattern matches dangling symlink ${path}`;}
-    if(outside(target))return `pattern matches symlink ${path} that leaves the project`;
+    const p=linkProblem(path,'pattern matches');if(p)return p;
     continue;
    }
    if(seg.k==='any'){if(e.isDirectory())stack.push([path,s]);}
-   else if(!last&&e.isDirectory())stack.push([path,s+1]);
+   else if(e.isDirectory())stack.push([path,last?SUBTREE:s+1]);// the last segment authorizes the whole subtree: inspect it too
   }
  }
  return null;
