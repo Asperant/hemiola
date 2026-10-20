@@ -1,22 +1,31 @@
 import {lstatSync,realpathSync,readdirSync,readlinkSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {hashFileStreaming} from '../execution/checkpoints.js';
-import {isAbsolute,join,relative,sep,posix} from 'node:path';
+import {isAbsolute,join,relative,sep} from 'node:path';
+import {parseScope,compile,covers as scopeCovers,overlap,scopesOverlap,segMatches,type Compiled,type Seg} from '../scope-pattern.js';
 
 /** A write/read claim of a node on part of the project tree. `path` is project-root-relative (posix), '*' = the whole project. */
-export type Claim={path:string;/** Scheduling lock only: conflicts with every other write/read claim, never grants file access. */exclusive:boolean;/** The scope cannot safely authorize any file access. */unsafe?:boolean;note?:string};
-export const overlapsPath=(a:string,b:string)=>a==='*'||b==='*'||a===b||a.startsWith(b+'/')||b.startsWith(a+'/');
+export type Claim={path:string;/** Scheduling lock only: conflicts with every other write/read claim, never grants file access. */exclusive:boolean;/** The scope cannot safely authorize any file access. */unsafe?:boolean;note?:string;/** The compiled scope (literal or bounded pattern) every authorization, ownership and overlap decision uses; absent = parsed from `path`. */scope?:Compiled};
+export const overlapsPath=(a:string,b:string)=>scopesOverlap(a,b);
+const lits=(parts:string[]):Seg[]=>parts.map(t=>({k:'lit',t}) as Seg);
+const segText=(g:Seg)=>g.k==='any'?'**':g.t;
+const scopeOf=(c:Claim):Compiled|null=>c.scope??(c.path==='*'?{raw:'*',segs:[],pattern:false}:compile(c.path));
 
 /**
  * Canonical form of a scope. Symlinked path components are resolved (so two scopes that reach the same file through a link
- * conflict); unsafe resolution fails closed and retains an exclusive scheduling lock.
+ * conflict); unsafe resolution fails closed and retains an exclusive scheduling lock. Wildcard patterns (see scope-pattern.ts) are
+ * canonicalised up to their first wildcard segment; the wildcard remainder is matched lexically against manifest paths and is
+ * checked for symlinks separately (`patternSymlinkProblem`). `prefix` is a trusted literal directory the scope lives under.
  */
-export function canonicalClaim(root:string,scope:string):Claim{
- const unsafe=(note:string):Claim=>({path:scope,exclusive:true,unsafe:true,note});
+export function canonicalClaim(root:string,scope:string,prefix=''):Claim{
+ const unsafe=(note:string):Claim=>({path:prefix?prefix+'/'+scope:scope,exclusive:true,unsafe:true,note});
  let realRoot:string;try{realRoot=realpathSync(root);}catch{return unsafe('project root cannot be resolved safely');}
- if(scope==='*')return {path:'*',exclusive:false};
+ const parsed=parseScope(scope,{prefix});
+ if(!parsed.ok)return unsafe(parsed.reason);
+ const sc=parsed.scope;
+ if(!sc.segs.length)return {path:'*',exclusive:false,scope:sc};
  const outside=(path:string)=>{const rel=relative(realRoot,path);return rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel);};
- const parts=scope.split('/').filter(Boolean);
+ const parts:string[]=[];for(const g of sc.segs){if(g.k!=='lit')break;parts.push(g.t);}// the literal prefix that can be resolved on disk
  let current=realRoot;let i=0;
  for(;i<parts.length;i++){
   const next=join(current,parts[i]!);if(outside(next))return unsafe('scope leaves the project');
@@ -26,13 +35,50 @@ export function canonicalClaim(root:string,scope:string):Claim{
    current=target;continue;}
   current=next;
  }
- const base=relative(realRoot,current).split(sep).join('/');
- const rest=parts.slice(i).join('/');
- const path=posix.normalize([base,rest].filter(Boolean).join('/')||'.');
- if(path==='..'||path.startsWith('../'))return unsafe('scope leaves the project');
- return {path:path==='.'?'*':path,exclusive:false};
+ const base=relative(realRoot,current).split(sep).filter(Boolean);
+ const segs=[...lits(base),...sc.segs.slice(i)];
+ if(!segs.length)return {path:'*',exclusive:false,scope:{...sc,segs}};
+ return {path:segs.map(segText).join('/'),exclusive:false,scope:{raw:sc.raw,segs,pattern:sc.pattern}};
 }
-export const claimsOverlap=(a:Claim,b:Claim)=>a.exclusive||b.exclusive||overlapsPath(a.path,b.path);
+/**
+ * A wildcard never follows a link, but the directories it can reach are checked once, bounded: a pattern that would traverse a symlink (or
+ * whose final match is a dangling/outside-the-project link) cannot be verified and is refused, exactly like a literal scope through a link.
+ * Returns a diagnostic, or null when the pattern's reachable tree is link-free. Visiting more than `limit` directory entries fails closed.
+ */
+export function patternSymlinkProblem(root:string,claim:Claim,limit=20000):string|null{
+ const sc=claim.scope;if(!sc||!sc.pattern||claim.unsafe)return null;
+ let realRoot:string;try{realRoot=realpathSync(root);}catch{return 'project root cannot be resolved safely';}
+ const segs=sc.segs;let k=0;while(k<segs.length&&segs[k]!.k==='lit')k++;
+ const rel=(dir:string,name?:string)=>[dir,name].filter(Boolean).join('/');
+ let visited=0;const seen=new Set<string>();const stack:[string,number][]=[[segs.slice(0,k).map(segText).join('/'),k]];
+ const outside=(path:string)=>{const r=relative(realRoot,path);return r==='..'||r.startsWith('..'+sep)||isAbsolute(r);};
+ while(stack.length){
+  const [dir,s]=stack.pop()!;const key=dir+'\0'+s;if(seen.has(key))continue;seen.add(key);
+  if(s>=segs.length)continue;
+  let entries:import('node:fs').Dirent[];
+  try{entries=readdirSync(join(realRoot,dir),{withFileTypes:true});}catch(err){if((err as NodeJS.ErrnoException).code==='ENOENT'||(err as NodeJS.ErrnoException).code==='ENOTDIR')continue;return `directory ${dir||'.'} cannot be listed safely`;}
+  visited+=entries.length;if(visited>limit)return `the directories reachable by this pattern exceed ${limit} entries; its symlinks cannot be verified`;
+  const seg=segs[s]!,last=s===segs.length-1;
+  if(seg.k==='any')stack.push([dir,s+1]);
+  for(const e of entries){
+   if(!segMatches(seg,e.name))continue;
+   const path=rel(dir,e.name);
+   if(e.isSymbolicLink()){
+    if(!last||seg.k==='any')return `pattern would traverse symlink ${path}; wildcard scopes never follow links`;
+    let target:string;try{target=realpathSync(join(realRoot,path));}catch{return `pattern matches dangling symlink ${path}`;}
+    if(outside(target))return `pattern matches symlink ${path} that leaves the project`;
+    continue;
+   }
+   if(seg.k==='any'){if(e.isDirectory())stack.push([path,s]);}
+   else if(!last&&e.isDirectory())stack.push([path,s+1]);
+  }
+ }
+ return null;
+}
+export const claimsOverlap=(a:Claim,b:Claim)=>{
+ if(a.exclusive||b.exclusive)return true;
+ const x=scopeOf(a),y=scopeOf(b);return !x||!y||overlap(x,y);
+};
 
 export type Active={key:string;write:boolean;claims:Claim[];startedAt:number};
 /** First active entry that cannot run together with `candidate` (write/write and read/write overlaps conflict; read/read does not). */
@@ -65,7 +111,7 @@ export type Violation=Change&{/** nodes that could have produced the change; emp
 export type SettleReport={accepted:Change[];deferred:Change[];violations:Violation[];ambiguous:boolean};
 
 export const diffManifests=(a:Manifest,b:Manifest):Change[]=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]!==b[p]).sort().map(p=>({path:p,change:a[p]===undefined?'added' as const:b[p]===undefined?'deleted' as const:'modified' as const}));
-const covers=(c:Claim,path:string)=>!c.unsafe&&(c.path==='*'||path===c.path||path.startsWith(c.path+'/'));
+const covers=(c:Claim,path:string)=>{if(c.unsafe)return false;const sc=scopeOf(c);return !!sc&&scopeCovers(sc,path);};
 
 /**
  * Accepted project state shared by concurrently running nodes. A global before/after comparison cannot tell WHICH node (or which

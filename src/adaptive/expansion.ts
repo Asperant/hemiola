@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {parseScope,scopesOverlap,scopeWithin,scopeError} from '../scope-pattern.js';
 import {hasCycle} from './graph.js';
 import {similarity} from './plan-quality.js';
 import {scopesAllowed,SCOPELESS_MESSAGE,REMAINING_WORK_MAX_CHARS} from '../plan-repair.js';
@@ -18,8 +19,9 @@ export type ExistingNode={key:string;goal:string;dependsOn:string[];scopes:strin
 export type Budgets={maxNodes:number;maxExpansionNodes:number;maxExpansions:number;expansionsUsed:number};
 export type FinalNode=ExistingNode&{id?:string;kind?:string;complexity?:number;acceptance?:string;tools?:string[];effort?:string;attempts?:number;dynamic:true;origin:{parent:string;depth:number;expansion:number}};
 export type Validated={ok:true;nodes:FinalNode[];edges:{key:string;addDependsOn:string}[];warnings:string[]}|{ok:false;reasons:string[]};
-const within=(s:string,env:string[])=>env.includes('*')||env.some(e=>s===e||s.startsWith(e+'/'));
-const unsafeScope=(s:string)=>s!=='*'&&(s.startsWith('/')||s.split('/').some(p=>['..','.',''].includes(p)));
+/** Sound containment: a literal directory covers everything beneath it; a pattern is inside the envelope only when that can be proven (otherwise it is outside). */
+const within=(s:string,env:string[])=>env.includes('*')||env.some(e=>scopeWithin(s,e));
+const scopeProblem=(s:string)=>{const p=parseScope(s);return p.ok?null:p.reason;};
 /**
  * `envelope` = the scopes of the plan the user's request was decomposed into: an expansion may refine work INSIDE it, never reach beyond it.
  * `parent` = the node that proposed it ('leader' when the leader replans, depth 0).
@@ -35,11 +37,12 @@ export function validateExpansion(ex:Expansion,ctx:{parent:{key:string;depth:num
  const rename=new Map<string,string>();for(const n of ex.nodes){let k=n.key;if(existingKeys.has(k)){k=`${ctx.parent.key}.${n.key}`;for(let i=2;existingKeys.has(k);i++)k=`${ctx.parent.key}.${n.key}-${i}`;warnings.push(`key "${n.key}" already exists: renamed to "${k}"`);}rename.set(n.key,k);}
  const env=ctx.envelope;
  for(const n of ex.nodes){
-  if(n.scopes.some(unsafeScope))reasons.push(`"${n.key}": unsafe scope`);
+  const problem=n.scopes.map(scopeProblem).find(Boolean);
+  if(problem)reasons.push(`"${n.key}": unsafe scope: ${problem}`);
   else if(n.scopes.some(s=>!within(s,env)))reasons.push(`"${n.key}": scope ${JSON.stringify(n.scopes.filter(s=>!within(s,env)))} is outside what the original plan covers`);
   if(/\bgit\s+(commit|push|tag|branch)\b|\bpublish\b|\bgit-commit\b/i.test(n.goal))reasons.push(`"${n.key}": commit/push/publish work is owned by the orchestrator`);
   for(const d of n.dependsOn)if(!existingKeys.has(d)&&!proposedKeys.has(d))reasons.push(`"${n.key}": unknown dependency "${d}"`);
-  for(const o of ctx.existing){if(o.readOnly!==n.readOnly)continue;const sc=n.scopes.some(x=>o.scopes.some(y=>x==='*'||y==='*'||x===y||x.startsWith(y+'/')||y.startsWith(x+'/')));
+  for(const o of ctx.existing){if(o.readOnly!==n.readOnly)continue;const sc=n.scopes.some(x=>o.scopes.some(y=>scopesOverlap(x,y)));
    if(sc&&similarity(n.goal,o.goal)>=0.85){reasons.push(`"${n.key}" repeats existing node "${o.key}"`);break;}}
  }
  for(let i=0;i<ex.nodes.length;i++)for(let j=i+1;j<ex.nodes.length;j++){const a=ex.nodes[i]!,c=ex.nodes[j]!;if(a.readOnly===c.readOnly&&similarity(a.goal,c.goal)>=0.85&&a.scopes.some(x=>c.scopes.includes(x)))reasons.push(`"${c.key}" repeats "${a.key}" inside the same expansion`);}

@@ -6,7 +6,7 @@ import type {Resources} from '../resources/resource-monitor.js';
 import {redact} from '../security.js';
 import {hasCycle} from './graph.js';
 import {AgentPool,type PoolHost,type PoolNode,type PoolSnapshot,type RunOutcome,type SettleDecision,type Capacity} from './pool.js';
-import {captureProvenance,canonicalClaim,diffManifests,Ledger,type Active,type Claim,type Manifest} from './scopes.js';
+import {captureProvenance,canonicalClaim,patternSymlinkProblem,diffManifests,Ledger,type Active,type Claim,type Manifest} from './scopes.js';
 import {classifyFailure,nextBoost,NO_BOOST,type Boost} from './escalation.js';
 import {extractExpansion,expansionSchema,validateExpansion,MAX_DEPTH,type ExistingNode} from './expansion.js';
 import {repairPlanResponse} from '../plan-repair.js';
@@ -54,13 +54,14 @@ export class AdaptiveRunner{
  constructor(private env:RunnerEnv){}
 
  private payload(){return JSON.parse(this.env.store.get(this.env.task.id)!.payload);}
- private projectScope(s:string){return s==='*'?(this.env.scopePrefix||'*'):(this.env.scopePrefix?this.env.scopePrefix+'/'+s:s);}
  /** A read-only node without scopes reads whatever it needs: for SCHEDULING it takes a shared whole-project read claim (waits for writers, runs beside other readers). It grants no write access and adds nothing to the expansion envelope. */
- private claimsOf=(n:Pick<RNode,'scopes'|'readOnly'>):Claim[]=>n.scopes.length===0&&n.readOnly?[canonicalClaim(this.env.root,this.projectScope('*'))]:n.scopes.map(s=>{const p=this.projectScope(s);return canonicalClaim(this.env.root,p);});
+ private claimsOf=(n:Pick<RNode,'scopes'|'readOnly'>):Claim[]=>n.scopes.length===0&&n.readOnly?[canonicalClaim(this.env.root,'*',this.env.scopePrefix||'')]:n.scopes.map(s=>canonicalClaim(this.env.root,s,this.env.scopePrefix||''));
  private assertSafeScopes(n:Pick<RNode,'key'|'scopes'|'readOnly'>){
   if(n.scopes.length===0&&!n.readOnly)throw new IncompleteWork(`Node ${n.key} has no file scopes and is not read-only; automatic execution blocked; reconciliation required`);
-  for(const scope of n.scopes){const claim=canonicalClaim(this.env.root,this.projectScope(scope));
+  for(const scope of n.scopes){const claim=canonicalClaim(this.env.root,scope,this.env.scopePrefix||'');
    if(claim.unsafe)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${scope}: ${claim.note??'scope cannot be resolved safely'}; automatic execution and commit blocked; reconciliation required`);
+   const link=patternSymlinkProblem(this.env.root,claim);
+   if(link)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${scope}: ${link}; automatic execution and commit blocked; reconciliation required`);
   }
  }
  private budget():string|null{

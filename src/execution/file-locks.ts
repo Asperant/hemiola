@@ -2,11 +2,13 @@ import {createHash} from 'node:crypto';
 import {mkdirSync,openSync,closeSync,unlinkSync,existsSync,readFileSync,writeFileSync,statSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import type {Store} from '../queue/task-store.js';
-export function overlaps(a:string,b:string){return a==='*'||b==='*'||a===b||a.startsWith(b+'/')||b.startsWith(a+'/');}
+import {parseScope,scopesOverlap} from '../scope-pattern.js';
+/** Scope overlap, shared with authorization and the adaptive scheduler (src/scope-pattern.ts): literals keep their prefix semantics, patterns are compared conservatively. */
+export function overlaps(a:string,b:string){return scopesOverlap(a,b);}
 export class FileLocks {
  constructor(private store:Store,private lockDir:string){mkdirSync(lockDir,{recursive:true,mode:0o700});}
  acquire(project:string,scopes:string[],owner:string,ttl=30000):(()=>void)|null {
-  project=resolve(project);if(scopes.some(s=>s!=='*'&&(s.startsWith('/')||s.split('/').includes('..'))))throw new Error('Invalid lock scope');
+  project=resolve(project);for(const s of scopes){const p=parseScope(s);if(!p.ok)throw new Error('Invalid lock scope: '+p.reason);}
   const path=join(this.lockDir,createHash('sha256').update(project).digest('hex')+'.guard');
   let fd:number;try{fd=openSync(path,'wx',0o600);}catch {if(existsSync(path)&&Date.now()-statSync(path).mtimeMs>ttl){try{unlinkSync(path);}catch{}}return null;}
   let acquired=false;
