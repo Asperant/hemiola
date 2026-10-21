@@ -12,7 +12,13 @@
  *  - a path is covered when some leading run of its segments matches the whole pattern (a matched directory covers its subtree, as a literal directory does;
  *    for patterns that subtree never extends into the protected names below);
  *  - wildcards never match a name starting with `.` unless the pattern segment itself starts with a literal `.` (so `src/*` never grants `src/.env`);
- *  - wildcards never match the protected names `.git`, `node_modules`, `.cache`, `.venv`, and a pattern may not name them literally;
+ *  - wildcards never match the protected names `.git`, `node_modules`, `.cache`, `.venv`;
+ *  - PROTECTED PATHS, two tiers. (1) NO WRITE AUTHORITY: a WRITE scope (the default) may not contain `.git` or `node_modules` as ANY path component, literal or
+ *    pattern (`.git`, `.git/hooks`, `pkg/node_modules/x`, `.GIT`): version-control metadata and dependency trees are never granted to an agent by a plan, and the
+ *    orchestrator's own Git manager (not an agent) is unaffected. (2) TOOL SCRATCH AREAS `.cache` and `.venv` stay nameable as LITERAL scopes (real plans need
+ *    `.cache/uv`, `.cache/pip` for their QA tooling) but, like every protected name, are never reached by a wildcard and never covered IMPLICITLY: no scope —
+ *    project-wide `*` and plain directory scopes included — covers a path beneath a protected name that the scope did not itself name. A READ-ONLY node's scope is
+ *    only a scheduling claim (it authorizes no write), so {access:'read'} keeps the lexical grammar without tier 1;
  *  - the first segment must contain a literal character and the last segment must not be `**`, so no pattern is project-wide or an alias for a directory.
  *
  * Overlap is conservative (two scopes are disjoint only when provably so) and containment (`within`) is sound but incomplete: whenever either answer cannot
@@ -29,6 +35,12 @@ export type Compiled={raw:string;/** project-root-relative segments; empty = the
 export type Parsed={ok:true;scope:Compiled}|{ok:false;reason:string};
 
 const WILD=/[*?]/;
+/** Compared case-insensitively: the supported platform is Linux (case-sensitive), but a case-folding or foreign filesystem mounted under the project would alias `.GIT` to `.git`. */
+const PROTECTED_LOWER:ReadonlySet<string>=new Set([...PROTECTED_NAMES].map(n=>n.toLowerCase()));
+export const isProtectedName=(n:string)=>PROTECTED_LOWER.has(n.toLowerCase());
+/** Tier 1: names no plan may grant write authority over (version-control metadata, dependency trees). Subset of {@link PROTECTED_NAMES}. */
+export const NO_WRITE_AUTHORITY_NAMES:ReadonlySet<string>=new Set(['.git','node_modules']);
+export const isNoWriteAuthorityName=(n:string)=>NO_WRITE_AUTHORITY_NAMES.has(n.toLowerCase());
 const isDot=(n:string)=>n.charCodeAt(0)===46;
 const lit=(t:string):Seg=>({k:'lit',t});
 
@@ -36,7 +48,7 @@ const lit=(t:string):Seg=>({k:'lit',t});
  * Parses and validates one scope. `prefix` (a trusted, already-canonical project-relative directory such as the task's sub-directory) is prepended as LITERAL
  * segments whatever characters it contains. `allowWhole` = whether the bare `*` (whole project) is acceptable here.
  */
-export function parseScope(raw:unknown,opts:{prefix?:string;allowWhole?:boolean}={}):Parsed{
+export function parseScope(raw:unknown,opts:{prefix?:string;allowWhole?:boolean;/** 'write' (default): fail closed on protected path components. 'read': scheduling claim of a read-only node. */access?:'write'|'read'}={}):Parsed{
  const prefix=(opts.prefix??'').split('/').filter(Boolean).map(lit);
  if(typeof raw!=='string')return {ok:false,reason:'a scope must be a string'};
  if(raw==='*'){return opts.allowWhole===false?{ok:false,reason:"the whole-project scope '*' is not allowed here; name explicit relative paths"}:{ok:true,scope:{raw,segs:prefix,pattern:false}};}
@@ -44,7 +56,9 @@ export function parseScope(raw:unknown,opts:{prefix?:string;allowWhole?:boolean}
  const parts=raw.split('/');
  const bad=parts.find(p=>p===''||p==='.'||p==='..');
  if(bad!==undefined)return {ok:false,reason:bad===''?'empty path segment (leading, trailing or doubled slash)':`'${bad}' path segment is not allowed (traversal or no-op)`};
- if(!WILD.test(raw)){// literal scope: exactly the historical rules
+ if(!WILD.test(raw)){// literal scope: the historical rules, plus protected components and control characters (a newline would otherwise reach the agent prompt and the event log verbatim)
+  if(opts.access!=='read'){const prot=parts.find(isNoWriteAuthorityName);if(prot!==undefined)return {ok:false,reason:`a write scope may not contain the protected path component '${prot}' (version-control metadata and dependency trees are never granted to agents by a plan; the orchestrator manages them itself)`};}
+  if(/[\u0000-\u001f\u007f]/.test(raw))return {ok:false,reason:'scope contains control characters'};
   return {ok:true,scope:{raw,segs:[...prefix,...parts.map(lit)],pattern:false}};
  }
  // ---- pattern ----
@@ -59,7 +73,7 @@ export function parseScope(raw:unknown,opts:{prefix?:string;allowWhole?:boolean}
   if(p==='**'){segs.push({k:'any'});wild++;stars++;continue;}
   if(p.includes('**'))return {ok:false,reason:`'**' must be a whole path segment (found in '${p}')`};
   if(WILD.test(p)){segs.push({k:'glob',t:p});wild++;continue;}
-  if(PROTECTED_NAMES.has(p))return {ok:false,reason:`a pattern may not reach into the protected name '${p}'`};
+  if(opts.access!=='read'&&isProtectedName(p))return {ok:false,reason:`a pattern may not reach into the protected name '${p}'`};
   segs.push(lit(p));
  }
  if(segs[0]!.k==='any'||(segs[0]!.k==='glob'&&!/[^*?]/.test((segs[0] as {t:string}).t)))return {ok:false,reason:'the first path segment must contain a literal character, otherwise the pattern spans the whole project'};
@@ -129,8 +143,8 @@ export function segMatches(seg:Seg,name:string):boolean{
 }
 /** Is `path` (project-root-relative, posix) inside the scope? A leading run of the path must match every pattern segment. */
 export function covers(s:Compiled,path:string):boolean{
- if(s.segs.length===0)return true;
  const p=path.split('/');
+ if(s.segs.length===0)return !p.some(isProtectedName);// project-wide: everything except protected areas
  let cur=new Set<number>([0]);
  for(const seg of s.segs){
   const next=new Set<number>();
@@ -140,10 +154,10 @@ export function covers(s:Compiled,path:string):boolean{
   }
   if(!next.size)return false;cur=next;
  }
- if(!s.pattern)return true;// literal scopes: unchanged
  // Subtree closure never reaches into a protected name (.git, node_modules, .cache, .venv): those areas are excluded from the project manifest, so they are
- // neither tracked nor authorized by a wildcard scope (accessibility of such a path on disk is a different matter; see docs/safe-scope-patterns.md).
- for(const j of cur)if(!p.slice(j).some(n=>PROTECTED_NAMES.has(n)))return true;
+ // neither tracked nor authorized by ANY scope — a literal directory and the project-wide `*` included (accessibility of such a path on disk is a different
+ // matter; see docs/safe-scope-patterns.md). Components the scope itself matched are not examined: a read-only claim may name one deliberately.
+ for(const j of cur)if(!p.slice(j).some(isProtectedName))return true;
  return false;
 }
 

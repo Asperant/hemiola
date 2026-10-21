@@ -2,11 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { GIT_HARDENING, GIT_NO_EXEC_DIFF, controlFingerprint, gitEnv } from './git-safe.js';
 
 type FileState = { hash: string; mode: number; kind: 'file' | 'symlink'; backup: string };
 export interface Baseline {
   version: 1; root: string; head: string | null; index: string; dirtyPaths: string[];
   files: Record<string, FileState>; id: string;
+  /** Digest of the repository control files (config, hooks, attributes) at the baseline; absent in baselines recorded before this check existed. */
+  control?: string;
 }
 
 /** Requires an exclusive project lock. Never stages into the user's real index. */
@@ -24,7 +27,19 @@ export class GitManager {
     if (this.git(['rev-parse', '--show-toplevel']).trim() !== this.cwd) throw new Error('GitManager requires repository root');
   }
   private git(args: string[], env: NodeJS.ProcessEnv = {}): string {
-    return execFileSync('git', args, { cwd: this.cwd, env: { ...process.env, ...env }, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    return execFileSync('git', [...GIT_HARDENING, ...args], { cwd: this.cwd, env: { ...gitEnv(), ...env }, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+  /** The repository's git directory and the common directory that holds the shared config and hooks (they differ for linked worktrees). */
+  private gitDirs(): string[] {
+    const dirs = new Set<string>();
+    for (const flag of ['--git-dir', '--git-common-dir']) { try { dirs.add(resolve(this.cwd, this.git(['rev-parse', flag]).trim())); } catch { /* unknown: fingerprinted as absent */ } }
+    return [...dirs].sort();
+  }
+  private control(): string { return controlFingerprint(this.gitDirs()); }
+  /** True when the config/hooks/attributes changed since the baseline. A baseline recorded before this check existed cannot be compared and is reported as unchanged. */
+  controlChanged(b: Baseline): boolean { return b.control !== undefined && b.control !== this.control(); }
+  private assertControl(b: Baseline, what: string): void {
+    if (this.controlChanged(b)) throw new Error(`Repository control files (.git/config, hooks, attributes) changed during the task; ${what} blocked`);
   }
   private head(): string | null { try { return this.git(['rev-parse', '--verify', 'HEAD']).trim(); } catch { return null; } }
   private index(): string {
@@ -71,21 +86,22 @@ export class GitManager {
     for (const args of [['diff', '--name-only', '-z'], ['diff', '--cached', '--name-only', '-z'], ['ls-files', '--others', '--exclude-standard', '-z']]) {
       for (const path of this.git(args).split('\0').filter(Boolean)) dirtyPaths.add(path);
     }
-    const b: Baseline = { version: 1, root: this.cwd, head, index: this.index(), dirtyPaths: [...dirtyPaths], files: this.files(true), id: randomUUID() };
+    const b: Baseline = { version: 1, root: this.cwd, head, index: this.index(), dirtyPaths: [...dirtyPaths], files: this.files(true), id: randomUUID(), control: this.control() };
     this.observed = undefined;
     return b;
   }
   diff(): string {
     this.observed = { head: this.head(), index: this.index(), files: this.files(false) };
-    return this.git(this.head() ? ['diff', 'HEAD', '--'] : ['diff', '--']).concat('\nUntracked:\n', this.git(['ls-files', '--others', '--exclude-standard']));
+    return this.git(this.head() ? ['diff', ...GIT_NO_EXEC_DIFF, 'HEAD', '--'] : ['diff', ...GIT_NO_EXEC_DIFF, '--']).concat('\nUntracked:\n', this.git(['ls-files', '--others', '--exclude-standard']));
   }
   /** Paths (relative to the repository root) whose content, mode or kind differs from the baseline; read-only, used to decide whether an automatic commit is allowed. */
   changedPaths(b: Baseline): string[] { return this.changes(b.files, this.files(false)).sort(); }
   verifyBaseline(b: Baseline): boolean {
-    return b.root === this.cwd && b.head === this.head() && b.index === this.index() && this.changes(b.files, this.files(false)).length === 0;
+    return b.root === this.cwd && b.head === this.head() && b.index === this.index() && !this.controlChanged(b) && this.changes(b.files, this.files(false)).length === 0;
   }
   commit(b: Baseline, message: string): string | null {
     if (b.root !== this.cwd || b.head !== this.head() || b.index !== this.index()) throw new Error('Repository HEAD/index changed since baseline');
+    this.assertControl(b, 'automatic commit');
     const now = this.files(false);
     const paths = this.changes(b.files, now);
     if (!paths.length) return null;
@@ -107,6 +123,7 @@ export class GitManager {
   }
   rollback(b: Baseline): void {
     if (b.root !== this.cwd || b.head !== this.head() || b.index !== this.index()) throw new Error('Rollback refused: repository HEAD/index changed');
+    this.assertControl(b, 'rollback');
     const observed = this.observed;
     const now = this.files(false);
     if (!observed || observed.head !== this.head() || observed.index !== this.index() || this.changes(observed.files, now).length) throw new Error('Rollback refused: missing or stale task checkpoint; call diff() after task execution');

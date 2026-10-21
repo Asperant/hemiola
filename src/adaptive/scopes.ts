@@ -2,7 +2,7 @@ import {lstatSync,realpathSync,readdirSync,readlinkSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {hashFileStreaming,DEFAULT_FINGERPRINT_LIMITS,NAME_EXCLUDED,markerKind} from '../execution/checkpoints.js';
 import {isAbsolute,join,relative,sep} from 'node:path';
-import {parseScope,compile,covers as scopeCovers,overlap,scopesOverlap,segMatches,type Compiled,type Seg} from '../scope-pattern.js';
+import {parseScope,isNoWriteAuthorityName,compile,covers as scopeCovers,overlap,scopesOverlap,segMatches,type Compiled,type Seg} from '../scope-pattern.js';
 
 /** A write/read claim of a node on part of the project tree. `path` is project-root-relative (posix), '*' = the whole project. */
 export type Claim={path:string;/** Scheduling lock only: conflicts with every other write/read claim, never grants file access. */exclusive:boolean;/** The scope cannot safely authorize any file access. */unsafe?:boolean;note?:string;/** The compiled scope (literal or bounded pattern) every authorization, ownership and overlap decision uses; absent = parsed from `path`. */scope?:Compiled;/** Project-relative marker-excluded directories (pyvenv.cfg / signed CACHEDIR.TAG) found inside this wildcard claim's authorized area: the manifest does not track their content, so the claim does not cover it (the marker file itself stays covered). Claim-level bookkeeping, not isolation. */untracked?:string[]};
@@ -17,10 +17,11 @@ const scopeOf=(c:Claim):Compiled|null=>c.scope??(c.path==='*'?{raw:'*',segs:[],p
  * canonicalised up to their first wildcard segment; the wildcard remainder is matched lexically against manifest paths and is
  * checked for symlinks separately (`patternSymlinkProblem`). `prefix` is a trusted literal directory the scope lives under.
  */
-export function canonicalClaim(root:string,scope:string,prefix=''):Claim{
+const access0='write' as const;
+export function canonicalClaim(root:string,scope:string,prefix='',access:'write'|'read'=access0):Claim{
  const unsafe=(note:string):Claim=>({path:prefix?prefix+'/'+scope:scope,exclusive:true,unsafe:true,note});
  let realRoot:string;try{realRoot=realpathSync(root);}catch{return unsafe('project root cannot be resolved safely');}
- const parsed=parseScope(scope,{prefix});
+ const parsed=parseScope(scope,{prefix,access});
  if(!parsed.ok)return unsafe(parsed.reason);
  const sc=parsed.scope;
  if(!sc.segs.length)return {path:'*',exclusive:false,scope:sc};
@@ -36,7 +37,10 @@ export function canonicalClaim(root:string,scope:string,prefix=''):Claim{
   current=next;
  }
  const base=relative(realRoot,current).split(sep).filter(Boolean);
+ // A symlink alias must not smuggle write authority into a protected area: the RESOLVED location is judged. Patterns: every excluded name; write literals: .git and node_modules (tier 1);
+ // read claims only schedule.
  if(sc.pattern){const x=base.find(n=>NAME_EXCLUDED.has(n));if(x)return unsafe(`scope resolves into ${x}, an excluded (untracked) area that a wildcard scope may not authorize`);}
+ if(access==='write'){const x=base.find(isNoWriteAuthorityName);if(x)return unsafe(`scope resolves into ${x}, a protected area that a write scope may not authorize`);}
  const segs=[...lits(base),...sc.segs.slice(i)];
  if(!segs.length)return {path:'*',exclusive:false,scope:{...sc,segs}};
  return {path:segs.map(segText).join('/'),exclusive:false,scope:{raw:sc.raw,segs,pattern:sc.pattern}};

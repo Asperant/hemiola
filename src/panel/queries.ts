@@ -1,4 +1,5 @@
 import {readFileSync,readdirSync,statSync} from 'node:fs';
+import {GIT_HARDENING,gitEnv} from '../execution/git-safe.js';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import type {Store} from '../queue/task-store.js';
@@ -129,7 +130,7 @@ export function taskDetail(store:Store,id:string,now=Date.now()){
 
 function sanitizeChecks(v:any){return {ok:!!v.ok,validated:!!v.validated,results:(Array.isArray(v.results)?v.results:[]).slice(0,20).map((r:any)=>({cmd:text(r.cmd,200),args:Array.isArray(r.args)?r.args.map((a:any)=>text(String(a),200)):[],ok:r.ok??(r.code===0),code:r.code??null,output:text(r.output??r.stdout??'',1500)}))};}
 
-function git(cwd:string,args:string[]){return execFileSync('git',['-C',cwd,...args],{encoding:'utf8',timeout:5000,maxBuffer:1<<20,stdio:['ignore','pipe','ignore']});}
+function git(cwd:string,args:string[]){return execFileSync('git',[...GIT_HARDENING,'-C',cwd,...args],{env:gitEnv(),encoding:'utf8',timeout:5000,maxBuffer:1<<20,stdio:['ignore','pipe','ignore']});}
 const FILE_LIMIT=300;
 const cleanPath=(p:string)=>redact(p.replace(/[\u0000-\u001f\u007f]/g,'?')).slice(0,300);
 export type FileChanges={source:string;ref:string|null;/** false = the list could not be determined (NOT the same as "no changes") */available:boolean;note:string|null;files:{status:string;path:string}[];total:number;truncated:boolean;scopeViolation:ScopeViolationView|null};
@@ -140,7 +141,7 @@ export function parsePorcelainZ(out:string):{status:string;path:string}[]{
  for(let i=0;i<parts.length;i++){const e=parts[i]!;if(e.length<4||e[2]!==' ')continue;const xy=e.slice(0,2);files.push({status:xy==='??'?'??':xy.trim()||'?',path:e.slice(3)});if(/[RC]/.test(xy))i++;}
  return files;
 }
-function gitStatusZ(cwd:string){return execFileSync('git',['-C',cwd,'status','--porcelain=v1','-z','--untracked-files=all'],{encoding:'utf8',timeout:8000,maxBuffer:16<<20,stdio:['ignore','pipe','ignore']});}
+function gitStatusZ(cwd:string){return execFileSync('git',[...GIT_HARDENING,'-C',cwd,'status','--porcelain=v1','-z','--untracked-files=all'],{env:gitEnv(),encoding:'utf8',timeout:8000,maxBuffer:16<<20,stdio:['ignore','pipe','ignore']});}
 /** Files of a task. Three honest cases: the task's commit, the live working tree (active, BLOCKED, FAILED, CANCELLED tasks) or "not available" — never an empty list that reads as "no changes" when nothing was determined. */
 export function changedFiles(cwd:string,commit:unknown,status:string):Omit<FileChanges,'scopeViolation'>{
  const base={ref:null as string|null,available:false,note:null as string|null,files:[] as {status:string;path:string}[],total:0,truncated:false};

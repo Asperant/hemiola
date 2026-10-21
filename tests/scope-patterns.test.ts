@@ -393,12 +393,13 @@ test('exempt directories (virtualenvs and node_modules) are not inspected: docum
  // a signed cache dir nested in an exempt directory is never reached either
  w(root,'src/pkgOne/node_modules/c/CACHEDIR.TAG',SIG);symlinkSync(outside,join(root,'src','pkgOne','node_modules','c','e'));assert.equal(problem(root,'src/pkg*'),null);
 });
-test('covers(): a wildcard scope never authorizes a path inside an excluded name, consistently with the ledger and the manifest; literal scopes are unchanged',t=>{
+test('covers(): a wildcard scope never authorizes a path inside an excluded name, consistently with the ledger and the manifest; literal scopes follow the same rule (hardening)',t=>{
  const {root}=world(t);
  const pat=canonicalClaim(root,'src/pkg*'),lit=canonicalClaim(root,'src');
  for(const x of ['src/pkgOne/.venv/lib/a.py','src/pkgOne/node_modules/p/i.js','src/pkgOne/.git/config','src/pkgOne/.cache/c','src/pkgOne/deep/node_modules/x'])assert.equal(covers(pat.scope!,x),false,x);
  for(const x of ['src/pkgOne/a.py','src/pkgOne/.hidden-but-not-protected/a','src/pkg2/b/c.txt'])assert.equal(covers(pat.scope!,x),true,x);
- for(const x of ['src/.venv/lib/a.py','src/node_modules/p/i.js'])assert.equal(covers(lit.scope!,x),true,'literal directory scopes keep their subtree-closed semantics: '+x);
+ for(const x of ['src/.venv/lib/a.py','src/node_modules/p/i.js','src/.git/config','src/deep/.cache/x'])assert.equal(covers(lit.scope!,x),false,'hardening: a literal directory scope does not extend into protected names either: '+x);
+ for(const x of ['src/a.py','src/deep/b/c.txt'])assert.equal(covers(lit.scope!,x),true,x);
  // ledger agreement
  const changes={'src/pkgOne/a.py':'1','src/pkgOne/.venv/lib/a.py':'2','src/pkgOne/node_modules/p/i.js':'3'};
  const r=new Ledger({}).settle(changes,[{key:'w',write:true,claims:[pat],startedAt:0}],'w');
@@ -408,12 +409,12 @@ test('covers(): a wildcard scope never authorizes a path inside an excluded name
  const m=Object.keys(manifest(root));assert.ok(m.includes('src/pkgOne/ok.py'));assert.ok(!m.some(p=>/node_modules|\.cache|env\/lib/.test(p)),'excluded content is not tracked: '+m.join(','));
  assert.equal(scopesOverlap('src/pkg*','src/pkgOne/.venv/x'),true,'overlap stays conservative (locking never gets weaker)');
 });
-test('a wildcard scope whose canonical literal prefix resolves into an excluded area is refused; literal-scope behaviour is unchanged',t=>{
+test('a wildcard scope whose canonical literal prefix resolves into an excluded area is refused; literal-scope behaviour for tool scratch areas is unchanged',t=>{
  const {root}=world(t);
  w(root,'.venv/lib/a.py');symlinkSync('.venv/lib',join(root,'alias'));w(root,'envdir/pyvenv.cfg');symlinkSync('envdir',join(root,'alias2'));
  const c=canonicalClaim(root,'alias/*.py');assert.equal(c.unsafe,true);assert.match(c.note!,/resolves into \.venv, an excluded \(untracked\) area/);
  const c2=canonicalClaim(root,'alias2/*.py');assert.equal(c2.unsafe,undefined);assert.match(patternSymlinkProblem(root,c2)!,/scope resolves into envdir \(virtualenv\)/);
- const lit=canonicalClaim(root,'alias/a.py');assert.equal(lit.unsafe,undefined);assert.equal(lit.path,'.venv/lib/a.py','a literal alias scope behaves exactly as before');
+ const lit=canonicalClaim(root,'alias/a.py');assert.equal(lit.unsafe,undefined);assert.equal(lit.path,'.venv/lib/a.py','tier 2 (.venv/.cache): a literal alias scope behaves exactly as before; tier 1 (.git, node_modules) is covered by security-protected-paths.test.ts');
  assert.equal(problem(root,'newpkg/gen*'),null,'a not-yet-existing literal prefix is not an excluded area');assert.equal(problem(root,'src/pkg*'),null);
 });
 test('excluded areas have their own inspection budget and fail closed on overflow',t=>{

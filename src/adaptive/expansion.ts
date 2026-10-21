@@ -21,7 +21,7 @@ export type FinalNode=ExistingNode&{id?:string;kind?:string;complexity?:number;a
 export type Validated={ok:true;nodes:FinalNode[];edges:{key:string;addDependsOn:string}[];warnings:string[]}|{ok:false;reasons:string[]};
 /** Sound containment: a literal directory covers everything beneath it; a pattern is inside the envelope only when that can be proven (otherwise it is outside). */
 const within=(s:string,env:string[])=>env.includes('*')||env.some(e=>scopeWithin(s,e));
-const scopeProblem=(s:string)=>{const p=parseScope(s);return p.ok?null:p.reason;};
+const scopeProblem=(s:string,readOnly?:boolean)=>{const p=parseScope(s,{access:readOnly?'read':'write'});return p.ok?null:p.reason;};
 /**
  * `envelope` = the scopes of the plan the user's request was decomposed into: an expansion may refine work INSIDE it, never reach beyond it.
  * `parent` = the node that proposed it ('leader' when the leader replans, depth 0).
@@ -37,7 +37,7 @@ export function validateExpansion(ex:Expansion,ctx:{parent:{key:string;depth:num
  const rename=new Map<string,string>();for(const n of ex.nodes){let k=n.key;if(existingKeys.has(k)){k=`${ctx.parent.key}.${n.key}`;for(let i=2;existingKeys.has(k);i++)k=`${ctx.parent.key}.${n.key}-${i}`;warnings.push(`key "${n.key}" already exists: renamed to "${k}"`);}rename.set(n.key,k);}
  const env=ctx.envelope;
  for(const n of ex.nodes){
-  const problem=n.scopes.map(scopeProblem).find(Boolean);
+  const problem=n.scopes.map(s=>scopeProblem(s,n.readOnly)).find(Boolean);
   if(problem)reasons.push(`"${n.key}": unsafe scope: ${problem}`);
   else if(n.scopes.some(s=>!within(s,env)))reasons.push(`"${n.key}": scope ${JSON.stringify(n.scopes.filter(s=>!within(s,env)))} is outside what the original plan covers`);
   if(/\bgit\s+(commit|push|tag|branch)\b|\bpublish\b|\bgit-commit\b/i.test(n.goal))reasons.push(`"${n.key}": commit/push/publish work is owned by the orchestrator`);

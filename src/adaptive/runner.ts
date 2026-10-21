@@ -66,11 +66,11 @@ export class AdaptiveRunner{
  /** A read-only node without scopes reads whatever it needs: for SCHEDULING it takes a shared whole-project read claim (waits for writers, runs beside other readers). It grants no write access and adds nothing to the expansion envelope. */
  /** Marker-excluded directories found in each node's wildcard scopes by the last pre-dispatch inspection (node key -> scope -> directories). */
  private untracked=new Map<string,Map<string,string[]>>();private untrackedSeen=new Map<string,string>();
- private claimsOf=(n:Pick<RNode,'key'|'scopes'|'readOnly'>):Claim[]=>n.scopes.length===0&&n.readOnly?[canonicalClaim(this.env.root,'*',this.env.scopePrefix||'')]:n.scopes.map(s=>{const claim=canonicalClaim(this.env.root,s,this.env.scopePrefix||'');const u=this.untracked.get(n.key)?.get(s);return u?.length?{...claim,untracked:u}:claim;});
+ private claimsOf=(n:Pick<RNode,'key'|'scopes'|'readOnly'>):Claim[]=>n.scopes.length===0&&n.readOnly?[canonicalClaim(this.env.root,'*',this.env.scopePrefix||'','read')]:n.scopes.map(s=>{const claim=canonicalClaim(this.env.root,s,this.env.scopePrefix||'',n.readOnly?'read':'write');const u=this.untracked.get(n.key)?.get(s);return u?.length?{...claim,untracked:u}:claim;});
  private assertSafeScopes(n:Pick<RNode,'key'|'scopes'|'readOnly'>){
   if(n.scopes.length===0&&!n.readOnly)throw new IncompleteWork(`Node ${n.key} has no file scopes and is not read-only; automatic execution blocked; reconciliation required`);
   const found=new Map<string,string[]>();
-  for(const scope of n.scopes){const claim=canonicalClaim(this.env.root,scope,this.env.scopePrefix||'');
+  for(const scope of n.scopes){const claim=canonicalClaim(this.env.root,scope,this.env.scopePrefix||'',n.readOnly?'read':'write');
    if(claim.unsafe)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${scope}: ${claim.note??'scope cannot be resolved safely'}; automatic execution and commit blocked; reconciliation required`);
    const dirs:string[]=[];const link=patternSymlinkProblem(this.env.root,claim,this.env.config.fingerprintMaxFiles,dirs);
    if(link)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${scope}: ${link}; automatic execution and commit blocked; reconciliation required`);

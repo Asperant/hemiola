@@ -38,8 +38,8 @@ test('S4 no authorization broadening: the canonical scope covers exactly the pat
  const outside=['pkg2/a.py','other/pkg/a.py','pk','p','a/pkg','pkg.py','Pkg/a.py','.git/config','x'];
  for(const p of inside)assert.ok(covers(c,p),'covers '+p);
  for(const p of outside)assert.ok(!covers(c,p),'does not cover '+p);
- // documented delta: a LITERAL directory scope also names protected sub-trees (they are excluded from the project manifest, so nothing there is tracked or attributed either way)
- assert.ok(covers(c,'pkg/node_modules/x'));
+ // security hardening: a literal directory scope no longer extends into protected sub-trees either (they are excluded from the manifest; no scope grants them to an agent)
+ assert.ok(!covers(c,'pkg/node_modules/x'));assert.ok(!covers(c,'pkg/.git/config'));
  // a wildcard prefix keeps its pattern semantics (dot and protected names are still excluded)
  const star=compile(canon('src/*/**').scope as string)!;assert.ok(covers(star,'src/a/b.py'));assert.ok(!covers(star,'src/.hidden/x'));assert.ok(!covers(star,'src/a/node_modules/x'));
 });
