@@ -195,3 +195,26 @@ deletes the marker; batch mode is not affected (it collects immediately before i
 **Tests added (6):** actual-execution reproduction (venv created by an earlier node, marker removed by the next: BLOCKED, fails on `2583d47`); control (same flow, marker untouched: COMPLETED); marker removal between inspections (the exposed directory stays excluded: BLOCKED, ordinary work COMPLETED); union/immutability unit test; fail-closed mapping test (count, scope string, order, unknown node, extra claim); exhaustive no-widening property over captured x latest lists (merged decision equals the intersection of both, locking/overlap identical). Mutation checks: using the stale claims, using only the latest list, or a broad fallback each make at least one of these tests fail.
 
 **Remaining limitations.** Unchanged and documented above: no OS sandbox (claim exclusion is bookkeeping, writes into marker-excluded or exempt directories are neither prevented nor detected), point-in-time inspection (a marker created or removed *during* a node's run after dispatch is not re-inspected; created markers make the content untracked anyway, and a removal exposes content that the dispatch-time list keeps excluded), exempt virtualenv and `node_modules` directories, literal-scope differences.
+
+
+## Protected paths — security hardening (supersedes the "literal protected names are accepted" behaviour)
+
+`CONFIRMED_DEFECT` (fixed): protected names (`.git`, `node_modules`, `.cache`, `.venv`) were barred from wildcard *patterns* but accepted as *literal* scopes, `*` and any directory scope covered paths beneath them, and a symlink alias to a protected directory was judged only for patterns. A plan could therefore authorize an agent to write `.git`.
+
+Policy (one implementation, `scope-pattern.ts`; plan validation, continuation scopes, expansions, claims, batch authorization and the ledger all use it):
+
+| Rule | Detail |
+|---|---|
+| Tier 1 — **no write authority** | a write scope may not contain **`.git` or `node_modules`** as *any* path component, literal or pattern, any letter case (`.git`, `.git/hooks`, `pkg/node_modules/x`, `.GIT`). Rejected with `a write scope may not contain the protected path component '<name>'`. `.git/`, `.git/**`, `node_modules/**` stay rejected (canonicalization never rewrites them). |
+| Tier 2 — tool scratch | `.cache` and `.venv` remain nameable as **literal** scopes (a real production plan uses `.cache/uv`, `.cache/pip`); wildcards still never reach any protected name. **Compatibility decision, not a security boundary**: the manifest does not track these areas and, with `sandboxMode: off`, nothing can prevent or detect writes there. |
+| Implicit coverage | `covers()` never extends a scope — `*`, a directory, a pattern — into a path beneath a protected name that the scope did not itself name. |
+| Symlink aliases | a write claim whose literal prefix resolves (through links) into `.git`/`node_modules` is `unsafe`; links leaving the project stay unsafe; a safe in-project alias resolves to its canonical target as before. Patterns: unchanged (every excluded name). |
+| Read-only nodes | a read-only node's scope is a scheduling claim and grants no write: the tier-1 rule does not apply (`access:'read'`); traversal/absolute/empty-segment rules still do. |
+| Control characters | rejected in literal scopes too. |
+| Case / separators | the supported platform is Linux: names are compared case-insensitively *for protection only* (a case-folding mount could alias `.GIT`); only `/` separates (a backslash is an ordinary file-name character: `.git\config` is one segment and never aliases `.git`). |
+
+Trusted Git versus agent authority: `GitManager` and the orchestrator's other Git calls are not agents and keep working, but now (a) run with `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat -c core.sshCommand=false`, no external diff/textconv and a sanitized environment (`git-safe.ts`), so repository configuration written by an agent can never make the orchestrator execute a program; and (b) fingerprint `.git/config`, `config.worktree`, `info/attributes` and `hooks/*` at the baseline — `commit()`/`rollback()` refuse, and the automatic commit is **withheld** (`commit_withheld`: "repository control files … changed during the task"), when they changed.
+
+**Prevention versus detection.** Plans/claims are *prevented* before dispatch. Writes to `.git` during a run are invisible to the ledger (excluded from the manifest): with `sandboxMode: off` they are **detected** (control-file fingerprint → commit withheld; the planted program is never executed) but not prevented; with `sandboxMode: enforce-agents` they are **prevented by the kernel** (`.git` is a read-only overlay; see `provider-sandbox.md`).
+
+Migration: a stored or newly planned writer scope containing `.git`/`node_modules` is refused (`plan_invalid` with the precise diagnostic after the bounded repair, or `Unsafe file scope … reconciliation required` for an already persisted node). Nothing is reinterpreted as a broader scope.
