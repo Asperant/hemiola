@@ -30,7 +30,7 @@ export function resolveProjectRoot(cwd:string){const real=canon(cwd,'working dir
 /** Nearest ancestor of the worker entry that holds a package.json (the application root); the entry's own file otherwise, so a stand-alone mock worker exposes nothing else. */
 function applicationRoot(entry:string){for(let d=dirname(entry),i=0;i<8&&d!=='/';d=dirname(d),i++)if(existsSync(join(d,'package.json')))return d;return entry;}
 /** /usr and /etc are bound; the merged-/usr compatibility links (/bin, /lib, ...) are recreated as links; real top-level directories are bound read-only. */
-function systemLayout(){
+export function systemLayout(){
  const system:string[]=[],symlinks:{link:string;target:string}[]=[];
  for(const d of ['/usr','/etc'])if(existsSync(d))system.push(d);
  for(const d of ['/bin','/sbin','/lib','/lib32','/lib64','/libx32']){let st;try{st=lstatSync(d);}catch{continue;}if(st.isSymbolicLink())symlinks.push({link:d,target:readlinkSync(d)});else if(st.isDirectory())system.push(d);}

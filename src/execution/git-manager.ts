@@ -79,6 +79,8 @@ export class GitManager {
     this.observed = { head: this.head(), index: this.index(), files: this.files(false) };
     return this.git(this.head() ? ['diff', 'HEAD', '--'] : ['diff', '--']).concat('\nUntracked:\n', this.git(['ls-files', '--others', '--exclude-standard']));
   }
+  /** Paths (relative to the repository root) whose content, mode or kind differs from the baseline; read-only, used to decide whether an automatic commit is allowed. */
+  changedPaths(b: Baseline): string[] { return this.changes(b.files, this.files(false)).sort(); }
   verifyBaseline(b: Baseline): boolean {
     return b.root === this.cwd && b.head === this.head() && b.index === this.index() && this.changes(b.files, this.files(false)).length === 0;
   }
