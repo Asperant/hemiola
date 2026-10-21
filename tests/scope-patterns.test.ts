@@ -164,13 +164,16 @@ const planOf=(scopes:string[],extra:Record<string,unknown>={})=>JSON.stringify({
 test('plans accept bounded patterns and reject unsafe ones naming the scope and the rule',()=>{
  const p=parsePlan(planOf(['.coverage*','src/examplepkg/**/__pycache__','src/pkg/']));
  assert.deepEqual(p.nodes[0]!.scopes,['.coverage*','src/examplepkg/**/__pycache__','src/pkg'],'trailing slash normalisation is unchanged');
- for(const [bad,why] of [['*/x',/first path segment/],['**/__pycache__',/first path segment/],['src/**',/trailing/],['src/[ab]*',/combined with wildcards/],['.git/*',/protected/],['a/../b*',/not allowed/],['/etc/*',/absolute/],['src/**/',/trailing/]] as [string,RegExp][])
+ for(const [bad,why] of [['*/x',/first path segment/],['**/__pycache__',/first path segment/],['src/[ab]*',/combined with wildcards/],['.git/*',/protected/],['.git/**',/protected/],['node_modules/**',/protected/],['*/**',/first path segment/],['src/**/**',/consecutive|trailing/],['a/../b*',/not allowed/],['/etc/*',/absolute/]] as [string,RegExp][])
   assert.throws(()=>parsePlan(planOf([bad])),new RegExp(`Unsafe scope .*${why.source}`),bad);
+ // Stage 1 (autonomy upgrade): the planner's natural spelling of "this directory" is canonicalized to the directory itself (see canonicalizeScope); everything above stays rejected.
+ assert.deepEqual(parsePlan(planOf(['src/**','lib/**/','docs/'])).nodes[0]!.scopes,['src','lib','docs']);
  assert.doesNotThrow(()=>parsePlan(planOf(['*'])),"'*' stays a valid node scope");
 });
 test('continuationScopes use the same grammar and still refuse the whole project',()=>{
  assert.deepEqual(parsePlan(planOf(['src'],{continuationScopes:['docs/**/*.md','.coverage*','lib/']})).continuationScopes,['docs/**/*.md','.coverage*','lib']);
- for(const bad of ['*','**/x','*/y','src/**','../out*','/abs*','lib/[a]*'])assert.throws(()=>parsePlan(planOf(['src'],{continuationScopes:[bad]})),/Unsafe continuation scope/,bad);
+ assert.deepEqual(parsePlan(planOf(['src'],{continuationScopes:['src/**']})).continuationScopes,['src']);// canonicalized, not broadened
+ for(const bad of ['*','**/x','*/y','.git/**','../out*','/abs*','lib/[a]*'])assert.throws(()=>parsePlan(planOf(['src'],{continuationScopes:[bad]})),/Unsafe continuation scope/,bad);
 });
 const ex=(scopes:string[]):Expansion=>({reason:'inspect additional behaviour',nodes:[{key:'extra',goal:'Inspect the additional parser behavior closely',dependsOn:[],scopes,readOnly:false}],before:[]});
 const ctx=(envelope:string[])=>({parent:{key:'p',depth:0},existing:[],budgets:{maxNodes:50,maxExpansionNodes:10,maxExpansions:5,expansionsUsed:0},envelope,prompt:''});

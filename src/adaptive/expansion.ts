@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {parseScope,scopesOverlap,scopeWithin,scopeError} from '../scope-pattern.js';
 import {hasCycle} from './graph.js';
 import {similarity} from './plan-quality.js';
-import {scopesAllowed,SCOPELESS_MESSAGE,REMAINING_WORK_MAX_CHARS} from '../plan-repair.js';
+import {scopesAllowed,SCOPELESS_MESSAGE,REMAINING_WORK_MAX_CHARS,canonicalizePlanScopes,type Repair} from '../plan-repair.js';
 /** Controlled growth of the task graph. An agent (or the leader) may PROPOSE extra nodes; the orchestrator validates every rule deterministically and applies them atomically or not at all. */
 export const MAX_DEPTH=2;
 export const proposedNode=z.object({key:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/),goal:z.string().min(15).max(4000),dependsOn:z.array(z.string()).max(20).default([]),scopes:z.array(z.string()).max(50),priority:z.number().int().min(0).max(100).optional(),kind:z.enum(['mechanical','summarize','classify','code','debug','architecture','verify','research']).optional(),complexity:z.number().int().min(1).max(5).optional(),readOnly:z.boolean().default(false),acceptance:z.string().min(1).max(1000).optional(),tools:z.array(z.string()).max(8).optional()}).refine(scopesAllowed,{message:SCOPELESS_MESSAGE,path:['scopes']});
@@ -10,10 +10,10 @@ export const expansionSchema=z.object({reason:z.string().min(5).max(500),nodes:z
 export type Expansion=z.infer<typeof expansionSchema>;
 const MARKER=/ORCHESTRATOR_EXPANSION\s*:?\s*(?:```(?:json)?\s*)?(\{[\s\S]*\})\s*(?:```)?\s*$/;
 /** Looks for the marker block at the end of an agent's answer. No marker = no expansion (never an error). */
-export function extractExpansion(text:string):{marker:boolean;expansion?:Expansion;error?:string}{
+export function extractExpansion(text:string):{marker:boolean;expansion?:Expansion;error?:string;/** safe scope canonicalizations applied before validation (names/counts only) */repairs?:Repair[]}{
  if(!/ORCHESTRATOR_EXPANSION/.test(text))return {marker:false};
  const m=MARKER.exec(text.trimEnd());if(!m)return {marker:true,error:'ORCHESTRATOR_EXPANSION block is not followed by a JSON object'};
- try{return {marker:true,expansion:expansionSchema.parse(JSON.parse(m[1]!))};}catch(e:any){return {marker:true,error:'invalid expansion: '+String(e?.message||e).replace(/\s+/g,' ').slice(0,200)};}
+ try{const c=canonicalizePlanScopes(JSON.parse(m[1]!));return {marker:true,expansion:expansionSchema.parse(c.value),...(c.repairs.length?{repairs:c.repairs}:{})};}catch(e:any){return {marker:true,error:'invalid expansion: '+String(e?.message||e).replace(/\s+/g,' ').slice(0,200)};}
 }
 export type ExistingNode={key:string;goal:string;dependsOn:string[];scopes:string[];readOnly?:boolean;status:string;priority?:number;origin?:{parent:string;depth:number}};
 export type Budgets={maxNodes:number;maxExpansionNodes:number;maxExpansions:number;expansionsUsed:number};

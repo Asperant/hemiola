@@ -25,7 +25,7 @@ export const node=(key:string,o:Record<string,unknown>={})=>({key,goal:`do ${key
 export function arig(t:any,o:{
  nodes?:any[];plan?:Record<string,unknown>;checks?:any[];config?:Record<string,unknown>;res?:Partial<Resources>;caps?:Capability[];quota?:()=>Snapshot[];
  git?:boolean;setup?:(cwd:string)=>void;manual?:boolean;delay?:number;results?:Record<string,string>;
- continuation?:(prompt:string)=>string;/** exact provider text returned for the planning call (instead of the generated JSON) */planText?:string;afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number,model?:string,effort?:string)=>Error|null;usage?:(provider:string,goal:string)=>any;/** hook for the planning call n (1-based); may hang until input.signal aborts, throw a timeout, etc. */planCall?:(n:number,input:any)=>Promise<void>;/** hook for node calls (receives the invocation) */nodeCall?:(goal:string,input:any)=>Promise<void>;
+ continuation?:(prompt:string)=>string;/** exact provider text returned for the planning call (instead of the generated JSON) */planText?:string;/** exact text for the n-th planning call (0-based); later calls reuse the last entry */planTexts?:string[];afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number,model?:string,effort?:string)=>Error|null;usage?:(provider:string,goal:string)=>any;/** hook for the planning call n (1-based); may hang until input.signal aborts, throw a timeout, etc. */planCall?:(n:number,input:any)=>Promise<void>;/** hook for node calls (receives the invocation) */nodeCall?:(goal:string,input:any)=>Promise<void>;
 }={}){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-adaptive-'));const cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'input.txt'),'data\n');
  if(o.git){for(const a of [['init','-q'],['config','user.name','Adaptive Test'],['config','user.email','adaptive-test@example.invalid']])execFileSync('git',a,{cwd});execFileSync('git',['add','-A'],{cwd});execFileSync('git',['commit','-q','-m','init'],{cwd});}
@@ -38,7 +38,7 @@ export function arig(t:any,o:{
  const executor=async(input:any)=>{
   const isPlan=input.prompt.startsWith('You are the planner.'),isFinal=input.prompt.startsWith('Read-only final response.');
   calls.push({role:isPlan?'plan':isFinal?'final':input.prompt.startsWith('You are the planner continuing')?'continue':'node',provider:input.provider,model:input.model,effort:input.effort,prompt:input.prompt});
-  if(isPlan){planCalls++;if(o.planCall)await o.planCall(planCalls,input);const out={text:o.planText??JSON.stringify({nodes:planNodes,checks:o.checks??[{cmd:process.execPath,args:['-e','process.exit(0)']}],...(o.plan||{})}),sessionId:'s'};o.afterPlan?.(self);return out;}
+  if(isPlan){planCalls++;if(o.planCall)await o.planCall(planCalls,input);const out={text:(o.planTexts?o.planTexts[Math.min(planCalls-1,o.planTexts.length-1)]:undefined)??o.planText??JSON.stringify({nodes:planNodes,checks:o.checks??[{cmd:process.execPath,args:['-e','process.exit(0)']}],...(o.plan||{})}),sessionId:'s'};o.afterPlan?.(self);return out;}
   if(input.prompt.startsWith('You are the planner continuing'))return {text:o.continuation?.(input.prompt)??'{}',sessionId:'s'};
   if(isFinal)return {text:'DONE',sessionId:'s'};
   const goal=goalOf(input.prompt);if(o.nodeCall)await o.nodeCall(goal,input);const attempt=(attempts.get(goal)??0)+1;attempts.set(goal,attempt);

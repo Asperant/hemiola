@@ -72,6 +72,32 @@ export function parseScope(raw:unknown,opts:{prefix?:string;allowWhole?:boolean}
 /** Message for a rejected scope. Keeps the historical "Unsafe scope" wording so failure classification is unchanged. */
 export const scopeError=(raw:unknown,reason:string,kind='scope')=>`Unsafe ${kind} ${JSON.stringify(typeof raw==='string'?raw.slice(0,120):String(raw))}: ${reason}`;
 
+// ---------------------------------------------------------------- canonicalization
+/** Rewrites applied by {@link canonicalizeScope}; each one maps a REJECTED spelling onto an accepted scope that authorizes exactly the same paths. */
+export type ScopeRule='trailing_slash'|'trailing_globstar';
+const PROBE='x*';
+/**
+ * Deterministic, narrowly scoped normalization of the two scope spellings a planner writes naturally for "this directory" but {@link parseScope} rejects:
+ *  - `a/`   -> `a`   (a trailing slash names the same directory),
+ *  - `a/**` -> `a`   (a trailing whole-segment `**` is subtree closure, which every scope already has: "a trailing '**' is redundant; name the directory itself").
+ * Deliberately NOT normalized (they stay rejected by the earlier safe-scope policy): leading `./`, doubled slashes, `.`/`..` segments, absolute paths.
+ * The `a/**` rewrite additionally requires that the PREFIX would be accepted as the parent of a wildcard segment (`a/x*`): that re-applies every
+ * pattern-only rule (protected names such as `.git`/`node_modules` may not be named, the first segment needs a literal character, segment limits), so
+ * `.git/**`, `node_modules/**`, a bare `**`, a wildcard-only first segment, two consecutive `**`, absolute paths and traversal stay REJECTED. Nothing resolves symlinks
+ * here: escaping links are still caught by the claim/ledger checks at execution time, for the canonical scope exactly as before.
+ * A scope that is already valid is returned untouched (never "improved"), and a scope that cannot be normalized safely is returned untouched so the
+ * validator reports the original error.
+ */
+export function canonicalizeScope(raw:unknown):{scope:unknown;rules:ScopeRule[]}{
+ if(typeof raw!=='string'||parseScope(raw).ok)return {scope:raw,rules:[]};
+ let s=raw;const rules:ScopeRule[]=[];
+ if(s.length>1&&/\/+$/.test(s)){s=s.replace(/\/+$/,'');rules.push('trailing_slash');}
+ if(s.endsWith('/**')&&s.length>3){
+  const prefix=s.slice(0,-3);
+  if(parseScope(prefix).ok&&parseScope(prefix+'/'+PROBE).ok){s=prefix;rules.push('trailing_globstar');}
+ }
+ return rules.length&&parseScope(s).ok?{scope:s,rules}:{scope:raw,rules:[]};
+}
 const cache=new Map<string,Compiled|null>();
 /** Cached parse for string-only callers; unparseable scopes yield null (callers fail closed). The cache is bounded. */
 export function compile(raw:string):Compiled|null{

@@ -26,7 +26,10 @@ import {parseIncompatibility,activeCompat,type CompatRecord} from './claw/model-
 import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
 import {redact} from './security.js';
-import {AdaptiveRunner,NoCapacity,IncompleteWork,type RNode} from './adaptive/runner.js';
+import {AdaptiveRunner,NoCapacity,type RNode} from './adaptive/runner.js';
+import {IncompleteWork,StopError} from './errors.js';
+import {buildOutcome} from './outcome.js';
+import {PlanValidationError,describePlanProblems,repairPromptSuffix} from './plan-validation.js';
 import {buildCapacityFactors,type ProviderCapacityRow} from './adaptive/capacity-report.js';
 import {analyzePlan,type PNode} from './adaptive/plan-quality.js';
 import {classifyFailure,nextBoost,isCapabilityEvidence,NO_BOOST,type Boost} from './adaptive/escalation.js';
@@ -37,7 +40,7 @@ import {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeVi
 export {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord};
 export class Deferred extends Error{}
 /** Planning cannot be completed within the bounded attempt budget (or no unused provider/model/effort is left): the task is BLOCKED with the full attempt history; no execution DAG exists. */
-export class PlanningBlocked extends IncompleteWork{}
+export class PlanningBlocked extends StopError{constructor(message:string,attempts:number){super(message,{code:'planning_budget_exhausted',retrySafe:true,reconcilable:null,userInputRequired:true,action:'No execution DAG was produced and no development agent ran. Narrow the request or fix the cause, then retry; the same provider/model/effort/prompt is never retried automatically.',details:{attempts}});this.name='PlanningBlocked';}}
 export type PlanAttempt={n:number;provider:string;model:string|null;effort:string|null;/** tier of the model used (absent in records written before the economic routing policy) */tier?:string|null;staged:boolean;callId:string;startedAt:number;endedAt:number|null;durationMs:number|null;outcome:'completed'|'timeout'|'failed'|'stopped'|'interrupted';errorClass?:string;error?:string};
 /** A provider call that is running right now in this worker (published in the heartbeat and used for cancellation). */
 export type ActiveCall={callId:string;taskId:string;node:string;role:string;provider:string;model:string|null;effort:string|null;attempt:number;staged:boolean;startedAt:number;deadlineAt:number;timeoutMs:number;pid:number|null;ac:AbortController;stop:{action:'pause'|'cancel';requestedAt:number;dispatchedAt:number|null;termination:'pending'|'sigterm'|'sigkill'|'confirmed'|'unconfirmed'}|null};
@@ -290,7 +293,7 @@ export class Coordinator {
   const msg=`Planning circuit breaker: ${why}. ${st.attempts.length} planning attempt(s) failed: ${hist||'none recorded'}. No execution DAG was produced and no development agent ran; this is NOT completed work. Resume manually after the cause is addressed (for example a narrower request or a different provider); the same provider/model/effort/prompt is never retried automatically.`;
   const already=!!JSON.parse(this.store.get(task.id)!.payload).planning?.breaker;
   if(!already){this.savePlanning(task,{breaker:{at:Date.now(),why}});this.store.event(task.id,'planning_circuit_breaker',{why,attempts:st.attempts.length,max:this.config.planningMaxAttempts,history:st.attempts.slice(-8)});}
-  return new PlanningBlocked(msg);
+  return new PlanningBlocked(msg,st.attempts.length);
  }
  /** Work bounds of one project scan (see execution/checkpoints.ts); breaching them blocks the task instead of producing a partial fingerprint. */
  private get fpLimits():FingerprintLimits{return {maxBytes:this.config.fingerprintMaxBytes,maxFiles:this.config.fingerprintMaxFiles};}
@@ -525,6 +528,34 @@ export class Coordinator {
   if(authFailed.size&&!nonAuthFailure)throw new TaskBlocked(blockedFrom('auth_required',{provider:[...authFailed.keys()].join(', '),node:node?.key||role,at:Date.now(),evidence:[...authFailed.values()].flat().slice(0,5)}));
   if(opts.pool)throw new NoCapacity('Every eligible provider was tried for this node and none could take it now',[],true);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider');
  }
+
+ /**
+  * Planning with BOUNDED automatic repair. The planner's answer is parsed with the strict validator (after the closed, provably equivalent scope canonicalization
+  * and the format-only repairs of plan-repair.ts). If it is still invalid, the validator's precise findings go back to the planner — at most `planRepairMax` times —
+  * and the corrected plan is validated again from scratch. Every attempt is a real provider call counted in the planning budget; when the limit is reached the
+  * task stops with a structured `plan_invalid` outcome and nothing has been executed.
+  */
+ private async planWithRepair(task:Task,currentFingerprint:string):Promise<{plan:Plan;result:Reply;planning:unknown}>{
+  const adaptiveMode=this.config.schedulerMode==='adaptive';
+  const mk=(staged:boolean)=>planningPrompt(task.prompt,this.memory.retrieve(task.cwd,task.prompt),adaptiveMode,staged);
+  const maxRepairs=this.config.planRepairMax;let suffix='';let rejected=0;
+  for(;;){
+   const result=await this.invoke(task,mk(this.planningStaged(task)),undefined,'plan',undefined,{promptFor:s=>mk(s)+suffix});
+   const planning=JSON.parse(this.store.get(task.id)!.payload).planning;// keep the attempt history that invoke() recorded
+   if(this.projectFingerprint(task.cwd)!==currentFingerprint)throw new Error('Planner modified project; review required');
+   try{
+    const parsed=parsePlanDetailed(result.text,adaptiveMode?{maxNodes:this.config.adaptiveMaxNodes}:{});
+    if(parsed.repairs.length)this.store.event(task.id,'plan_repaired',{source:'planning',repairs:parsed.repairs});
+    const plan=adaptiveMode?this.reviewPlan(task,parsed.plan):parsed.plan;
+    return {plan,result,planning};
+   }catch(e:any){
+    const problems=describePlanProblems(e);rejected++;const repairable=rejected<=maxRepairs;
+    this.store.event(task.id,'plan_rejected',{n:rejected,problems,repairable,repairsAllowed:maxRepairs});
+    if(!repairable)throw new StopError(`Plan rejected by validation after ${rejected} planning attempt(s): ${problems.join('; ').slice(0,400)}`,{code:'plan_invalid',retrySafe:true,reconcilable:null,userInputRequired:true,action:'The planner could not produce a valid plan within the repair limit; nothing was executed. Rephrase or narrow the request, then retry.',details:{rejected,problems}});
+    suffix=repairPromptSuffix(problems,result.text);
+   }
+  }
+ }
  async run(task:Task){
   const release=this.locks.acquire(projectRoot(task.cwd),['*'],task.id);if(!release)return;
   let git:GitManager|undefined;let baseline:Baseline|undefined;
@@ -537,9 +568,8 @@ export class Coordinator {
    if(!payload.phase){if(git)baseline=git.snapshot();const fileSnapshot=this.takeFileBaseline(task,git);payload={...payload,phase:'planning',baseline,fileSnapshot,fingerprint:currentFingerprint};}
    this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:currentFingerprint,phase:payload.phase,baseline});
    if(payload.phase==='planning'){
-    const adaptiveMode=this.config.schedulerMode==='adaptive';const mkPlanPrompt=(staged:boolean)=>planningPrompt(task.prompt,this.memory.retrieve(task.cwd,task.prompt),adaptiveMode,staged);const result=await this.invoke(task,mkPlanPrompt(this.planningStaged(task)),undefined,'plan',undefined,{promptFor:mkPlanPrompt});payload={...payload,planning:JSON.parse(this.store.get(task.id)!.payload).planning};// keep the attempt history that invoke() recorded
-    if(this.projectFingerprint(task.cwd)!==currentFingerprint)throw new Error('Planner modified project; review required');
-    const parsedPlan=parsePlanDetailed(result.text,adaptiveMode?{maxNodes:this.config.adaptiveMaxNodes}:{});let plan=parsedPlan.plan;if(parsedPlan.repairs.length)this.store.event(task.id,'plan_repaired',{source:'planning',repairs:parsedPlan.repairs});if(adaptiveMode)plan=this.reviewPlan(task,plan);payload={...payload,plan,leaderSessionId:result.sessionId,leader:{...(result.routed||{}),status:'planned',plannedAt:Date.now()},phase:'execution'};
+    const planned=await this.planWithRepair(task,currentFingerprint);const {plan,result}=planned;
+    payload={...payload,planning:planned.planning,plan,leaderSessionId:result.sessionId,leader:{...(result.routed||{}),status:'planned',plannedAt:Date.now()},phase:'execution'};
     this.store.db.transaction(()=>{for(const node of plan.nodes)this.store.saveNode(task.id,{...node,id:task.id+':'+node.key,status:'READY',attempts:0});this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});})();
    }
    if(payload.phase==='execution'){
@@ -627,7 +657,7 @@ export class Coordinator {
     payload={...payload,result:result.text,phase:'done',leader:{...(payload.leader||{}),status:'final_prepared',finalBy:result.routed,switched,finalAt:Date.now()}};this.store.patch(task.id,'COMPLETED',payload);
     this.rememberOutcome(task,'COMPLETED',payload);
    }
-  }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=e instanceof IncompleteWork||e instanceof TaskBlocked?'permanent':classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);this.store.event(task.id,'task_retry_scheduled',{attempt:retries,max:this.config.maxRetries,nextAt:Date.now()+15000,phase:payload.phase??null,reason:redact(String(e.message)).slice(0,200)});if(!(this.adaptive&&payload.phase==='execution'))this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase});}else{const blocked=e instanceof TaskBlocked?e.info:undefined;const next={...payload,error:redact(e.message||String(e)),...(blocked?{blocked}:{blocked:undefined})};this.store.patch(task.id,'BLOCKED',next);if(blocked)this.store.event(task.id,'task_blocked',{reason:blocked.reason,provider:blocked.provider??null,node:blocked.node??null,evidence:blocked.evidence,action:blocked.action});this.rememberOutcome(task,'BLOCKED',next);}}
+  }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=e instanceof IncompleteWork||e instanceof TaskBlocked?'permanent':classifyError(e.message||'');if(kind==='transient'&&retries<=this.config.maxRetries){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);this.store.event(task.id,'task_retry_scheduled',{attempt:retries,max:this.config.maxRetries,nextAt:Date.now()+15000,phase:payload.phase??null,reason:redact(String(e.message)).slice(0,200)});if(!(this.adaptive&&payload.phase==='execution'))this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase});}else{const blocked=e instanceof TaskBlocked?e.info:undefined;const next={...payload,error:redact(e.message||String(e)),...(blocked?{blocked}:{blocked:undefined}),outcome:buildOutcome(e,redact(e.message||String(e)),this.store.nodes(task.id),Date.now())};this.store.patch(task.id,'BLOCKED',next);if(blocked)this.store.event(task.id,'task_blocked',{reason:blocked.reason,provider:blocked.provider??null,node:blocked.node??null,evidence:blocked.evidence,action:blocked.action});this.rememberOutcome(task,'BLOCKED',next);}}
   finally{release();}
  }
  /** A provider call that was started (provider_call_started) but has no model_call record: it was in flight when the worker stopped. */

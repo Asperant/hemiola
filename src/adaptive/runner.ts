@@ -13,14 +13,12 @@ import {extractExpansion,expansionSchema,validateExpansion,MAX_DEPTH,type Existi
 import {repairPlanResponse} from '../plan-repair.js';
 import {scopeViolationRecord} from './violations.js';
 import {buildCapacityFactors,type CapacityFactors,type ProviderCapacityRow} from './capacity-report.js';
+import {IncompleteWork,BudgetExceeded} from '../errors.js';
 
 /** Thrown (before any provider call) when no provider/model can take a node right now: the node stays READY and is not retried until another agent finishes. */
 export class NoCapacity extends Error{constructor(message:string,public rejected:{provider:string;state:string;reason:string}[]=[],public uncertain=false){super(message);}}
 
-/** Incomplete or ambiguous work must be reconciled, never classified by error text for automatic retry. */
-export class IncompleteWork extends Error{}
-/** The task's time/token/re-planning budget is used up. */
-export class BudgetExceeded extends IncompleteWork{}
+export {IncompleteWork,BudgetExceeded};
 
 export type RNode=PoolNode&{id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string};
 
@@ -226,6 +224,7 @@ export class AdaptiveRunner{
  private applyExpansion(parent:RNode,x:NonNullable<ReturnType<typeof extractExpansion>>,envelope=this.envelope()):boolean{
   const e=this.env;const reject=(reasons:string[])=>{e.store.event(e.task.id,'plan_expansion_rejected',{parent:parent.key,reasons:reasons.slice(0,10)});return false;};
   if(x.error||!x.expansion){return reject([x.error||'unreadable expansion']);}
+  if(x.repairs?.length)e.store.event(e.task.id,'plan_repaired',{source:'expansion',parent:parent.key,repairs:x.repairs});
   const nodes=e.store.nodes(e.task.id) as RNode[];const leader=parent.key==='leader';const pb=leader?this.phaseBudget():{key:'expansions' as const,limit:e.config.adaptiveMaxExpansions};const used=this.payload().adaptive?.[pb.key]??0;
   const v=validateExpansion(x.expansion,{parent:{key:parent.key,depth:parent.origin?.depth??0},existing:nodes.map(n=>({key:n.key,goal:n.goal,dependsOn:n.dependsOn,scopes:n.scopes,readOnly:n.readOnly,status:n.status,priority:n.priority,origin:n.origin} as ExistingNode)),budgets:{maxNodes:e.config.adaptiveMaxNodes,maxExpansionNodes:e.config.adaptiveMaxExpansionNodes,maxExpansions:pb.limit,expansionsUsed:used},envelope,prompt:e.task.prompt,parentPriority:parent.priority});
   if(!v.ok)return reject(v.reasons);
