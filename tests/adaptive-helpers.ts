@@ -33,11 +33,11 @@ export function arig(t:any,o:{
  const data=join(dir,'state');const store=new Store(join(data,'state.sqlite3'));t.after(()=>{try{store.close();}catch{/* closed */}rmSync(dir,{recursive:true,force:true});});
  const res:Resources={cpuRatio:.1,freeMemoryMb:64000,totalMemoryMb:128000,cores:32,...o.res};
  const started:Started[]=[];const gates=new Map<string,{resolve:(text?:string)=>void;reject:(e:Error)=>void}>();const finished:string[]=[];
- const activeBy:Record<string,number>={};const maxBy:Record<string,number>={};let active=0,peak=0,seq=0;const attempts=new Map<string,number>();const calls:{role:string;provider:string;model?:string;effort?:string;prompt:string}[]=[];
+ const activeBy:Record<string,number>={};const maxBy:Record<string,number>={};let active=0,peak=0,seq=0;const attempts=new Map<string,number>();const calls:{role:string;provider:string;model?:string;effort?:string;prompt:string;timeout?:number;readOnly?:boolean}[]=[];
  const planNodes=o.nodes??[node('a')];let planCalls=0;
  const executor=async(input:any)=>{
   const isPlan=input.prompt.startsWith('You are the planner.'),isFinal=input.prompt.startsWith('Read-only final response.');
-  calls.push({role:isPlan?'plan':isFinal?'final':input.prompt.startsWith('You are the planner continuing')?'continue':'node',provider:input.provider,model:input.model,effort:input.effort,prompt:input.prompt});
+  calls.push({role:isPlan?'plan':isFinal?'final':input.prompt.startsWith('You are the planner continuing')?'continue':'node',provider:input.provider,model:input.model,effort:input.effort,prompt:input.prompt,timeout:input.timeout,readOnly:input.readOnly});
   if(isPlan){planCalls++;if(o.planCall)await o.planCall(planCalls,input);const out={text:(o.planTexts?o.planTexts[Math.min(planCalls-1,o.planTexts.length-1)]:undefined)??o.planText??JSON.stringify({nodes:planNodes,checks:o.checks??[{cmd:process.execPath,args:['-e','process.exit(0)']}],...(o.plan||{})}),sessionId:'s'};o.afterPlan?.(self);return out;}
   if(input.prompt.startsWith('You are the planner continuing'))return {text:o.continuation?.(input.prompt)??'{}',sessionId:'s'};
   if(isFinal)return {text:'DONE',sessionId:'s'};
@@ -67,7 +67,7 @@ export function arig(t:any,o:{
   finish:(goal:string,text?:string)=>{const g=gates.get(goal);if(!g)throw new Error('no running agent for goal: '+goal+' (running: '+[...gates.keys()].join(', ')+')');g.resolve(text);},
   fail:(goal:string,e:Error)=>gates.get(goal)!.reject(e),
   running:()=>[...gates.keys()],
-  run:(prompt='Do the work',c=cwd)=>{const id=store.submit(prompt,c);return {id,done:coordinator.tick()};},
+  run:(prompt='Do the work',c=cwd,policy?:unknown)=>{const id=store.submit(prompt,c,0,policy);return {id,done:coordinator.tick()};},
  };
  Object.assign(self,api);return api;
 }

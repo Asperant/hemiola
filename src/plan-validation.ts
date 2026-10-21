@@ -7,7 +7,7 @@ import {ZodError} from 'zod';
 import {redact} from './security.js';
 
 export class PlanValidationError extends Error{
- constructor(public readonly problems:string[]){super('Plan rejected: '+problems.join('; ').slice(0,600));this.name='PlanValidationError';}
+ constructor(public readonly problems:string[],/** schema = invalid; constraint = violates an explicit user work-breakdown constraint */public readonly kind:'schema'|'constraint'='schema'){super('Plan rejected: '+problems.join('; ').slice(0,600));this.name='PlanValidationError';}
 }
 const clean=(s:string)=>redact(s.replace(/[\u0000-\u001f\u007f]+/g,' ').replace(/\s+/g,' ').trim()).slice(0,300);
 /** Precise, bounded, display-safe problem list for any error thrown while parsing/validating/reviewing a plan. */
@@ -22,4 +22,9 @@ export function repairPromptSuffix(problems:string[],rejectedText:string):string
  const list=problems.slice(0,8).map(p=>'- '+p).join('\n');
  const plan=redact(rejectedText.trim()).slice(0,6000);
  return `\n\nYOUR PREVIOUS PLAN WAS REJECTED by the orchestrator's validator before any work started. Problems:\n${list}\nFix exactly these problems and return the COMPLETE corrected plan as ONLY the JSON object (same schema). Do not re-explore the project; you already know it. Scope rules: a scope is a project-relative file or directory path such as "src/pkg" (a directory scope covers everything beneath it, so never end a scope with "/**" or "/"); no absolute paths, no "..", no wildcard-only first segment.\nRejected plan (for reference):\n${plan}`;
+}
+/** Appended when a VALID plan has nodes that are estimated too large for one agent call. The plan is not wrong, only risky: the planner may improve it once. */
+export function refinementPromptSuffix(problems:string[],planText:string):string{
+ const list=problems.slice(0,6).map(p=>'- '+p).join('\n');const plan=redact(planText.trim()).slice(0,6000);
+ return `\n\nYOUR PLAN IS VALID BUT TOO COARSE: the orchestrator estimates that some writer nodes are too large for a single agent call (a node that times out after writing files cannot simply be replayed). Estimates:\n${list}\nReturn the COMPLETE improved plan as ONLY the JSON object (same schema): split the large nodes as described, keep every requirement covered, keep scopes disjoint between nodes that may run in parallel, and keep tests and documentation as separate nodes depending on the code they cover. Do not re-explore the project. Do not make the plan larger than needed: small nodes stay as they are.\nPrevious plan (for reference):\n${plan}`;
 }

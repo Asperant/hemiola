@@ -21,7 +21,7 @@ export function factsOf(e:unknown):StopFacts{
   const i=e.info;const reason=i.reason as StopCode;const clean=i.termination?(i.termination.treeTerminated===true?true:false):null;
   return {code:reason,retrySafe:!i.effects&&clean!==false,reconcilable:i.effects?false:null,userInputRequired:USER_REASONS.has(i.reason),action:i.action,cleanupVerified:clean};
  }
- if(e instanceof BudgetExceeded)return {code:'budget_exhausted',retrySafe:true,reconcilable:null,userInputRequired:true,action:'Completed work is preserved. Raise the task budget (or reduce the scope) and retry the task; remaining nodes were not started.'};
+ if(e instanceof BudgetExceeded)return {code:'budget_exhausted',details:{kind:e.kind},retrySafe:true,reconcilable:null,userInputRequired:true,action:'Completed work is preserved. Raise the task budget (or reduce the scope) and retry the task; remaining nodes were not started.'};
  if(e instanceof IncompleteWork)return {code:'incomplete_work',retrySafe:false,reconcilable:null,userInputRequired:true,action:'Reconcile the project state manually (see the event log and the changed files), then retry. No automatic replay was performed.'};
  return {code:'node_failed',retrySafe:false,reconcilable:null,userInputRequired:false,action:'Inspect the error message and the task events before retrying.'};
 }

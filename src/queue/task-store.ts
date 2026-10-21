@@ -70,7 +70,8 @@ export class Store {
   })();
  }
  reservationCounts(){return Object.fromEntries((this.db.prepare('SELECT status,COUNT(*) n FROM quota_reservations GROUP BY status').all() as any[]).map(r=>[r.status,r.n]));}
- submit(prompt:string,cwd:string,priority=0){const id=randomUUID();const now=Date.now();this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,now,now);this.event(id,'submitted',{cwd});return id;}
+ /** `policy` = an already VALIDATED task policy (see policy.ts parseTaskPolicy); it is stored in the payload and resolved against the global configuration at run time. */
+ submit(prompt:string,cwd:string,priority=0,policy?:unknown){const id=randomUUID();const now=Date.now();this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,policy===undefined?'{}':JSON.stringify({policy}),now,now);this.event(id,'submitted',policy===undefined?{cwd}:{cwd,policy:true});return id;}
  get(id:string){return this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Task|undefined;}
  tasks(){return this.db.prepare('SELECT * FROM tasks ORDER BY priority DESC,created_at').all() as Task[];}
  patch(id:string,status:string,payload:unknown,nextAt=0){this.db.transaction(()=>{if(['COMPLETED','FAILED','BLOCKED','CANCELLED','PAUSED'].includes(status))this.db.prepare('DELETE FROM task_controls WHERE task_id=?').run(id);this.db.prepare('UPDATE tasks SET status=?,payload=?,next_at=?,updated_at=? WHERE id=?').run(status,redact(JSON.stringify(payload)),nextAt,Date.now(),id);this.event(id,status,{nextAt});})();}

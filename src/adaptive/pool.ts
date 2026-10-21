@@ -26,10 +26,14 @@ export interface PoolHost<N extends PoolNode>{
  estimateMs?(n:N):number;
  /** Called when the pool decides that a node must not start although it is ready (for telemetry). */
  snapshot?(s:PoolSnapshot):void;
+ /** Task-level admission rule (for example a cap on concurrent writers): a string = the node waits for this reason; null = admitted. `tentative` = running + already admitted in this pass. */
+ admit?(n:N,tentative:Active[]):string|null;
+ /** Which of several fatal errors the pool ends with (higher wins; the first of equal rank wins). Default: the first one. */
+ fatalRank?(e:Error):number;
 }
-export type WaitReason='files'|'resources'|'quota'|'capacity'|'budget'|'starvation-guard';
+export type WaitReason='files'|'resources'|'quota'|'capacity'|'budget'|'starvation-guard'|'policy';
 /** Maps the limiting factor of a capacity decision onto the reason shown for waiting nodes. */
-export const waitReasonOf=(limiting:string):WaitReason=>['memory','cpu','unknown-resources','resources'].includes(limiting)?'resources':limiting==='quota'?'quota':limiting==='budget'?'budget':'capacity';
+export const waitReasonOf=(limiting:string):WaitReason=>['memory','cpu','unknown-resources','resources'].includes(limiting)?'resources':limiting==='quota'?'quota':limiting==='budget'?'budget':limiting==='policy'?'policy':'capacity';
 export type PoolSnapshot={at:number;active:{key:string;startedAt:number;write:boolean}[];ready:string[];waiting:{key:string;reason:WaitReason;detail:string}[];blockedByDependencies:number;/** nodes kept back because no provider could take them now */heldByProvider:{key:string;reason:string}[];completed:number;total:number;capacity:Capacity|null;peakActive:number};
 export type PoolEnd={reason:'done'|'control'|'fatal'|'waiting'|'stalled';fatal?:Error;control?:string;waitingOn?:Capacity;held:{key:string;reason:string}[];started:number;peakActive:number;/** sequence of start/finish events for audit */log:{t:number;ev:'start'|'finish';key:string;active:number}[]};
 export const RAMP_MS=2000;
@@ -83,6 +87,8 @@ export class AgentPool<N extends PoolNode>{
    if(blocker){waiting.push({key:n.key,reason:'files',detail:`files in use by ${blocker.key}`});if(starving(n))guards.push(cand);continue;}
    const guard=!starving(n)?guards.find(g=>(g.write||cand.write)&&g.claims.some(x=>cand.claims.some(y=>conflictWith([{key:g.key,write:g.write,claims:[x],startedAt:0}],{key:cand.key,write:cand.write,claims:[y]})!==null))):undefined;
    if(guard){waiting.push({key:n.key,reason:'starvation-guard',detail:`kept back so ${guard.key}, which has waited longer than ${Math.round(this.opts.starvationMs/1000)}s, can take its files`});continue;}
+   const denied=this.host.admit?.(n,tentative);
+   if(denied){waiting.push({key:n.key,reason:'policy',detail:denied});continue;}
    tentative.push({key:n.key,write:cand.write,claims:cand.claims,startedAt:now});startable.push(n);
   }
   const ramp=this.opts.rampMs??RAMP_MS;let young=0;for(const a of this.active.values())if(now-a.entry.startedAt<ramp)young++;
@@ -103,7 +109,7 @@ export class AgentPool<N extends PoolNode>{
    const running=[...this.active.values()].map(a=>a.entry);
    let decision:SettleDecision={};try{decision=this.host.settle(n,outcome,running);}catch(e:any){decision={fatal:e instanceof Error?e:new Error(String(e))};}
    this.active.delete(n.key);this.log.push({t:this.host.now(),ev:'finish',key:n.key,active:this.active.size});
-   if(decision.fatal&&!this.fatal)this.fatal=decision.fatal;
+   if(decision.fatal&&(!this.fatal||(this.host.fatalRank?.(decision.fatal)??0)>(this.host.fatalRank?.(this.fatal)??0)))this.fatal=decision.fatal;
    if(decision.hold)this.held.set(n.key,{epoch:this.epoch,reason:decision.hold});else this.epoch++;
    this.wake();
   });

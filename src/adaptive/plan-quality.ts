@@ -1,9 +1,10 @@
 import {hasCycle,redundantEdges} from './graph.js';
 import {overlapsPath} from './scopes.js';
+import {estimateNode} from './sizing.js';
 /** Deterministic plan quality control (no model call): finds waste and hazards in a plan and, optionally, repairs the safe ones. */
 export type PNode={key:string;goal:string;dependsOn:string[];scopes:string[];priority?:number;effort?:string;kind?:string;complexity?:number;tools?:string[];readOnly:boolean;acceptance?:string;/** keys merged into this node by the optimizer */mergedFrom?:string[]};
 export type Finding={code:'duplicate'|'redundant_dependency'|'tiny_node'|'broad_scope'|'vague_output'|'missing_acceptance'|'overlapping_unordered'|'cycle'|'over_split'|'chain_merged'|'too_many_nodes'|'doc_before_code'|'context_cost';severity:'info'|'warning'|'error';nodes:string[];message:string;fixed?:boolean};
-export type QualityOptions={maxNodes:number;optimize:boolean;strict:boolean};
+export type QualityOptions={maxNodes:number;optimize:boolean;strict:boolean;/** deadline of one writer call: a merge that would produce a node that is not comfortably small for it is skipped */callTimeoutMs?:number};
 export type QualityReport={nodes:PNode[];findings:Finding[];valid:boolean;merged:{into:string;from:string}[];removedEdges:{from:string;to:string}[];dropped:{key:string;duplicateOf:string}[]};
 
 const STOP=new Set(['the','and','for','with','that','this','from','into','then','are','was','will','all','any','use','using','should','must','can','not','but','its','has','have','create','write','add','make','implement','update','file','files','code','module','test','tests']);
@@ -43,6 +44,7 @@ export function analyzePlan(input:PNode[],opts:QualityOptions):QualityReport{
     if((a.mergedFrom?.length??0)>=2)continue;// never grow a mega-node
     if([...(a.tools??[]),...(b.tools??[])].length>8)continue;
     const into:PNode={...a,goal:`${a.goal}\nThen, in the same assignment: ${b.goal}`,scopes:[...new Set([...a.scopes,...b.scopes])],priority:Math.max(a.priority??0,b.priority??0),complexity:Math.max(a.complexity??1,b.complexity??1),tools:[...new Set([...(a.tools??[]),...(b.tools??[])])],acceptance:[a.acceptance,b.acceptance].filter(Boolean).join(' AND ')||undefined,mergedFrom:[...(a.mergedFrom??[a.key]),b.key]};
+    if(estimateNode(into as never,{callTimeoutMs:opts.callTimeoutMs??300000}).level!=='ok')continue;// merging must not re-create a node that is too big for one agent call
     if(!into.tools?.length)delete into.tools;if(!into.acceptance)delete into.acceptance;
     nodes=nodes.filter(n=>n.key!==b.key).map(n=>n.key===a.key?into:{...n,dependsOn:[...new Set(n.dependsOn.map(d=>d===b.key?a.key:d))]});
     merged.push({into:a.key,from:b.key});findings.push({code:'chain_merged',severity:'info',nodes:[a.key,b.key],message:`"${b.key}" only follows "${a.key}" and both are small: one agent does both (no parallel gain, one model call fewer)`,fixed:true});again=true;break;}

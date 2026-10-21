@@ -1,3 +1,4 @@
+import {parseTaskPolicy} from '../policy.js';
 import {existsSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import type {Store} from '../queue/task-store.js';
@@ -7,14 +8,15 @@ const NOT_EXECUTING=['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'];
 const EXECUTING=['RUNNING','RECOVERING'];
 
 /** Creates a task through the existing queue; the orchestrator service picks it up. No second scheduler. */
-export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;priority?:unknown}){
+export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;priority?:unknown;policy?:unknown}){
  const prompt=typeof input.prompt==='string'?input.prompt.trim():'';
  if(prompt.length<3||prompt.length>20000)throw new ControlError('Görev açıklaması 3–20000 karakter olmalıdır.',400);
  if(typeof input.cwd!=='string'||!isAbsolute(input.cwd))throw new ControlError('Proje dizini mutlak bir yol olmalıdır.',400);
  let cwd:string;try{cwd=realpathSync(input.cwd);if(!statSync(cwd).isDirectory())throw new Error();}catch{throw new ControlError('Proje dizini bulunamadı veya klasör değil.',400);}
  if(cwd==='/'||!existsSync(cwd))throw new ControlError('Kök dizin proje olarak kullanılamaz.',400);
  const priority=Number.isInteger(input.priority)?Math.max(0,Math.min(100,input.priority as number)):0;
- const id=store.submit(prompt,cwd,priority);store.event(id,'submitted_via_panel',{});return {id,status:'READY',cwd};
+ let policy;if(input.policy!==undefined&&input.policy!==null){const r=parseTaskPolicy(input.policy);if(!r.ok)throw new ControlError('Geçersiz görev politikası: '+r.errors.join('; '),400);policy=r.policy;}
+ const id=store.submit(prompt,cwd,priority,policy);store.event(id,'submitted_via_panel',{});return {id,status:'READY',cwd,...(policy?{policy}:{})};
 }
 
 /** Pause/cancel of a running task is only a request: the coordinator applies it after the in-flight model call. */

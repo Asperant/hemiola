@@ -1,0 +1,79 @@
+/**
+ * Hard task budgets, enforced BEFORE a provider call is dispatched.
+ *
+ * Accounting unit: one CALL ATTEMPT = one reservation made immediately before the executor is invoked (plan, plan repair, node, node retry, provider
+ * fail-over, leader continuation, final report). Started, cancelled, timed-out and failed attempts all stay counted; only a reservation that never
+ * reached dispatch (a stop request arrived first, a pre-call check threw) is released.
+ *
+ * The append-only event log is the source of truth: `call_reserved` / `call_released` events, matched to `provider_call_started` by call id. The
+ * in-memory counter is only a cache of that count, so a crash can neither lose nor double-count an attempt (`reconcile`). The reservation is a
+ * synchronous check-and-insert inside one IMMEDIATE SQLite transaction: two concurrent dispatchers (or processes) cannot both take the last slot.
+ *
+ * Kinds of limits: calls = exact; duration = exact (wall clock since the task first started); tokens = provider-reported where the CLI reports them and
+ * locally estimated otherwise (the denial says which); planning attempts / repairs / resumes are exact counters checked by their owners.
+ */
+import type {Store} from './queue/task-store.js';
+import {taskTokenUsage} from './quota/usage-ledger.js';
+import {StopError} from './errors.js';
+import type {EffectivePolicy} from './policy.js';
+
+export type CallRole='plan'|'node'|'final';
+/** How many calls must stay available for the work that is still needed after this one (a plan needs a node and the final report; a node needs the final report). */
+export const CALL_FLOOR:Record<CallRole,number>={plan:2,node:1,final:0};
+export type Denial={kind:'calls'|'duration'|'tokens';used:number;limit:number;measure:'exact'|'measured'|'estimated';reason:string};
+
+export class BudgetBlocked extends StopError{
+ constructor(public readonly denial:Denial){
+  super(`Task budget exhausted: ${denial.reason}`,{code:'budget_exhausted',retrySafe:true,reconcilable:null,userInputRequired:true,
+   action:'Completed work is preserved and no further provider call was made for this limit. Raise the task budget or narrow the request, then retry.',details:{...denial}});
+  this.name='BudgetBlocked';
+ }
+}
+
+export class TaskBudget{
+ private cached:number|null=null;
+ constructor(private store:Store,private taskId:string,private policy:()=>EffectivePolicy,private startedAt:()=>number,private now:()=>number=Date.now){}
+ private count(type:string){return (this.store.db.prepare('SELECT COUNT(*) n FROM events WHERE task_id=? AND type=?').get(this.taskId,type) as {n:number}).n;}
+ /** Reservations still counted (reserved minus released), derived from the event log on first use. */
+ used():number{if(this.cached===null)this.cached=this.count('call_reserved')-this.count('call_released');return this.cached;}
+ /** Pure check of every limit for a call of this role; null = allowed. Does not reserve. */
+ check(role:CallRole):Denial|null{
+  const b=this.policy().budget;
+  if(b.calls!==null){const used=this.used();const need=1+CALL_FLOOR[role];
+   if(used+need>b.calls)return {kind:'calls',used,limit:b.calls,measure:'exact',reason:`${used} of ${b.calls} provider calls are used${CALL_FLOOR[role]?` and ${CALL_FLOOR[role]} must stay available for the work that follows a ${role} call`:''}`};}
+  const elapsed=this.now()-this.startedAt();
+  if(elapsed>=b.durationMs)return {kind:'duration',used:elapsed,limit:b.durationMs,measure:'exact',reason:`task duration ${Math.round(elapsed/60000)} min reached the limit of ${Math.round(b.durationMs/60000)} min`};
+  const t=taskTokenUsage(this.store.db,this.taskId);
+  if(t.total>=b.tokens)return {kind:'tokens',used:t.total,limit:b.tokens,measure:t.estimatedTokens>0?'estimated':'measured',reason:`${t.total} tokens (${t.reportedTokens} provider-reported, ${t.estimatedTokens} locally estimated) reached the limit of ${b.tokens}`};
+  return null;
+ }
+ /** Atomic check-and-reserve. `callId` is chosen by the caller so the reservation and the later `provider_call_started` event share it. */
+ reserve(role:CallRole,callId:string,meta:Record<string,unknown>={}):{ok:true;used:number;limit:number|null}|{ok:false;denial:Denial}{
+  return this.store.db.transaction(()=>{
+   this.cached=null;// re-derive inside the write transaction: another dispatcher may have reserved since the cache was filled
+   const denial=this.check(role);if(denial)return {ok:false as const,denial};
+   const used=this.used()+1;
+   this.store.event(this.taskId,'call_reserved',{callId,role,n:used,limit:this.policy().budget.calls,...meta});this.cached=used;
+   return {ok:true as const,used,limit:this.policy().budget.calls};
+  }).immediate();
+ }
+ release(callId:string,reason:string){
+  this.store.db.transaction(()=>{this.cached=null;this.store.event(this.taskId,'call_released',{callId,reason});this.cached=this.used();}).immediate();
+ }
+ /**
+  * Crash recovery: a reservation without a matching `provider_call_started` never reached the executor, so it is released (the attempt did not happen).
+  * A started call without a result stays counted: the provider may have consumed quota.
+  */
+ reconcile():number{
+  return this.store.db.transaction(()=>{
+   const rows=this.store.events(this.taskId) as {type:string;payload:string}[];
+   const started=new Set<string>(),reserved:string[]=[],released=new Set<string>();
+   for(const r of rows){if(r.type!=='call_reserved'&&r.type!=='provider_call_started'&&r.type!=='call_released')continue;const id=JSON.parse(r.payload).callId as string;
+    if(r.type==='call_reserved')reserved.push(id);else if(r.type==='provider_call_started')started.add(id);else released.add(id);}
+   let n=0;for(const id of reserved)if(!started.has(id)&&!released.has(id)){this.store.event(this.taskId,'call_released',{callId:id,reason:'never dispatched (recovered after a restart)'});n++;}
+   this.cached=null;return n;
+  }).immediate();
+ }
+ /** Snapshot for events/outcomes. */
+ snapshot(){const b=this.policy().budget;return {calls:{used:this.used(),limit:b.calls},durationMs:{used:this.now()-this.startedAt(),limit:b.durationMs}};}
+}
