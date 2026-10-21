@@ -51,7 +51,15 @@ export class PlanningBlocked extends StopError{constructor(message:string,attemp
 export type PlanAttempt={n:number;provider:string;model:string|null;effort:string|null;/** tier of the model used (absent in records written before the economic routing policy) */tier?:string|null;staged:boolean;callId:string;startedAt:number;endedAt:number|null;durationMs:number|null;outcome:'completed'|'timeout'|'failed'|'stopped'|'interrupted';errorClass?:string;error?:string};
 /** A provider call that is running right now in this worker (published in the heartbeat and used for cancellation). */
 export type ActiveCall={callId:string;taskId:string;node:string;role:string;provider:string;model:string|null;effort:string|null;attempt:number;staged:boolean;startedAt:number;deadlineAt:number;timeoutMs:number;pid:number|null;ac:AbortController;stop:{action:'pause'|'cancel';requestedAt:number;dispatchedAt:number|null;termination:'pending'|'sigterm'|'sigkill'|'confirmed'|'unconfirmed'}|null};
-const isTimeout=(m:string)=>/Timeout waiting for|Provider timeout/i.test(m);
+export const isTimeout=(m:string)=>/Timeout waiting for|Provider timeout/i.test(m);
+/**
+ * Structured facts about WHY a provider call failed and whether its process tree was verified gone — the evidence automatic continuation of a partial writer is decided
+ * from (recovery.ts assessResume). Pure so that real executor errors can be fed through it in tests. `termination` is the executor's own record (never inferred here).
+ */
+export function failureFactsOf(i:{timedOut:boolean;error:string;pfail:string;kind:string;termination?:{containment:string;treeTerminated:boolean|null}|null;provider:string;model:string|null;callId:string;role:string}):FailureFacts{
+ const kind:FailureFacts['kind']=i.timedOut?'timeout':/exited before reply|worker channel failed|Provider worker/i.test(i.error)?'crash':i.pfail==='rate_limit'?'rate_limit':(i.kind==='quota'||i.pfail==='quota_exhausted')?'quota':i.kind==='transient'?'transient':i.kind==='auth'?'auth':'permanent';
+ return {kind,message:i.error.slice(0,300),termination:i.termination?{containment:i.termination.containment,treeTerminated:i.termination.treeTerminated}:null,provider:i.provider,model:i.model,callId:i.callId,role:i.role};
+}
 export class ControlStop extends Deferred{}
 function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());}catch{return realpathSync(cwd);}}
 const ADAPTIVE_NODE_HEAD=`You are one of several parallel agents; the orchestrator assigned you ONE subtask. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. Do not delegate additional agents. Inspect current files and diff before continuing.
@@ -520,7 +528,7 @@ export class Coordinator {
     if(planningCall&&!compatErr)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:timedOut?'timeout':'failed',errorClass:timedOut?'timeout':kind,error:error.slice(0,200)});
     lastFailure={provider:chosen.provider,model:call.model||null,effort:call.effort||null,callId,kind:timedOut?'timeout':kind};
     // Structured facts about WHY the call failed and whether its process tree was verified gone: the adaptive runner needs them to decide, from evidence, whether a writer that left files behind may be continued.
-    const failure:FailureFacts={kind:timedOut?'timeout':/exited before reply|worker channel failed|Provider worker/i.test(error)?'crash':pfail==='rate_limit'?'rate_limit':(kind==='quota'||pfail==='quota_exhausted')?'quota':kind==='transient'?'transient':kind==='auth'?'auth':'permanent',message:error.slice(0,300),termination:e.termination?{containment:e.termination.containment,treeTerminated:e.termination.treeTerminated}:null,provider:chosen.provider,model:call.model||null,callId,role};
+    const failure:FailureFacts=failureFactsOf({timedOut,error,pfail,kind,termination:e.termination,provider:chosen.provider,model:call.model||null,callId,role});
     const checkEffects=()=>{try{opts.checkEffects?.();}catch(x:any){if(x&&typeof x==='object')x.failure=failure;throw x;}};
     if(planningCall&&!compatErr&&this.planningState(task).attempts.length>=pol.budget.planningAttempts)throw this.planningBreaker(task,`the planning attempt budget (${pol.budget.planningAttempts}) is used up`);
     // the failed call may still have consumed provider quota: observe it (off the critical path) so its reservation settles and the drop is recorded

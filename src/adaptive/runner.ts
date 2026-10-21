@@ -214,7 +214,21 @@ export class AdaptiveRunner{
   }
   if(!out.ok&&out.error instanceof ProviderAborted){
    // user STOP/CANCEL terminated this agent's provider call: not a failure, not an attempt, no escalation. File effects of a writer are never assumed harmless.
-   if(decision.fatal||report.accepted.length)return {fatal:decision.fatal??new IncompleteWork(`Agent ${n.key} was stopped on user request after changing files; reconciliation required. No automatic replay.`)};
+   if(report.accepted.length||this.tainted.has(n.key)){
+    // This writer changed files before the stop (or strayed): its files are preserved exactly as they are, quarantined from the settlement of siblings that are still being stopped
+    // (they must not be blamed for them), and the node stays RUNNING — the established "do not replay until reconciled" marker (a retry is refused until the operator resets it).
+    for(const c of report.accepted)this.quarantine.set(c.path,current[c.path]);
+    const files=report.accepted.slice(0,200).map(c=>({path:c.path,change:c.change,...(current[c.path]?{hash:current[c.path]}:{})}));
+    n.recovery={state:'unreconciled',count:n.recovery?.count??0,reason:'stopped on user request after changing files',at:e.now(),files,total:report.accepted.length,complete:report.accepted.length<=MAX_RESUME_FILES,kind:'cancel'};save(n);
+    const rec=this.payload().recovery??{resumes:0,history:[]};
+    e.store.mergePayload(e.task.id,{recovery:{...rec,unresolved:[...new Set([...(rec.unresolved??[]),n.key])],history:[...(rec.history??[]),{node:n.key,at:e.now(),decision:'block',code:'interrupted',files:report.accepted.length}].slice(-20)}});
+    e.store.event(e.task.id,'node_partial_unrecoverable',{node:n.key,phase:'cancellation',code:'interrupted',reasons:['stopped on user request after changing files'],failure:null,cleanupVerified:out.error.termination?out.error.termination.treeTerminated:null,files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),total:report.accepted.length,note:'the partial work is preserved untouched; nothing was deleted, rolled back or replayed'});
+    return {fatal:decision.fatal??new StopError(`Agent ${n.key} was stopped on user request after changing ${report.accepted.length} file(s); reconciliation required. No automatic replay.`,{code:'interrupted',retrySafe:false,reconcilable:true,userInputRequired:true,action:'You stopped the task while this node was writing. Its files are preserved exactly as they were; review them (git status / the listed files), keep or remove them, reset the node and retry. Nothing was replayed or rolled back.',cleanupVerified:out.error.termination?out.error.termination.treeTerminated:null,nodes:{partial:[n.key]},files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),details:{requestedByUser:true,total:report.accepted.length}})};
+   }
+   if(decision.fatal){// a sibling's problem ended the run while this node was merely being stopped: it changed nothing, so it is simply interrupted and may run again
+    n.status='READY';n.attempts=Math.max(0,(n.attempts??1)-1);save(n);e.store.event(e.task.id,'node_interrupted',{node:n.key,reason:'stopped while the task was ending',terminationConfirmed:out.error.confirmed});
+    return {fatal:decision.fatal};
+   }
    n.status='READY';n.attempts=Math.max(0,(n.attempts??1)-1);save(n);e.store.event(e.task.id,'node_interrupted',{node:n.key,reason:'stopped on user request',terminationConfirmed:out.error.confirmed});
    return {hold:'stopped on user request'};
   }
