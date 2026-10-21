@@ -5,7 +5,8 @@ import type {Provider} from '../quota/cclimits-adapter.js';
 import {SandboxError} from '../sandbox/bwrap.js';
 import {sandboxLaunch,type SandboxSettings} from '../sandbox/launch.js';
 import {containmentLaunch,ContainmentError,type ContainmentSettings,type Supervision} from '../sandbox/contain.js';
-import {verifySandbox,verifyContainment,waitNamespaceEmpty,processesInPidNamespace} from '../sandbox/verify.js';
+import {agentLaunch} from '../sandbox/agent.js';
+import {verifySandbox,verifyAgentSandbox,verifyContainment,waitNamespaceEmpty,processesInPidNamespace} from '../sandbox/verify.js';
 import {probeContainment} from '../sandbox/capability.js';
 import {cleanEvidence,stallInfo} from '../providers/interaction.js';
 export type Invocation={id:string;provider:Provider;cwd:string;prompt:string;model?:string;effort?:string;sessionId?:string;timeout?:number;/** Controlled cancellation (user STOP/CANCEL): aborting terminates the provider process group and rejects with ProviderAborted. */signal?:AbortSignal;/** The call must not modify the project (read-only node, planner, reporter). With sandbox mode `enforce-readonly` this decides whether the worker is wrapped in bwrap; absent/false = not sandboxed. */readOnly?:boolean;/** Inactivity watchdog (0/absent = off): the call is terminated as `stalled` when the provider shows no progress for this long. Only provider-derived progress resets it; it is suspended while a tool call is in flight; the total `timeout` still applies. */inactivityMs?:number;/** Lifecycle hooks for observability (pid known / termination progress / whether the sandbox was applied). */hooks?:{onSpawn?:(pid:number)=>void;onTerminate?:(info:{signal:'SIGTERM'|'SIGKILL'})=>void;onSandbox?:(info:SandboxReport)=>void;onContainment?:(info:ContainmentReport)=>void}};
@@ -17,7 +18,7 @@ export type Invocation={id:string;provider:Provider;cwd:string;prompt:string;mod
  *  skipped     the call is deliberately not sandboxed (writer calls in this phase)
  *  `applied` is a convenience: true exactly in `established`. */
 export type SandboxState='requested'|'established'|'failed'|'stopped'|'skipped';
-export type SandboxReport={state:SandboxState;applied:boolean;mode:string;reason:string;executable?:string;mounts?:{path:string;mode:'ro'|'rw'}[];worker?:{pid:number};exit?:{code:number|null;signal:string|null}};
+export type SandboxReport={state:SandboxState;applied:boolean;mode:string;reason:string;/** stable machine-readable refusal code (agent sandbox only): provider-state, provider-binary, provider-policy, exposes-hidden, git-symlink, ... */code?:string;executable?:string;mounts?:{path:string;mode:'ro'|'rw'}[];worker?:{pid:number};exit?:{code:number|null;signal:string|null}};
 /** What is known about the end of a worker's process tree. Never inferred from the direct worker's exit alone when containment is active.
  *  containment  active = the worker ran inside a pid namespace we proved; unavailable = containment was requested but could not be provided; off = not requested
  *  treeTerminated  true = verified gone; false = could not be verified (or containment unavailable); null = no containment, nothing is claimed about descendants
@@ -65,7 +66,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
  let stalled=false;let stallIdle=0;let lastProgress=0;let toolsOpen=0;let evidence:string[]=[];let replied=false;let idleTimer:NodeJS.Timeout|undefined;
  let pidNs:string|null=null;let establishedAtExit=false;let requestSent=false;let stopStarted=false;let hardKilled=false;let pendingReply:any=undefined;
  let stopTimer:NodeJS.Timeout|undefined,hardTimer:NodeJS.Timeout|undefined,drainTimer:NodeJS.Timeout|undefined;
- let sbLaunch:ReturnType<typeof sandboxLaunch>|undefined;let coLaunch:ReturnType<typeof containmentLaunch>|undefined;
+ let sbLaunch:ReturnType<typeof sandboxLaunch>|ReturnType<typeof agentLaunch>|undefined;let coLaunch:ReturnType<typeof containmentLaunch>|undefined;
  const supervised=()=>kind!=='plain';
  /** supervision timing: the settings of the feature that started this worker, then the other one, then the default */
  const t=(k:keyof Supervision,d:number):number=>((kind==='sandboxed'?sandbox:containment)?.[k]??containment?.[k]??sandbox?.[k]??d);
@@ -93,7 +94,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
  };
  const refuse=(e:any,code:string,what:'Sandbox'|'Containment')=>{
   const m=redact(String(e?.message||e));
-  if(what==='Sandbox'){hook('onSandbox',()=>input.hooks?.onSandbox?.({state:'failed',applied:false,mode:sandbox?.mode??'off',reason:m.slice(0,300)}),true);if(!settled)finish(e instanceof SandboxError?e:new SandboxError('Sandbox unavailable: '+m+'; the worker was not started and no unsandboxed fallback was attempted',code));}
+  if(what==='Sandbox'){hook('onSandbox',()=>input.hooks?.onSandbox?.({state:'failed',applied:false,mode:sandbox?.mode??'off',reason:m.slice(0,300),...(sandbox?.mode==='enforce-agents'?{code:e instanceof SandboxError?e.code:code}:{})}),true);if(!settled)finish(e instanceof SandboxError?e:new SandboxError('Sandbox unavailable: '+m+'; the worker was not started and no unsandboxed fallback was attempted',code));}
   else{hook('onContainment',()=>input.hooks?.onContainment?.({state:'failed',mode:containment?.mode??'off',reason:m.slice(0,300),profile:'pid-only',filesystemIsolation:false}),true);if(!settled)finish(e instanceof ContainmentError?e:new ContainmentError('Process containment is required but cannot be provided: '+m+'; the worker was not started and no uncontained fallback was attempted',code));}
  };
 
@@ -227,12 +228,12 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
   if(!sup){send();return;}
   // Supervised: the worker gets its request ONLY after the host has inspected it and found it where it should be. Until then it is idle.
   const proof=kind==='sandboxed'
-   ?verifySandbox({supervisorPid:w.pid!,executable:sbLaunch!.executable.realPath,profile:sbLaunch!.profile},{timeoutMs:t('verifyTimeoutMs',5000)})
+   ?(sbLaunch!.profile.kind==='agent'?verifyAgentSandbox({supervisorPid:w.pid!,executable:sbLaunch!.executable.realPath,profile:sbLaunch!.profile},{timeoutMs:t('verifyTimeoutMs',5000)}):verifySandbox({supervisorPid:w.pid!,executable:sbLaunch!.executable.realPath,profile:sbLaunch!.profile as any},{timeoutMs:t('verifyTimeoutMs',5000)}))
    :verifyContainment({supervisorPid:w.pid!,executable:coLaunch!.executable.realPath,argv:coLaunch!.argv},{timeoutMs:t('verifyTimeoutMs',5000)});
   proof.then(v=>{
    if(settled||failing||aborting||exited)return;
    pidNs=v.pidNs;lifecycle='established';
-   life('established',kind==='sandboxed'?'the worker was verified from the host: own pid/mount/ipc/uts/user namespaces, no capabilities, read-only project, hidden home':'the worker was verified from the host: it runs in its own child pid namespace (process containment only; the filesystem, network and environment are unchanged)',{executable:(kind==='sandboxed'?sbLaunch!:coLaunch!).executable.realPath,worker:{pid:v.workerPid}});
+   life('established',kind==='sandboxed'?(sbLaunch!.profile.kind==='agent'?`the worker was verified from the host: own pid/mount/ipc/uts/user namespaces, no capabilities, ${sbLaunch!.profile.access==='write'?'writable task directory only':'read-only project'}, read-only .git, hidden home, reviewed provider state only (the network is shared)`:'the worker was verified from the host: own pid/mount/ipc/uts/user namespaces, no capabilities, read-only project, hidden home'):'the worker was verified from the host: it runs in its own child pid namespace (process containment only; the filesystem, network and environment are unchanged)',{executable:(kind==='sandboxed'?sbLaunch!:coLaunch!).executable.realPath,worker:{pid:v.workerPid}});
    if(settled||failing)return;// a hook failure while reporting terminates the call before the worker ever receives work
    send();
   },(e:any)=>{
@@ -272,6 +273,13 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
   }
   startPlain();
  };
+ if(sandbox&&sandbox.mode==='enforce-agents'){// every provider call, read-only or writer, runs confined or does not run (fail closed; no unsandboxed fallback exists on this path)
+  try{sbLaunch=agentLaunch({cwd:input.cwd,entry,provider:input.provider,readOnly:input.readOnly===true},sandbox,agentEnv());}catch(e:any){refuse(e,'launch','Sandbox');return;}
+  kind='sandboxed';lifecycle='requested';
+  life('requested',`${sbLaunch.profile.access==='write'?'writer':'read-only'} agent call: starting bwrap with the agent filesystem profile`,{executable:sbLaunch.executable.realPath,mounts:sbLaunch.args.flatMap((a,i)=>a==='--ro-bind'||a==='--bind'?[{path:sbLaunch!.args[i+1]!,mode:a==='--bind'?'rw' as const:'ro' as const}]:[])});
+  if(settled)return;
+  startSupervised(sbLaunch.command,sbLaunch.args,sbLaunch.env,'Sandbox');return;
+ }
  if(sandbox&&sandbox.mode==='enforce-readonly'){
   if(input.readOnly===true){
    try{sbLaunch=sandboxLaunch({cwd:input.cwd,entry},sandbox,agentEnv());}catch(e:any){refuse(e,'launch','Sandbox');return;}// missing/untrusted bwrap, refused profile: nothing was spawned

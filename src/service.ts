@@ -13,7 +13,7 @@ import {maintenanceActive} from './updates/maintenance.js';
 import {runScheduledUpdate} from './updates/update-scheduler.js';
 import {redact} from './security.js';
 import {createExecutor} from './claw/claw-client.js';
-import {probeSandbox,probeContainment} from './sandbox/capability.js';
+import {probeSandbox,probeContainment,probeAgentSandbox} from './sandbox/capability.js';
 import type {ContainmentSettings} from './sandbox/contain.js';
 import type {SandboxSettings} from './sandbox/launch.js';
 initDirs();const lock=join(dataDir,'service.pid');
@@ -33,7 +33,8 @@ const heartbeat=()=>writeFileSync(join(dataDir,'heartbeat.json'),beat(),{mode:0o
 const caps=await Promise.all(config.providers.map(provider=>discover(provider,undefined,{contract:config.providerContract})));const base=resolve(fileURLToPath(new URL('../..',import.meta.url)),'..');
 const quotaBin=resolve(fileURLToPath(new URL('../../node_modules/.bin/cclimits',import.meta.url)));
 const sandbox:SandboxSettings={mode:config.sandboxMode,dataDir,readOnlyPaths:config.sandboxReadOnlyPaths,bwrapPath:config.sandboxBwrapPath};
-if(sandbox.mode!=='off')void probeSandbox({bwrapPath:sandbox.bwrapPath}).then(p=>p.available?logger.info({event:'sandbox_ready',mode:sandbox.mode,bwrap:p.version,executable:p.executable}):logger.error({event:'sandbox_unavailable',mode:sandbox.mode,reason:p.reason,note:'enforcement is requested: read-only agents will fail closed, never run unsandboxed'}));
+if(sandbox.mode==='enforce-agents')void probeAgentSandbox({bwrapPath:sandbox.bwrapPath}).then(p=>p.available?logger.info({event:'agent_sandbox_ready',bwrap:p.version,executable:p.executable,note:'every provider call is confined; real-provider compatibility is unverified'}):logger.error({event:'agent_sandbox_unavailable',reason:p.reason,note:'enforcement is requested: provider calls will fail closed (they are never run unconfined)'}));
+else if(sandbox.mode!=='off')void probeSandbox({bwrapPath:sandbox.bwrapPath}).then(p=>p.available?logger.info({event:'sandbox_ready',mode:sandbox.mode,bwrap:p.version,executable:p.executable}):logger.error({event:'sandbox_unavailable',mode:sandbox.mode,reason:p.reason,note:'enforcement is requested: read-only agents will fail closed, never run unsandboxed'}));
 const containment:ContainmentSettings={mode:config.processContainment,bwrapPath:config.sandboxBwrapPath,stopGraceMs:config.processStopGraceMs};
 if(containment.mode!=='off')void probeContainment({bwrapPath:containment.bwrapPath}).then(p=>p.available?logger.info({event:'containment_ready',mode:containment.mode,executable:p.executable,note:'process containment only: no filesystem or network isolation'}):logger.error({event:'containment_unavailable',mode:containment.mode,reason:p.reason,note:containment.mode==='pidns-required'?'required: provider calls will fail closed':'best effort: workers run WITHOUT containment and their termination cannot be confirmed'}));
 const coordinator=new Coordinator(store,config,caps,dataDir,sandbox.mode==='off'&&containment.mode==='off'?undefined:createExecutor(undefined,sandbox.mode==='off'?undefined:{...sandbox,stopGraceMs:config.processStopGraceMs},containment.mode==='off'?undefined:containment),(providers)=>readQuotas(quotaBin,providerCommand('antigravity'),providers));

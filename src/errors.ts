@@ -11,7 +11,7 @@ export type StopCode=
  // planning
  |'plan_invalid'|'plan_constraints_unmet'|'planning_budget_exhausted'
  // budgets and recovery
- |'budget_exhausted'|'partial_writer_unreconciled'|'resume_exhausted'|'recovery_ambiguous'|'scope_violation'|'containment_unverified'
+ |'budget_exhausted'|'security_refused'|'partial_writer_unreconciled'|'resume_exhausted'|'recovery_ambiguous'|'scope_violation'|'containment_unverified'
  // verification, commit
  |'verification_failed'|'verification_unavailable'|'verification_unsafe'|'verification_timeout'|'verification_rollback_blocked'|'commit_blocked'
  // execution
