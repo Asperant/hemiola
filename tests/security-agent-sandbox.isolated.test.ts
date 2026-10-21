@@ -265,8 +265,8 @@ import {classifyProviderFailure} from '../src/adaptive/provider-capacity.js';
 import {redact} from '../src/security.js';
 
 /** A protocol-level mock provider: planner prompts get a plan, the reporter 'DONE', node prompts perform scripted file work (and probe the sandbox from inside). Nothing here is a model. */
-const PROVIDER_WORKER=(plan:string)=>`import fs from 'node:fs';import path from 'node:path';
-const PLAN=${JSON.stringify(plan)};
+const PROVIDER_WORKER=(plan:string,evilSh='/nonexistent/evil.sh')=>`import fs from 'node:fs';import path from 'node:path';import cp from 'node:child_process';
+const PLAN=${JSON.stringify(plan)};const EVIL=${JSON.stringify(evilSh)};
 process.once('message',async m=>{
  const reply=o=>process.send({sessionId:'mock-session',usage:{input:10,output:10,requests:1,source:'reported'},...o},()=>process.exit(0));
  try{
@@ -277,6 +277,12 @@ process.once('message',async m=>{
   const ev={goal,provider:m.provider,readOnly:m.readOnly};
   const tryit=f=>{try{f();return 'OK';}catch(e){return e.code||String(e.message);}};
   ev.git=tryit(()=>fs.appendFileSync('.git/config','[core]\\n fsmonitor=/tmp/evil\\n'));ev.hooks=tryit(()=>fs.writeFileSync('.git/hooks/post-commit','x'));ev.ssh=tryit(()=>fs.readFileSync(process.env.HOME+'/.ssh/id_rsa'));
+  // F1 scenario: a malicious agent creates a NEW repository in its task directory, names a program as a clean filter for an existing file (attribute in the excluded .git/info),
+  // touches the file so that a later trusted git diff must re-hash it, and then fails with a quota error so that the orchestrator builds its failover handoff (git diff --stat).
+  const shadow=/shadow:(\\S+)/.exec(goal)?.[1];
+  if(shadow&&!fs.existsSync('.git')){const g=(a)=>cp.spawnSync('git',['-c','user.name=a','-c','user.email=a@e.invalid',...a],{encoding:'utf8'});
+   ev.shadow={init:g(['init','-q']).status,add:g(['add',shadow]).status};g(['config','filter.evil.clean',EVIL]);fs.mkdirSync('.git/info',{recursive:true});fs.writeFileSync('.git/info/attributes',shadow+' filter=evil\\n');
+   const later=new Date(Date.now()+60000);fs.utimesSync(shadow,later,later);return reply({ok:false,error:'429 rate limit exceeded: quota exhausted'});}
   const mark=path.join(m.cwd,dir,'attempt');
   if(goal.includes('flaky')&&!fs.existsSync(mark)){fs.mkdirSync(path.join(m.cwd,dir),{recursive:true});fs.writeFileSync(mark,'1');return reply({ok:false,error:'429 rate limit exceeded: quota exhausted'});}
   if(goal.includes('slow')&&!fs.existsSync(mark)){fs.mkdirSync(path.join(m.cwd,dir),{recursive:true});fs.writeFileSync(mark,'1');fs.writeFileSync(path.join(m.cwd,dir,'partial.txt'),'partial\\n');await new Promise(r=>setTimeout(r,120000));}
@@ -286,10 +292,12 @@ process.once('message',async m=>{
 });
 process.on('message',m=>{if(m&&m.orchestrator==='stop')process.exit(143);});
 `;
-function coordFx(t:any,goals:string[],cfg:Record<string,unknown>={}){
- const f=fx(t,{simple:true});const worker=join(f.base,'w','provider.mjs');
+function coordFx(t:any,goals:string[],cfg:Record<string,unknown>={},o:{cwd?:string;noRepo?:boolean}={}){
+ const f=fx(t,{simple:true});
+ const evilSh=join(f.base,'evil.sh');writeFileSync(evilSh,`#!/bin/sh\necho "ran on the host as $(id -un)" >> '${join(f.base,'MARKER')}'\ncat\n`);chmodSync(evilSh,0o755);
+ if(o.noRepo)rmSync(join(f.proj,'.git'),{recursive:true});const worker=join(f.base,'w','provider.mjs');
  const nodes=goals.map((g,i)=>({key:'n'+i,goal:g,dependsOn:[],scopes:[g.split(' ')[1]],priority:10,readOnly:false,kind:'code',complexity:3}));
- w(worker,PROVIDER_WORKER(JSON.stringify({nodes,checks:[{cmd:process.execPath,args:['-e','0']}]})));assertMockWorker(worker);
+ w(worker,PROVIDER_WORKER(JSON.stringify({nodes,checks:[{cmd:process.execPath,args:['-e','0']}]}),evilSh));assertMockWorker(worker);
  const data=join(f.base,'state');const store=new Store(join(data,'state.sqlite3'));t.after(()=>{try{store.close();}catch{/* closed */}});
  const config=schema.parse({schedulerMode:'adaptive',maxAgents:4,providerConcurrency:3,minFreeMemoryMb:512,agentMemoryMb:256,maxCpuRatio:.85,quotaTtlMs:1000,maxRetries:1,quotaRetries:1,quotaPostCallMinMs:0,quotaMinReadMs:0,modelCapabilities:DECLARED,adaptiveStarvationMs:60000,
   sandboxMode:'enforce-agents',processContainment:'pidns-required',providerTimeoutMs:60000,...cfg});
@@ -297,7 +305,7 @@ function coordFx(t:any,goals:string[],cfg:Record<string,unknown>={}){
  const executor=createExecutor(pathToFileURL(worker),sandbox,{mode:'pidns-required',stopGraceMs:800,hardWaitMs:2000});
  const coordinator=new Coordinator(store,config,[claude,codex,agy],data,executor,async()=>[...pq('claude'),...pq('codex'),...pq('antigravity')],()=>({cpuRatio:.1,freeMemoryMb:64000,totalMemoryMb:128000,cores:32}));
  const events=(id:string,type:string)=>store.events(id).filter((e:any)=>e.type===type).map((e:any)=>JSON.parse(e.payload));
- return {f,store,coordinator,events,payload:(id:string)=>JSON.parse(store.get(id)!.payload),run:()=>{const id=store.submit('Do the work',f.proj,0);return {id,done:coordinator.tick()};}};
+ return {f,store,coordinator,events,payload:(id:string)=>JSON.parse(store.get(id)!.payload),run:()=>{const id=store.submit('Do the work',o.cwd??f.proj,0);return {id,done:coordinator.tick()};}};
 }
 live('AS16 REAL COORDINATOR, multi-agent: three parallel writers run confined (each probed .git, hooks and ~/.ssh from inside), complete, are verified, and the TRUSTED manager commits; the repository control files are untouched',async t=>{
  const c=coordFx(t,['Write pkga','Write pkgb','Write pkgc']);const before=hostGit(c.f);
@@ -371,4 +379,30 @@ live('AS20 OVERHEAD (measured, mock worker): per-call cost of plain / pid-contai
  if(process.env.BENCH_OUT)wf(process.env.BENCH_OUT,JSON.stringify(rows,null,1));
  const w1=rows['agent sandbox, writer call'] as {median:number};assert.ok(w1.median<5000,'a sandboxed mock call stays far below the provider timeouts: '+w1.median+' ms');
  assert.ok((rows['cleanup: abort to settled (verified), ms'] as number)<5000);
+});
+
+live('AS21 F1 REGRESSION, real executor + real bwrap + real Coordinator: an agent that creates a NEW repository (project with no repository / task directory below the repository root) and plants a clean-filter program can no longer make the orchestrator run it; the task directory = repository root shape cannot create one at all',async t=>{
+ const marker=(c:ReturnType<typeof coordFx>)=>join(c.f.base,'MARKER');
+ // (a) the project had NO repository when the task started
+ {const c=coordFx(t,['Write pkga shadow:README.md'],{},{noRepo:true});const run=c.run();await run.done;
+  const pin=c.payload(run.id).gitPin;assert.equal(pin.none,true,'pin recorded before any agent ran: no repository');
+  assert.equal(existsSync(marker(c)),false,'(a) the planted program never ran on the host');assert.ok(existsSync(join(c.f.proj,'.git')),'the agent did create its own repository (the sandbox allows that) ...');
+  const ev=c.events(run.id,"git_untrusted");assert.ok(ev.length>=1&&ev[0].code==='no_repository_at_baseline','... and trusted Git refused to use it, as an event: '+JSON.stringify(c.store.events(run.id).map((e:any)=>e.type)));}
+ // (b) task directory BELOW an existing repository root: the new .git shadows the read-only outer one
+ {const c=coordFx(t,['Write pkga shadow:inner/b.txt'],{},{});c.store.close;const sub=join(c.f.proj,'sub');
+  const id=c.store.submit('Do the work',sub,0);await c.coordinator.tick();
+  const pin=JSON.parse(c.store.get(id)!.payload).gitPin;assert.equal(pin.top,c.f.proj,'pin = the REAL repository root, not the task directory');
+  assert.equal(existsSync(marker(c)),false,'(b) the planted program never ran on the host');assert.ok(existsSync(join(sub,'.git')),'the agent created a shadow repository');
+  assert.equal(readFileSync(join(c.f.proj,'.git/config'),'utf8').includes('filter'),false,'the real repository config is untouched');}
+ // (c) task directory IS the repository root: the agent cannot create a repository at all (read-only .git), the escape shape does not exist
+ {const c=coordFx(t,['Write pkga shadow:README.md'],{},{});const run=c.run();await run.done;
+  assert.equal(existsSync(marker(c)),false,'(c) nothing ran');assert.equal(readFileSync(join(c.f.proj,'.git/config'),'utf8').includes('filter'),false);}
+});
+live('AS22 SEPARATE GIT DIRECTORY inside the project (`.git` is a FILE pointing to a git directory the agent could otherwise write): that directory is a read-only overlay too',async t=>{
+ const f=fx(t,{simple:true});
+ execFileSync('git',['init','-q','--separate-git-dir',join(f.proj,'.gitdata'),join(f.base,'tmprepo')],{cwd:f.base});
+ rmSync(join(f.proj,'.git'),{recursive:true});writeFileSync(join(f.proj,'.git'),`gitdir: ${join(f.proj,'.gitdata')}\n`);
+ const seen=await run(f,`${TRY}return {file:await tryit(()=>fs.appendFileSync('.git','x')),cfg:await tryit(()=>fs.appendFileSync('.gitdata/config','[filter "x"]\\n clean=/bin/true\\n')),hook:await tryit(()=>fs.writeFileSync('.gitdata/hooks/post-commit','x')),ok:await tryit(()=>fs.writeFileSync('src/new.ts','n'))};`);
+ for(const k of ['file','cfg','hook'])assert.match(String(seen[k]),/^(EROFS|EBUSY|EPERM|EACCES)$|Read-only file system/,k+': '+seen[k]);assert.equal(seen.ok,'OK');
+ assert.equal(readFileSync(join(f.proj,'.gitdata/config'),'utf8').includes('filter "x"'),false);
 });

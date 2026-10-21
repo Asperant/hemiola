@@ -9,6 +9,7 @@ import {Store,type Task} from './queue/task-store.js';
 import {FileLocks} from './execution/file-locks.js';
 import {GitManager,type Baseline} from './execution/git-manager.js';
 import {GIT_HARDENING,GIT_NO_EXEC_DIFF,gitEnv} from './execution/git-safe.js';
+import {capturePin,trustedGit,isPinned,GitUntrusted,type GitPin} from './execution/git-pin.js';
 import {FileSnapshotManager,saveManifest,loadManifest,type RollbackResult} from './execution/file-snapshot.js';
 import {fingerprint,fingerprintOf,manifest,lastManifestReport,type FingerprintLimits} from './execution/checkpoints.js';
 import {verify,projectChecks,checkKey} from './execution/verifier.js';
@@ -140,6 +141,8 @@ export class Coordinator {
   return result;
  }
  /** Non-Git projects and Git-ignored files get their own snapshot/rollback path (GitManager covers tracked/untracked files). */
+ /** The repository pin recorded at the task's baseline; tasks created before the pin existed get one captured on first use (best effort). */
+ private gitPinFor(task:Pick<Task,'id'|'cwd'>):GitPin{try{const p=JSON.parse(this.store.get(task.id)!.payload).gitPin;if(p&&typeof p==='object')return p as GitPin;}catch{/* fall through */}return capturePin(task.cwd);}
  private fileSnapshot(task:Task,git:GitManager|undefined):FileSnapshotManager|null{
   try{
    const root=projectRoot(task.cwd);const dir=join(this.data,'checkpoints',task.id,'files');
@@ -168,7 +171,7 @@ export class Coordinator {
  /** Curated project memory write. A failure here is recorded and shown, but never changes the task's real outcome and never turns a failed task into a success. */
  private rememberOutcome(task:Task,status:string,payload:any){
   try{
-   let files:string[]=[];if(payload.commit&&typeof payload.commit==='string'){try{files=execFileSync('git',[...GIT_HARDENING,'show',...GIT_NO_EXEC_DIFF,'--name-only','--format=','--no-renames',payload.commit],{cwd:task.cwd,encoding:'utf8',env:gitEnv(),stdio:['ignore','pipe','ignore']}).split('\n').filter(Boolean);}catch{}}
+   let files:string[]=[];if(payload.commit&&typeof payload.commit==='string'){try{files=trustedGit(this.gitPinFor(task),task.cwd,['show',...GIT_NO_EXEC_DIFF,'--name-only','--format=','--no-renames',payload.commit],{stdio:['ignore','pipe','ignore']}).split('\n').filter(Boolean);}catch{}}
    const r=this.memory.recordTaskOutcome(task.cwd,task,status,payload,files);
    this.store.mergePayload(task.id,{memory:{status:'recorded',entries:r.written,rejected:r.rejected,coverage:r.coverage}});if(r.rejected.length)this.store.event(task.id,'memory_entry_rejected',{rejected:r.rejected});
   }catch(e:any){const msg=redact(String(e?.message||e)).slice(0,300);this.store.event(task.id,'memory_update_failed',{error:msg});try{this.store.mergePayload(task.id,{memory:{status:'failed',error:msg}});}catch{}}
@@ -572,7 +575,7 @@ export class Coordinator {
     const failures=(state.failures||0)+1;const blockedUntil=Date.now()+(kind==='quota'?60000:kind==='auth'?300000:15000);
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:false,blockedUntil,failures,total:(state.total||0)+1,lastError:kind});
     if(kind==='quota')await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
-    let diff='';try{diff=execFileSync('git',[...GIT_HARDENING,'diff',...GIT_NO_EXEC_DIFF,'--stat'],{cwd:task.cwd,encoding:'utf8',env:gitEnv(),stdio:['ignore','pipe','ignore']});const changed=execFileSync('git',[...GIT_HARDENING,'diff',...GIT_NO_EXEC_DIFF,'--name-only'],{cwd:task.cwd,encoding:'utf8',env:gitEnv(),stdio:['ignore','pipe','ignore']}).trim().split('\n').filter(Boolean);diff+='\n'+changed.map(f=>'diff --git a/'+f+' b/'+f).join('\n');const untracked=execFileSync('git',[...GIT_HARDENING,'ls-files','--others','--exclude-standard'],{cwd:task.cwd,encoding:'utf8',env:gitEnv(),stdio:['ignore','pipe','ignore']}).trim();if(untracked)diff+='\nUntracked:\n'+untracked;}catch{}
+    let diff='';try{const pin=this.gitPinFor(task);const tg=(args:string[])=>trustedGit(pin,task.cwd,args,{stdio:['ignore','pipe','ignore']});diff=tg(['diff',...GIT_NO_EXEC_DIFF,'--stat']);const changed=tg(['diff',...GIT_NO_EXEC_DIFF,'--name-only']).trim().split('\n').filter(Boolean);diff+='\n'+changed.map(f=>'diff --git a/'+f+' b/'+f).join('\n');const untracked=tg(['ls-files','--others','--exclude-standard']).trim();if(untracked)diff+='\nUntracked:\n'+untracked;}catch(e:any){if(e instanceof GitUntrusted)this.store.event(task.id,'git_untrusted',{where:'handoff',code:e.code,reason:e.message,note:'Git was not run; the handoff carries no Git-derived file list'});}
     const handoff=handoffPackage({...task,payload:JSON.stringify(payload)},node,this.store.nodes(task.id),diff,error);
     this.store.receipt('handoffs',{...handoff,from:chosen.provider,to:null},task.id);if(!opts.pool)this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase,sessionId:node?.sessionId||null,handoff});
     {// The full handoff repeats the whole original request (and diffs). A planning retry already carries the request in its prompt, so only the failure is added; nodes still get the complete handoff.
@@ -673,7 +676,9 @@ export class Coordinator {
    if(payload.phase){const cp=this.store.latestCheckpoint(task.id);if(cp&&cp.fingerprint!==currentFingerprint)throw new Error('Project changed since checkpoint while suspended; reconciliation required');}
    if((this.adaptive||payload.adaptive)&&this.store.nodes(task.id).some(n=>n.status==='RUNNING')){const running=this.store.nodes(task.id).filter(n=>n.status==='RUNNING').map(n=>n.key);throw new StopError('Interrupted adaptive agents require reconciliation; no automatic replay',{code:'interrupted',retrySafe:false,reconcilable:true,userInputRequired:true,action:'Agents were running when the worker stopped and their process cleanup was not verified. Make sure no provider process of this task is still running, review the project files, then retry the task; nothing is replayed automatically.',cleanupVerified:null,nodes:{partial:running},details:{runningNodes:running}});}
    if(payload.baseline)baseline=payload.baseline;
-   try {const root=execFileSync('git',['rev-parse','--show-toplevel'],{cwd:task.cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();git=new GitManager(realpathSync(root),join(this.data,'checkpoints',task.id));}catch{}
+   // Trusted Git is bound to the repository that existed when the task started (git-pin.ts); a repository an agent creates later is never consulted.
+   const gitPin:GitPin=payload.gitPin??capturePin(task.cwd);if(!payload.gitPin)payload={...payload,gitPin};
+   if(isPinned(gitPin)){try{git=new GitManager(gitPin.top,join(this.data,'checkpoints',task.id),gitPin);}catch{}}
    if(!payload.phase){if(git)baseline=git.snapshot();const fileSnapshot=this.takeFileBaseline(task,git);payload={...payload,phase:'planning',baseline,fileSnapshot,fingerprint:currentFingerprint};}
    this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:currentFingerprint,phase:payload.phase,baseline});
    if(payload.phase==='planning'){

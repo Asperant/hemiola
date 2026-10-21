@@ -10,7 +10,7 @@
 //   - own pid/ipc/uts/user namespaces, every capability dropped, process tree removed by the kernel when the supervisor ends (verified empty by the executor).
 // What it does NOT do (stated in docs/provider-sandbox.md): isolate the NETWORK (providers need it), hide mounted credentials from the agent, restrict writes INSIDE
 // the task directory to the node's scopes (that stays the ledger's job), or protect against kernel/bwrap vulnerabilities.
-import {existsSync,lstatSync,readdirSync,realpathSync,statSync} from 'node:fs';
+import {existsSync,lstatSync,readFileSync,readdirSync,realpathSync,statSync} from 'node:fs';
 import {homedir,userInfo} from 'node:os';
 import {basename,delimiter,dirname,isAbsolute,join,resolve} from 'node:path';
 import {PRIVATE_TMPFS,RESERVED,SandboxError,depth,fail,sandboxEnv,shape,uniq,within} from './bwrap.js';
@@ -120,6 +120,21 @@ export function findGitPaths(root:string,maxDirs=MAX_GIT_SCAN_DIRS):string[]{
  }
  return out.sort();
 }
+/** A `.git` FILE (linked worktree, `--separate-git-dir`) points at the real git directory. When that directory lies inside the writable task directory it is the repository's config/hooks: it must be read-only as well. Targets outside are simply not mounted. */
+export function gitFileTargets(gitFile:string,within_:string):string[]{
+ let line='';try{line=(readFileSync(gitFile,'utf8').split('\n',1)[0]??'').slice(0,4096);}catch{return [];}
+ const m=/^gitdir:\s*(.+)$/.exec(line.trim());if(!m)return [];
+ const out:string[]=[];
+ for(let target=resolve(dirname(gitFile),m[1]!),i=0;i<3;i++){
+  let real:string;try{real=realpathSync(target);}catch{break;}
+  if(!within(real,within_))break;
+  out.push(real);
+  // a linked worktree's git directory names the shared common directory
+  let common='';try{common=readFileSync(join(real,'commondir'),'utf8').trim();}catch{break;}
+  target=resolve(real,common);
+ }
+ return out;
+}
 const searchPath=(name:string,PATH:string|undefined)=>{for(const d of (PATH??'').split(delimiter).filter(isAbsolute)){const c=join(d,name);try{if(statSync(c).isFile())return c;}catch{/* next */}}return null;};
 const realUserHome=()=>{try{return realpathSync(userInfo().homedir);}catch{return '';}};
 
@@ -188,7 +203,7 @@ export function deriveAgentProfile(input:{cwd:string;entry:string;provider:strin
  // the program: mounted read-only unless the reviewed state directory already contains it
  for(const m of prog.mounts)if(!state.some(s=>within(m,s.path)))readOnly.push(m);
  const writable=!input.readOnly;
- if(writable)overlays.push(...findGitPaths(cwd));
+ if(writable){const gits=findGitPaths(cwd);overlays.push(...gits);for(const g of gits)if(lstatSync(g).isFile())overlays.push(...gitFileTargets(g,cwd));}
  const bins=[{name:prog.name,target:prog.real}];
  const access:'read'|'write'=writable?'write':'read';
  const profile:AgentProfile={kind:'agent',provider:input.provider,access,home,project,cwd,node,entry,system,symlinks,readOnly:[...new Set(readOnly.filter(x=>!system.some(s=>within(x,s))))],state,overlays:[...new Set(overlays)],bins,deny:[dataDir]};

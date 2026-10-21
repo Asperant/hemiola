@@ -3,7 +3,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { GIT_HARDENING, GIT_NO_EXEC_DIFF, controlFingerprint, gitEnv } from './git-safe.js';
+import { assertTrusted, isPinned, pinnedArgs, GitUntrusted, type GitPin } from './git-pin.js';
 
+/** Git commands that read or write objects/refs/the index without invoking clean/smudge filters, textconv or external programs. */
+const NON_EXEC = new Set(['rev-parse', 'ls-files', 'update-ref', 'read-tree', 'write-tree', 'commit-tree', 'cat-file']);
 type FileState = { hash: string; mode: number; kind: 'file' | 'symlink'; backup: string };
 export interface Baseline {
   version: 1; root: string; head: string | null; index: string; dirtyPaths: string[];
@@ -17,7 +20,8 @@ export class GitManager {
   private observed?: { head: string | null; index: string; files: Record<string, FileState> };
   private readonly cwd: string;
   private readonly backupDir: string;
-  constructor(cwd: string, backupDir: string) {
+  /** `pin`: the repository recorded when the task started. Every command is bound to it (no repository discovery), and programs-capable commands run only while the pin is usable. */
+  constructor(cwd: string, backupDir: string, private readonly pin?: GitPin) {
     this.cwd = resolve(cwd);
     this.backupDir = resolve(backupDir);
     const backupRelative = relative(this.cwd, this.backupDir);
@@ -27,7 +31,9 @@ export class GitManager {
     if (this.git(['rev-parse', '--show-toplevel']).trim() !== this.cwd) throw new Error('GitManager requires repository root');
   }
   private git(args: string[], env: NodeJS.ProcessEnv = {}): string {
-    return execFileSync('git', [...GIT_HARDENING, ...args], { cwd: this.cwd, env: { ...gitEnv(), ...env }, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Commands that never execute repository-configured programs may always run; the others (diff, add, show, status, ...) only for a usable pin.
+    if (this.pin && !NON_EXEC.has(args[0] ?? '')) assertTrusted(this.pin);
+    return execFileSync('git', [...GIT_HARDENING, ...(isPinned(this.pin) ? pinnedArgs(this.pin) : []), ...args], { cwd: this.cwd, env: { ...gitEnv(), ...env }, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   }
   /** The repository's git directory and the common directory that holds the shared config and hooks (they differ for linked worktrees). */
   private gitDirs(): string[] {
@@ -92,7 +98,8 @@ export class GitManager {
   }
   diff(): string {
     this.observed = { head: this.head(), index: this.index(), files: this.files(false) };
-    return this.git(this.head() ? ['diff', ...GIT_NO_EXEC_DIFF, 'HEAD', '--'] : ['diff', ...GIT_NO_EXEC_DIFF, '--']).concat('\nUntracked:\n', this.git(['ls-files', '--others', '--exclude-standard']));
+    try { return this.git(this.head() ? ['diff', ...GIT_NO_EXEC_DIFF, 'HEAD', '--'] : ['diff', ...GIT_NO_EXEC_DIFF, '--']).concat('\nUntracked:\n', this.git(['ls-files', '--others', '--exclude-standard'])); }
+    catch (e) { if (e instanceof GitUntrusted) return `[diff withheld: ${e.message}]`; throw e; }
   }
   /** Paths (relative to the repository root) whose content, mode or kind differs from the baseline; read-only, used to decide whether an automatic commit is allowed. */
   changedPaths(b: Baseline): string[] { return this.changes(b.files, this.files(false)).sort(); }
