@@ -70,4 +70,12 @@ test('K7 stage-release refuses a non-empty staging directory (never builds on to
  const base=mkdtempSync(join(tmpdir(),'orchestrator-stage-'));t.after(()=>rmSync(base,{recursive:true,force:true}));writeFileSync(join(base,'x'),'1');
  const r=spawnSync(process.execPath,[join(repo,'scripts/stage-release.mjs'),'--worktree',base],{encoding:'utf8'});assert.equal(r.status,2);assert.match(r.stderr,/must be empty/);
 });
+test('K8 stage-release <git-rev> mode: argument order is rev then directory, missing arguments are a usage error, the archived revision builds with an executable bin',{timeout:240000},t=>{
+ const base=mkdtempSync(join(tmpdir(),'orchestrator-stage-'));t.after(()=>rmSync(base,{recursive:true,force:true}));const dest=join(base,'stage');
+ const bad=spawnSync(process.execPath,[join(repo,'scripts/stage-release.mjs')],{encoding:'utf8'});assert.equal(bad.status,2);assert.match(bad.stderr,/usage/);
+ const bad2=spawnSync(process.execPath,[join(repo,'scripts/stage-release.mjs'),'HEAD'],{encoding:'utf8'});assert.equal(bad2.status,2);assert.match(bad2.stderr,/usage/);
+ const r=spawnSync(process.execPath,[join(repo,'scripts/stage-release.mjs'),'HEAD',dest],{encoding:'utf8',timeout:200000});
+ assert.equal(r.status,0,r.stdout+r.stderr);assert.match(r.stdout,/verify-dist: OK \d+ files, manifest sha256 [0-9a-f]{64}/);
+ assert.ok(mode(join(dest,'dist/src/cli.js'))&0o100,'executable');
+});
 void execFileSync;

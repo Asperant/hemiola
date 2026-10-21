@@ -10,8 +10,9 @@ import {execFileSync,spawnSync} from 'node:child_process';
 
 const repo=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const args=process.argv.slice(2);
-const worktree=args[0]==='--worktree';const rev=worktree?null:args[0];const dest=resolve(worktree?args[1]:args[2]);
-if(!dest||(!worktree&&!rev)){console.error('usage: stage-release.mjs <git-rev> <stagingDir> | --worktree <stagingDir>');process.exit(2);}
+const worktree=args[0]==='--worktree';const rev=worktree?null:args[0];const destArg=args[1];
+if(!destArg||(!worktree&&!rev)){console.error('usage: stage-release.mjs <git-rev> <stagingDir> | --worktree <stagingDir>');process.exit(2);}
+const dest=resolve(destArg);
 if(existsSync(dest)&&readdirSync(dest).length){console.error('stage-release: staging directory must be empty: '+dest);process.exit(2);}
 mkdirSync(dest,{recursive:true});
 if(worktree){
