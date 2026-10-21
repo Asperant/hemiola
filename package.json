@@ -7,10 +7,12 @@
     "orchestrator": "dist/src/cli.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/ensure-bin-modes.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node scripts/run-tests.mjs",
-    "doctor": "node dist/src/cli.js doctor"
+    "doctor": "node dist/src/cli.js doctor",
+    "verify-dist": "node scripts/verify-dist.mjs .",
+    "stage-release": "node scripts/stage-release.mjs"
   },
   "engines": {
     "node": ">=24"
