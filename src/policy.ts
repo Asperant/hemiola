@@ -6,6 +6,7 @@
 import {z} from 'zod';
 import type {Config} from '../config/schema.js';
 import type {Provider} from './quota/cclimits-adapter.js';
+import {callBudgetAdvice} from './budget.js';
 
 const prov=z.enum(['claude','codex','antigravity']);
 const int=(min:number,max:number)=>z.number().int().min(min).max(max);
@@ -128,4 +129,10 @@ export function policyFromArgs(args:string[]):{words:string[];policy?:TaskPolicy
  if(!touched)return {words};
  if(Object.keys(budget).length)raw.budget={...(typeof raw.budget==='object'&&raw.budget?raw.budget:{}),...budget};
  const r=parseTaskPolicy(raw);return r.ok?{words,policy:r.policy}:{words,error:'Invalid task policy: '+r.errors.join('; ')};
+}
+
+/** What a user who set a call ceiling should know at submission time (CLI receipt / panel response). The ceiling is reported back unchanged; this only explains it. */
+export function budgetAdviceFor(policy:TaskPolicy|undefined):{hardCeiling:number;minimumToComplete:number;withOnePlanRepair:number;withRepairAndRefinement:number;headroomAboveMinimum:number;note:string}|undefined{
+ const calls=policy?.budget?.calls;if(calls===undefined)return undefined;
+ const a=callBudgetAdvice(calls);return {hardCeiling:calls,minimumToComplete:a.minimumToComplete,withOnePlanRepair:a.withOnePlanRepair,withRepairAndRefinement:a.withRepairAndRefinement,headroomAboveMinimum:calls-a.minimumToComplete,note:a.note};
 }

@@ -5,7 +5,7 @@
 /** Incomplete or ambiguous work must be reconciled, never classified by error text for automatic retry. */
 export class IncompleteWork extends Error{}
 /** The task's time/token/call/re-planning budget is used up. */
-export class BudgetExceeded extends IncompleteWork{constructor(message:string,public readonly kind:'calls'|'duration'|'tokens'|'unknown'='unknown'){super(message);}}
+export class BudgetExceeded extends IncompleteWork{constructor(message:string,public readonly kind:'calls'|'duration'|'tokens'|'unknown'='unknown',/** structured facts for the outcome: ceiling, used, reserved capacity, whether anything was dispatched */public readonly details:Record<string,unknown>={}){super(message);}}
 
 export type StopCode=
  // planning

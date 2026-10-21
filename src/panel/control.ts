@@ -1,4 +1,4 @@
-import {parseTaskPolicy} from '../policy.js';
+import {parseTaskPolicy,budgetAdviceFor} from '../policy.js';
 import {existsSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import type {Store} from '../queue/task-store.js';
@@ -16,7 +16,7 @@ export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;prior
  if(cwd==='/'||!existsSync(cwd))throw new ControlError('Kök dizin proje olarak kullanılamaz.',400);
  const priority=Number.isInteger(input.priority)?Math.max(0,Math.min(100,input.priority as number)):0;
  let policy;if(input.policy!==undefined&&input.policy!==null){const r=parseTaskPolicy(input.policy);if(!r.ok)throw new ControlError('Geçersiz görev politikası: '+r.errors.join('; '),400);policy=r.policy;}
- const id=store.submit(prompt,cwd,priority,policy);store.event(id,'submitted_via_panel',{});return {id,status:'READY',cwd,...(policy?{policy}:{})};
+ const id=store.submit(prompt,cwd,priority,policy);store.event(id,'submitted_via_panel',{});return {id,status:'READY',cwd,...(policy?{policy}:{}),...(budgetAdviceFor(policy)?{budgetAdvice:budgetAdviceFor(policy)}:{})};
 }
 
 /** Pause/cancel of a running task is only a request: the coordinator applies it after the in-flight model call. */

@@ -27,12 +27,41 @@ export const CALL_FLOOR:Record<CallRole,number>={plan:2,node:1,final:0};
  * is exhausted no model call is made and the coordinator writes a deterministic report instead (see outcome.ts `deterministicFinalReport`).
  */
 export const FINAL_ALLOWANCE={durationMs:10*60_000,tokenFraction:0.05};
-export type Denial={kind:'calls'|'duration'|'tokens';used:number;limit:number;measure:'exact'|'measured'|'estimated';reason:string};
+/**
+ * Vocabulary (kept apart on purpose):
+ *  - HARD CEILING  : the number the operator set (`budget.calls` / `--max-calls`, or the global `taskMaxProviderCalls`). Never raised silently; reached = no more dispatch.
+ *  - ESTIMATED REQUIRED : what a normal run needs (below). An estimate, never a guarantee: a run that needs a repair or a continuation needs more.
+ *  - RESERVED CAPACITY : CALL_FLOOR — calls a given call must leave unused for the work that must still follow it (plan 2, node 1, final 0). The final report's slot is reserved.
+ *  - EXHAUSTION BEFORE DISPATCH : a call the ceiling/reserve cannot pay for is refused BEFORE it is sent; nothing was dispatched, completed work is kept.
+ */
+export const CALLS_MINIMUM=3;
+/** Calls a normal run needs: 1 plan + one per node + 1 final report, plus any extra planning (repair/refinement), continuation or verification-repair calls that actually happen. */
+export function estimateCalls(i:{nodes:number;planRepairs?:number;refinements?:number;continuations?:number;verificationRepairs?:number}):number{
+ return 1+(i.planRepairs??0)+(i.refinements??0)+Math.max(1,i.nodes)+(i.continuations??0)+(i.verificationRepairs??0)+1;
+}
+export type CallAdvice={hardCeiling:number|null;minimumToComplete:number;withOnePlanRepair:number;withRepairAndRefinement:number;headroomAboveMinimum:number|null;note:string};
+/** Advice for a configured call ceiling. Pure; the ceiling itself is never changed. */
+export function callBudgetAdvice(ceiling:number|null):CallAdvice{
+ const min=CALLS_MINIMUM,rep=min+1,both=min+2;
+ const head=ceiling===null?null:ceiling-min;
+ let note:string;
+ if(ceiling===null)note='no call ceiling is set for this task';
+ else if(ceiling<min)note=`a ceiling of ${ceiling} cannot pay for even the smallest run (plan, one node, final report = ${min} calls)`;
+ else if(ceiling===min)note=`a ceiling of ${ceiling} is the exact minimum (plan, one node, final report): any planner repair, refinement, retry or second node will be refused before dispatch`;
+ else if(ceiling<both)note=`a ceiling of ${ceiling} leaves room for ${ceiling-min} extra call(s) beyond the minimum of ${min}; a plan repair needs ${rep}, repair plus refinement ${both}, and each extra node one more`;
+ else note=`a ceiling of ${ceiling} covers the minimum (${min}), a plan repair and a refinement (${both}) with ${ceiling-both} call(s) for extra nodes, continuations or repairs`;
+ return {hardCeiling:ceiling,minimumToComplete:min,withOnePlanRepair:rep,withRepairAndRefinement:both,headroomAboveMinimum:head,note};
+}
+export type Denial={kind:'calls'|'duration'|'tokens';used:number;limit:number;measure:'exact'|'measured'|'estimated';reason:string;/** calls: the role of the refused call and the calls it had to leave for the work after it */role?:CallRole;reserved?:number};
 
 export class BudgetBlocked extends StopError{
  constructor(public readonly denial:Denial){
-  super(`Task budget exhausted: ${denial.reason}`,{code:'budget_exhausted',retrySafe:true,reconcilable:null,userInputRequired:true,
-   action:'Completed work is preserved and no further provider call was made for this limit. Raise the task budget or narrow the request, then retry.',details:{...denial}});
+  const calls=denial.kind==='calls';
+  const action=calls
+   ?`The hard call ceiling of ${denial.limit} was reached for this task: ${denial.used} call(s) were used and ${denial.reserved??0} had to stay reserved for the work that follows a ${denial.role??'this'} call, so the next call was refused BEFORE it was sent (nothing was dispatched for it; completed work is preserved). Raise the ceiling (--max-calls / budget.calls) and retry. A run needs at least ${CALLS_MINIMUM} calls (plan, node, final report), ${CALLS_MINIMUM+1} if the planner needs one repair, ${CALLS_MINIMUM+2} with a refinement as well, and one more per additional node.`
+   :'Completed work is preserved and no further provider call was made for this limit. Raise the task budget or narrow the request, then retry.';
+  super(`Task budget exhausted: ${denial.reason}`,{code:'budget_exhausted',retrySafe:true,reconcilable:null,userInputRequired:true,action,
+   details:{...denial,dispatched:false,...(calls?{hardCeiling:denial.limit,reservedForFollowingWork:denial.reserved??0,advice:callBudgetAdvice(denial.limit).note}:{})}});
   this.name='BudgetBlocked';
  }
 }
@@ -47,7 +76,7 @@ export class TaskBudget{
  check(role:CallRole,allowance=role==='final'):Denial|null{
   const b=this.policy().budget;const durLimit=b.durationMs+(allowance?FINAL_ALLOWANCE.durationMs:0),tokLimit=b.tokens+(allowance?Math.floor(b.tokens*FINAL_ALLOWANCE.tokenFraction):0);
   if(b.calls!==null){const used=this.used();const need=1+CALL_FLOOR[role];
-   if(used+need>b.calls)return {kind:'calls',used,limit:b.calls,measure:'exact',reason:`${used} of ${b.calls} provider calls are used${CALL_FLOOR[role]?` and ${CALL_FLOOR[role]} must stay available for the work that follows a ${role} call`:''}`};}
+   if(used+need>b.calls)return {kind:'calls',used,limit:b.calls,measure:'exact',reason:`${used} of ${b.calls} provider calls are used${CALL_FLOOR[role]?` and ${CALL_FLOOR[role]} must stay available for the work that follows a ${role} call`:''}`,role,reserved:CALL_FLOOR[role]};}
   const elapsed=this.now()-this.startedAt();
   if(elapsed>=durLimit)return {kind:'duration',used:elapsed,limit:durLimit,measure:'exact',reason:`task duration ${Math.round(elapsed/60000)} min reached the limit of ${Math.round(b.durationMs/60000)} min${allowance?` (plus the ${FINAL_ALLOWANCE.durationMs/60000} min reserved for the final report)`:''}`};
   const t=taskTokenUsage(this.store.db,this.taskId);

@@ -656,6 +656,7 @@ export class Coordinator {
    if(payload.phase==='planning'){
     const planned=await this.planWithRepair(task,currentFingerprint);const {plan,result}=planned;
     payload={...payload,planning:planned.planning,plan,leaderSessionId:result.sessionId,leader:{...(result.routed||{}),status:'planned',plannedAt:Date.now()},phase:'execution'};
+    this.budgetForecast(task,plan.nodes.length);
     this.store.db.transaction(()=>{for(const node of plan.nodes)this.store.saveNode(task.id,{...node,id:task.id+':'+node.key,status:'READY',attempts:0});this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});})();
    }
    if(payload.phase==='execution'){
@@ -787,6 +788,17 @@ export class Coordinator {
  private retryLimit(task:Task){try{return this.policyOf(task).budget.retries;}catch{return this.config.maxRetries;}}
  /** A provider call that was started (provider_call_started) but has no model_call record: it was in flight when the worker stopped. */
  private interruptedCall(taskId:string):any|null{const last=this.store.db.prepare("SELECT payload FROM events WHERE task_id=? AND type='provider_call_started' ORDER BY id DESC LIMIT 1").get(taskId) as any;if(!last)return null;const c=JSON.parse(last.payload);const done=this.store.db.prepare("SELECT 1 x FROM events WHERE task_id=? AND type='model_call' AND json_extract(payload,'$.callId')=? LIMIT 1").get(taskId,c.callId);return done?null:c;}
+ /**
+  * Early, non-blocking diagnostic once a plan is accepted: how the hard call ceiling compares with the calls a normal run of THIS plan needs. It never stops or alters the
+  * task (the ceiling is the operator's) and promises nothing (repairs/continuations need more); it makes a ceiling that cannot pay for the plan visible before any node is
+  * dispatched instead of only at the refusal.
+  */
+ private budgetForecast(task:Task,nodes:number){
+  const ceiling=this.policyOf(task).budget.calls;if(ceiling===null)return;
+  const used=this.budgetOf(task).used();
+  const remainingNeeded=nodes+1/* the final report */,remaining=Math.max(0,ceiling-used);
+  this.store.event(task.id,'budget_forecast',{hardCeiling:ceiling,used,remainingCeiling:remaining,nodes,estimatedRemainingCalls:remainingNeeded,estimatedTotalCalls:used+remainingNeeded,sufficientForPlan:remaining>=remainingNeeded,headroom:remaining-remainingNeeded,reservedFinalReport:1,note:remaining>=remainingNeeded?'the ceiling covers the nodes and the final report of this plan; a repair, retry or continuation needs extra calls':`the ceiling cannot pay for every node plus the final report of this plan (${remainingNeeded} calls needed, ${remaining} left): nodes will be refused before dispatch once the reserve is reached; completed nodes are preserved`});
+ }
  /** Verification sandbox settings (undefined = the legacy host execution). */
  private verifySettings():VerifySettings|undefined{
   if(this.config.verificationIsolation!=='enforce')return undefined;

@@ -59,7 +59,7 @@ export class AdaptiveRunner{
  private ledger!:Ledger;private reported=new Set<string>();private tainted=new Set<string>();
  private lastPlan:ReturnType<typeof adaptiveCapacity>|null=null;private lastPublished='';private history:[number,number][]=[];private peak=0;private gate=new Map<string,string>();
  private unrouted=new Set<string>();
- private budgetStop:string|null=null;private budgetKind:'calls'|'duration'|'tokens'|'unknown'='unknown';private lastDecision='';private lastAgentDecision='';private lastFactors:CapacityFactors|null=null;
+ private budgetStop:string|null=null;private budgetDetails:Record<string,unknown>={};private budgetKind:'calls'|'duration'|'tokens'|'unknown'='unknown';private lastDecision='';private lastAgentDecision='';private lastFactors:CapacityFactors|null=null;
  constructor(private env:RunnerEnv){}
 
  private payload(){return JSON.parse(this.env.store.get(this.env.task.id)!.payload);}
@@ -89,6 +89,12 @@ export class AdaptiveRunner{
   return null;
  }
 
+ /** Structured facts for a runner-level budget stop (the hard ceiling vs the calls reserved for the final report); nothing was dispatched for the refused work. */
+ private budgetFacts(kind:'calls'|'duration'|'tokens'):Record<string,unknown>{
+  const e=this.env;const b=e.policy().budget;
+  if(kind==='calls'&&b.calls!==null){const left=e.callsLeft();return {hardCeiling:b.calls,used:b.calls-(left??0),reservedForFollowingWork:1,role:'node'};}
+  return {};
+ }
  async execute():Promise<RunnerResult>{
   const e=this.env;const p0=this.payload();
   if(!p0.adaptive?.startedAt)e.store.mergePayload(e.task.id,{adaptive:{...(p0.adaptive||{}),startedAt:e.now(),expansions:p0.adaptive?.expansions??0}});
@@ -105,7 +111,7 @@ export class AdaptiveRunner{
     case 'fatal':throw end.fatal!;
     case 'stalled':throw new Error('Dependency graph cannot progress');
     case 'waiting':{
-     if(this.budgetStop)throw new BudgetExceeded('Task budget exceeded: '+this.budgetStop+'; completed nodes are kept, remaining nodes were not started',this.budgetKind);
+     if(this.budgetStop)throw new BudgetExceeded('Task budget exceeded: '+this.budgetStop+'; completed nodes are kept, remaining nodes were not started',this.budgetKind,this.budgetDetails);
      const plan=this.lastPlan;const resource=!end.held.length&&!!plan&&['memory','cpu','unknown-resources'].includes(plan.limiting)&&plan.newSlots===0;
      const reasons=end.held.length?end.held.map(h=>`${h.key}: ${h.reason}`).join('; '):(plan?.reason??end.waitingOn?.reason??'waiting for capacity');
      const uncertain=[...this.heldUncertain].length>0||!!plan?.measurements.providers.some(x=>['unknown','stale','error'].includes(x.state));
@@ -136,7 +142,7 @@ export class AdaptiveRunner{
  }
  private capacity(a:{active:number;young:number;ready:number}):Capacity{
   const e=this.env,c=e.config;
-  const stopB=this.budgetCheck();if(stopB){this.budgetStop=stopB.text;this.budgetKind=stopB.kind;return {newSlots:0,limiting:'budget',reason:'task budget: '+stopB.text};}
+  const stopB=this.budgetCheck();if(stopB){this.budgetStop=stopB.text;this.budgetKind=stopB.kind;this.budgetDetails=this.budgetFacts(stopB.kind);return {newSlots:0,limiting:'budget',reason:'task budget: '+stopB.text};}
   const resources=e.sampler();// ONE snapshot for this decision: providerLoads()/pressureInfo() below read the same measurement
   const plan=adaptiveCapacity({resources,active:a.active,young:a.young,unrouted:this.unrouted.size,ready:a.ready,providers:e.providerLoads(),stopPercent:c.quotaStopPercent,limits:{minFreeMemoryMb:c.minFreeMemoryMb,maxCpuRatio:c.maxCpuRatio,agentMemoryMb:c.agentMemoryMb,agentCpuCores:c.adaptiveAgentCpuCores,hardCap:c.adaptiveMaxAgents}});
   // task-level agent policy: how many agents are USEFUL (auto) or requested (manual); global capacity above always wins, this only lowers the number of new starts
