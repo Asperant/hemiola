@@ -34,7 +34,7 @@ const real=(p:string)=>realpathSync(p);
 const tmp=(t:any,name:string)=>{const d=real(mkdtempSync(join(tmpdir(),name)));t.after(()=>rmSync(d,{recursive:true,force:true}));return d;};
 const w=(p:string,c='x')=>{mkdirSync(join(p,'..'),{recursive:true});writeFileSync(p,c);};
 const sha=(p:string)=>createHash('sha256').update(readFileSync(p)).digest('hex');
-const DUMMY={claude:'DUMMY-CRED-CLAUDE-0001',codex:'DUMMY-CRED-CODEX-0002',gem:'DUMMY-CRED-GEMINI-0003',ssh:'DUMMY-SSH-PRIVATE-KEY-0004',orch:'DUMMY-ORCHESTRATOR-DB-0005',other:'DUMMY-OTHER-PROJECT-0006'};
+const DUMMY={claude:'DUMMY-CRED-CLAUDE-0001',codex:'DUMMY-CRED-CODEX-0002',gem:'DUMMY-CRED-GEMINI-0003',agy:'DUMMY-DEDICATED-AGY-LOGIN-0007',ssh:'DUMMY-SSH-PRIVATE-KEY-0004',orch:'DUMMY-ORCHESTRATOR-DB-0005',other:'DUMMY-OTHER-PROJECT-0006'};
 
 type Fx={base:string;home:string;data:string;proj:string;sub:string;outside:string;victim:string;other:string;worker:string;bins:Record<string,string>;settings:SandboxSettings};
 function fx(t:any,o:{claudeState?:boolean;simple?:boolean}={}):Fx{
@@ -42,7 +42,9 @@ function fx(t:any,o:{claudeState?:boolean;simple?:boolean}={}):Fx{
  // a fake HOME holding DUMMY provider state and unrelated private material
  if(o.claudeState!==false){w(join(home,'.claude/.credentials.json'),DUMMY.claude);w(join(home,'.claude/projects/other-session.jsonl'),'TRANSCRIPT');w(join(home,'.claude.json'),'{"dummy":true}');}
  w(join(home,'.codex/auth.json'),DUMMY.codex);w(join(home,'.codex/sessions/s0'),'S0');w(join(home,'.codex/packages/standalone/bin/codex-real'),'#!/bin/sh\necho codex\n');chmodSync(join(home,'.codex/packages/standalone/bin/codex-real'),0o755);
+ // the user's OWN Gemini/Antigravity state (never mounted) and the DEDICATED login directory that antigravity's sandbox mounts at ~/.gemini
  w(join(home,'.gemini/oauth_creds.json'),DUMMY.gem);w(join(home,'.config/Antigravity/state.json'),'{}');
+ w(join(home,'.orchestrator-auth/antigravity/.gemini/antigravity-cli/antigravity-oauth-token'),DUMMY.agy);for(const d of ['.orchestrator-auth','.orchestrator-auth/antigravity','.orchestrator-auth/antigravity/.gemini'])chmodSync(join(home,d),0o700);
  w(join(home,'.ssh/id_rsa'),DUMMY.ssh);w(join(home,'.config/ai-orchestrator/config.json'),'{"dummy":true}');w(join(data,'state.sqlite3'),DUMMY.orch);w(join(data,'backups/b1'),'BACKUP');
  w(join(home,'other-project/secret.txt'),DUMMY.other);
  // the project: a real repository with a nested one
@@ -125,7 +127,7 @@ live('AS6 PROVIDER STATE is per provider: each provider sees ONLY its own review
  const body=`${TRY}const h=os.homedir();return {claude:fs.existsSync(h+'/.claude'),claudeJson:fs.existsSync(h+'/.claude.json'),codex:fs.existsSync(h+'/.codex'),gemini:fs.existsSync(h+'/.gemini'),agy:fs.existsSync(h+'/.config/Antigravity'),list:fs.readdirSync(h).sort(),path:process.env.PATH};`;
  const c=await run(f,body,{provider:'claude'});assert.deepEqual([c.claude,c.claudeJson,c.codex,c.gemini,c.agy],[true,true,false,false,false]);
  const x=await run(f,body,{provider:'codex'});assert.deepEqual([x.claude,x.codex,x.gemini,x.agy],[false,true,false,false]);
- const a=await run(f,body,{provider:'antigravity'});assert.deepEqual([a.claude,a.codex,a.gemini,a.agy],[false,false,true,true]);
+ const a=await run(f,body,{provider:'antigravity'});assert.deepEqual([a.claude,a.codex,a.gemini,a.agy],[false,false,true,false],'antigravity sees ~/.gemini (the DEDICATED login) but NOT ~/.config/Antigravity (the desktop application)');
  assert.match(c.path,/^\/opt\/orchestrator\/bin:/,'the provider program link is the first PATH entry');
  assert.equal(providerWasExecuted(),'');
 });

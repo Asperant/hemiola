@@ -18,7 +18,7 @@ export type Invocation={id:string;provider:Provider;cwd:string;prompt:string;mod
  *  skipped     the call is deliberately not sandboxed (writer calls in this phase)
  *  `applied` is a convenience: true exactly in `established`. */
 export type SandboxState='requested'|'established'|'failed'|'stopped'|'skipped';
-export type SandboxReport={state:SandboxState;applied:boolean;mode:string;reason:string;/** stable machine-readable refusal code (agent sandbox only): provider-state, provider-binary, provider-policy, exposes-hidden, git-symlink, ... */code?:string;executable?:string;mounts?:{path:string;mode:'ro'|'rw'}[];worker?:{pid:number};exit?:{code:number|null;signal:string|null}};
+export type SandboxReport={state:SandboxState;applied:boolean;mode:string;reason:string;/** stable machine-readable refusal code (agent sandbox only): provider-state, provider-binary, provider-policy, exposes-hidden, git-symlink, ... */code?:string;executable?:string;mounts?:{path:string;mode:'ro'|'rw';/** dedicated provider state: the host directory bound at `path` */source?:string}[];worker?:{pid:number};exit?:{code:number|null;signal:string|null}};
 /** What is known about the end of a worker's process tree. Never inferred from the direct worker's exit alone when containment is active.
  *  containment  active = the worker ran inside a pid namespace we proved; unavailable = containment was requested but could not be provided; off = not requested
  *  treeTerminated  true = verified gone; false = could not be verified (or containment unavailable); null = no containment, nothing is claimed about descendants
@@ -276,7 +276,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
  if(sandbox&&sandbox.mode==='enforce-agents'){// every provider call, read-only or writer, runs confined or does not run (fail closed; no unsandboxed fallback exists on this path)
   try{sbLaunch=agentLaunch({cwd:input.cwd,entry,provider:input.provider,readOnly:input.readOnly===true},sandbox,agentEnv());}catch(e:any){refuse(e,'launch','Sandbox');return;}
   kind='sandboxed';lifecycle='requested';
-  life('requested',`${sbLaunch.profile.access==='write'?'writer':'read-only'} agent call: starting bwrap with the agent filesystem profile`,{executable:sbLaunch.executable.realPath,mounts:sbLaunch.args.flatMap((a,i)=>a==='--ro-bind'||a==='--bind'?[{path:sbLaunch!.args[i+1]!,mode:a==='--bind'?'rw' as const:'ro' as const}]:[])});
+  life('requested',`${sbLaunch.profile.access==='write'?'writer':'read-only'} agent call: starting bwrap with the agent filesystem profile`,{executable:sbLaunch.executable.realPath,mounts:sbLaunch.args.flatMap((a,i)=>a==='--ro-bind'||a==='--bind'?[{path:sbLaunch!.args[i+2]!,mode:a==='--bind'?'rw' as const:'ro' as const,...(sbLaunch!.args[i+1]!==sbLaunch!.args[i+2]!?{source:sbLaunch!.args[i+1]!}:{})}]:[])});
   if(settled)return;
   startSupervised(sbLaunch.command,sbLaunch.args,sbLaunch.env,'Sandbox');return;
  }

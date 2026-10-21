@@ -29,6 +29,17 @@ export function parseMountinfo(text:string):Map<string,{ro:boolean;fstype:string
  }
  return out;
 }
+/** mountinfo field 4 is the root of the mount INSIDE its filesystem: for a bind mount, the path of the bound directory on the host filesystem. Used to prove WHICH host directory a mount comes from. */
+export function parseMountRoots(text:string):Map<string,string>{
+ const out=new Map<string,string>();
+ for(const line of text.split('\n')){
+  const f=line.split(' ');if(f.length<10)continue;
+  const dash=f.indexOf('-');if(dash<6)continue;
+  const unesc=(x:string)=>x.replace(/\\([0-7]{3})/g,(_,o)=>String.fromCharCode(parseInt(o,8)));
+  out.set(unesc(f[4]!),unesc(f[3]!));
+ }
+ return out;
+}
 const read=(p:string)=>{try{return readFileSync(p,'utf8');}catch{return null;}};
 const link=(p:string)=>{try{return readlinkSync(p);}catch{return null;}};
 function table(proc:string){
@@ -101,7 +112,7 @@ async function inspectWorker(exp:{supervisorPid:number;executable:string},argv0:
  const mi=read(join(base,'mountinfo'));if(mi===null)throw fail('the mount table of the worker cannot be read');
  const mounts=parseMountinfo(mi);
  const need=(p:string,test:(m:{ro:boolean;fstype:string})=>boolean,what:string)=>{const m=mounts.get(p);if(!m||!test(m))throw fail(`${what} is not as required inside the worker (${p})`);};
- return {workerPid:w.pid,pidInfo,mounts,need};
+ return {workerPid:w.pid,pidInfo,mounts,roots:parseMountRoots(mi),need};
 }
 
 export async function verifySandbox(exp:VerifyExpectation,opts:VerifyOptions={}):Promise<Verified>{
@@ -121,7 +132,7 @@ export async function verifySandbox(exp:VerifyExpectation,opts:VerifyOptions={})
 /** Host-side proof for the AGENT profile (agent.ts): everything verifySandbox proves, plus the writable task directory, the read-only `.git` overlays, the reviewed provider state mounts, and that nothing denied (the orchestrator's data directory) is mounted at all. Nothing is claimed about the network. */
 export async function verifyAgentSandbox(exp:{supervisorPid:number;executable:string;profile:AgentProfile},opts:VerifyOptions={}):Promise<Verified>{
  const {profile:p}=exp;
- const {workerPid,pidInfo,need,mounts}=await inspectWorker(exp,[p.node,p.entry],opts);
+ const {workerPid,pidInfo,need,mounts,roots}=await inspectWorker(exp,[p.node,p.entry],opts);
  need('/',m=>m.fstype==='tmpfs','the root filesystem');
  for(const t of ['/tmp','/run','/var/tmp'])need(t,m=>m.fstype==='tmpfs',`the private ${t}`);
  need(p.home,m=>m.fstype==='tmpfs','the hidden home directory');
@@ -129,7 +140,11 @@ export async function verifyAgentSandbox(exp:{supervisorPid:number;executable:st
  if(writableHere&&p.cwd===p.project)need(p.project,m=>!m.ro,'the writable task directory');
  else{need(p.project,m=>m.ro,'the read-only project mount');if(writableHere)need(p.cwd,m=>!m.ro,'the writable task directory');}
  for(const o of p.overlays)need(o,m=>m.ro,'a read-only overlay (.git or provider program files)');
- for(const s of p.state)need(s.path,m=>s.mode==='rw'?!m.ro:m.ro,'a reviewed provider state mount');
+ for(const s of p.state){need(s.path,m=>s.mode==='rw'?!m.ro:m.ro,'a reviewed provider state mount');
+  if(s.source!==undefined){// dedicated state: prove it is the dedicated host directory that is mounted there, not the user's own directory of that name
+   const rel=s.source.slice(p.home.length),root=roots.get(s.path);
+   if(!rel.startsWith('/')||root===undefined||!(root===rel||root.endsWith(rel)))throw fail(`the dedicated provider state mount ${s.path} does not come from the dedicated directory ${s.source}`);}
+ }
  for(const x of p.readOnly)need(x,m=>m.ro,'a read-only allow-list mount');
  for(const x of p.system)need(x,m=>m.ro,'a read-only system mount');
  for(const d of p.deny)if(mounts.has(d))throw fail(`the denied location ${d} is mounted inside the worker`);

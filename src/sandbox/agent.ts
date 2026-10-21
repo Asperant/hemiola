@@ -17,10 +17,13 @@ import {PRIVATE_TMPFS,RESERVED,SandboxError,depth,fail,sandboxEnv,shape,uniq,wit
 import {resolveTrustedBwrap,type TrustedExecutable} from './trust.js';
 import {sensitiveProblem} from './sensitive.js';
 import {applicationRoot,canon,resolveProjectRoot,systemLayout,type SandboxSettings} from './launch.js';
-import {policyFor} from './provider-policy.js';
+import {AUTH_ROOT_REL,policyFor} from './provider-policy.js';
 import {providerCommand} from '../providers/provider-command.js';
 
-export type AgentMount={path:string;mode:'ro'|'rw'};
+/** `path` is where the mount appears INSIDE the sandbox. `source` (dedicated provider state only) is the different host directory that is bound there; absent = the same path on the host. */
+export type AgentMount={path:string;mode:'ro'|'rw';source?:string};
+/** Host-side checks of a dedicated state directory (provider-policy.ts `source`). */
+const SOURCE_PART=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$|^\.[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 export type AgentProfile={
  kind:'agent';provider:string;
  /** `read`: the whole project is read-only (planner, reporter, read-only nodes). `write`: the task directory is writable. */
@@ -46,7 +49,7 @@ export function planAgentMounts(p:AgentProfile):AgentMount[]{
  const home=shape(p.home,'home'),project=shape(p.project,'project'),cwd=shape(p.cwd,'cwd');shape(p.node,'node');shape(p.entry,'worker entry');
  if(p.access!=='read'&&p.access!=='write')fail('access','unknown access mode');
  const system=p.system.map((x,i)=>shape(x,`system[${i}]`)),ro=p.readOnly.map((x,i)=>shape(x,`readOnly[${i}]`)),deny=p.deny.map((x,i)=>shape(x,`deny[${i}]`));
- const state=p.state.map((s,i)=>({path:shape(s.path,`provider state[${i}]`),mode:s.mode})),over=p.overlays.map((x,i)=>shape(x,`overlay[${i}]`));
+ const state=p.state.map((s,i)=>({path:shape(s.path,`provider state[${i}]`),mode:s.mode,...(s.source!==undefined?{source:shape(s.source,`provider state source[${i}]`)}:{})})),over=p.overlays.map((x,i)=>shape(x,`overlay[${i}]`));
  for(const l of p.symlinks){shape(l.link,'symlink');if(typeof l.target!=='string'||!l.target||/[\u0000-\u001f\u007f]/.test(l.target))fail('path',`symlink target for ${l.link} is invalid`);}
  for(const b of p.bins){if(!NAME_OK.test(b.name))fail('bin',`program link name ${JSON.stringify(b.name)} is not allowed`);shape(b.target,`program ${b.name}`);}
  if(!within(cwd,project))fail('cwd',`the working directory ${cwd} is outside the project ${project}`);
@@ -57,7 +60,7 @@ export function planAgentMounts(p:AgentProfile):AgentMount[]{
  const binds:AgentMount[]=[{path:project,mode:projectMode}];
  if(writable&&cwd!==project)binds.push({path:cwd,mode:'rw'});
  for(const x of ro)binds.push({path:x,mode:'ro'});
- for(const s of state)binds.push(s);
+ for(const s of state)binds.push({path:s.path,mode:s.mode});
  for(const x of over)binds.push({path:x,mode:'ro'});
  const hidden=[home,...deny];
  const exposes=(path:string)=>{for(const h of hidden)if(within(h,path))fail('exposes-hidden',`${path} would expose ${h}, which the sandbox hides`);};
@@ -69,6 +72,16 @@ export function planAgentMounts(p:AgentProfile):AgentMount[]{
   if(!within(s.path,home)||s.path===home)fail('state-outside-home',`provider state ${s.path} is not inside the home directory ${home}`);
   if(within(s.path,project)||within(project,s.path))fail('state-overlaps-project',`provider state ${s.path} overlaps the project ${project}`);
   for(const d of deny)if(within(s.path,d)||within(d,s.path))fail('state-in-denied',`provider state ${s.path} overlaps ${d}`);
+  if(s.source!==undefined){// dedicated state: the host directory is a place under the (hidden) home that is never itself mounted, and overlaps nothing else
+   if(!within(s.source,home)||s.source===home)fail('state-source',`provider state source ${s.source} is not inside the home directory ${home}`);
+   if(s.source===s.path)fail('state-source',`provider state source ${s.source} equals its mount point`);
+   if(within(s.source,project)||within(project,s.source))fail('state-source',`provider state source ${s.source} overlaps the project ${project}`);
+   for(const d of deny){if(d===join(home,AUTH_ROOT_REL))continue;/* the dedicated auth root is where sources live */if(within(s.source,d)||within(d,s.source))fail('state-source',`provider state source ${s.source} overlaps ${d}`);}
+   for(const b of binds)if(within(s.source,b.path)||within(b.path,s.source))fail('state-source',`provider state source ${s.source} overlaps the mount ${b.path}`);
+   for(const o of state){if(o===s)continue;
+    if(within(s.source,o.path)||within(o.path,s.source))fail('state-source',`provider state source ${s.source} overlaps another provider state mount ${o.path}`);
+    if(o.source!==undefined&&(within(s.source,o.source)||within(o.source,s.source)))fail('state-source',`provider state source ${s.source} overlaps another provider state source ${o.source}`);}
+  }
  }
  // conflicts and the read-write invariants
  const modes=new Map<string,'ro'|'rw'>();for(const b of binds){const m=modes.get(b.path);if(m&&m!==b.mode)fail('conflict',`${b.path} is requested both read-only and writable`);modes.set(b.path,b.mode);}
@@ -81,7 +94,8 @@ export function planAgentMounts(p:AgentProfile):AgentMount[]{
  for(const o of over)if(!rw.some(r=>within(o,r)))fail('overlay',`read-only overlay ${o} is not inside a writable mount`);
  // every program link must resolve into something that is mounted
  for(const b of p.bins){const mounted=[...modes.keys(),...system].some(m=>within(b.target,m));if(!mounted)fail('bin-unmounted',`program ${b.name} (${b.target}) is not inside any mounted path`);}
- return [...modes.entries()].map(([path,mode])=>({path,mode})).sort((a,b)=>depth(a.path)-depth(b.path)||(a.path<b.path?-1:a.path>b.path?1:a.mode.localeCompare(b.mode)));
+ const sources=new Map(state.filter(x=>x.source!==undefined).map(x=>[x.path,x.source!] as const));
+ return [...modes.entries()].map(([path,mode])=>({path,mode,...(sources.has(path)?{source:sources.get(path)!}:{})})).sort((a,b)=>depth(a.path)-depth(b.path)||(a.path<b.path?-1:a.path>b.path?1:a.mode.localeCompare(b.mode)));
 }
 /** The bwrap argv (without the executable). Mount order matters (later mounts overlay earlier ones): namespaces/caps, system, /proc /dev, private tmpfs, tmpfs HOME, program links, binds shallow-to-deep. The network namespace is intentionally NOT unshared. */
 export function buildAgentBwrapArgs(p:AgentProfile):string[]{
@@ -93,7 +107,7 @@ export function buildAgentBwrapArgs(p:AgentProfile):string[]{
  for(const t of PRIVATE_TMPFS)a.push('--tmpfs',t);
  a.push('--tmpfs',p.home);
  if(p.bins.length){a.push('--dir',AGENT_BIN_DIR);for(const b of [...p.bins].sort((x,y)=>x.name<y.name?-1:1))a.push('--symlink',b.target,`${AGENT_BIN_DIR}/${b.name}`);}
- for(const m of mounts)a.push(m.mode==='ro'?'--ro-bind':'--bind',m.path,m.path);
+ for(const m of mounts)a.push(m.mode==='ro'?'--ro-bind':'--bind',m.source??m.path,m.path);
  a.push('--chdir',p.cwd,'--',p.node,p.entry);
  return a;
 }
@@ -166,8 +180,38 @@ function providerProgram(provider:string,settings:SandboxSettings,dataDir:string
  return {name:NAME_OK.test(name)?name:provider==='antigravity'?'agy':provider,real,mounts};
 }
 
+/** Validates a DEDICATED provider state directory on the host and returns its canonical path. Fails closed (provider-state) for anything missing, symlinked, foreign-owned, group/other
+ *  accessible (every component but the last must be 0700; the last must not be group/other writable), containing `..`, or lacking a required file. Reads no file contents. */
+function dedicatedSource(home:string,spec:{rel:string;source?:string;requiredFiles?:string[];why:string},provider:string,dataDir:string,loginSetup=false):string{
+ const refuse=(why:string):never=>{throw new SandboxError(`Sandbox profile refused (provider-state): ${provider} needs its dedicated login directory ${JSON.stringify('~/'+spec.source)} (${spec.why}): ${why}. The worker was not started`,'provider-state');};
+ const uid=typeof process.getuid==='function'?process.getuid():userInfo().uid;
+ const parts=(spec.source??'').split('/');
+ if(!parts.length||parts.some(x=>!SOURCE_PART.test(x)||x==='.'||x==='..'))refuse('the configured path is not a plain relative path');
+ let cur=home;
+ parts.forEach((part,i)=>{
+  cur=join(cur,part);let st;try{st=lstatSync(cur);}catch{return refuse(i===parts.length-1?'it does not exist (create it by logging in with scripts/antigravity-login.mjs)':`${JSON.stringify(cur)} does not exist`);}
+  if(st.isSymbolicLink())return refuse(`${JSON.stringify(cur)} is a symbolic link`);
+  if(!st.isDirectory())return refuse(`${JSON.stringify(cur)} is not a directory`);
+  if(st.uid!==uid)return refuse(`${JSON.stringify(cur)} is not owned by the current user`);
+  if(i<parts.length-1?(st.mode&0o077)!==0:(st.mode&0o022)!==0)return refuse(`${JSON.stringify(cur)} has unsafe permissions (${(st.mode&0o777).toString(8)}); ${i<parts.length-1?'0700 is required':'it must not be writable by group or others'}`);
+ });
+ let real:string;try{real=realpathSync(cur);}catch{return refuse('it cannot be resolved');}
+ if(real!==cur)return refuse(`it resolves elsewhere (${JSON.stringify(real)})`);
+ if(within(real,dataDir)||within(dataDir,real))throw new SandboxError(`Sandbox profile refused (data-dir): the dedicated login directory ${real} overlaps the orchestrator data directory`,'data-dir');
+ for(const f of loginSetup?[]:spec.requiredFiles??[]){// `loginSetup` (the interactive login helper only) skips ONLY the existence of the not-yet-created login file; every directory rule above still applies
+  if(isAbsolute(f)||f.split('/').some(x=>!x||x==='.'||x==='..'))refuse(`required file ${JSON.stringify(f)} is not a plain relative path`);
+  const fp=join(real,f);let fst;try{fst=lstatSync(fp);}catch{return refuse(`the login file ${JSON.stringify(f)} is missing: the CLI has not been signed in for the dedicated directory (scripts/antigravity-login.mjs)`);}
+  if(fst.isSymbolicLink()||!fst.isFile())return refuse(`the login file ${JSON.stringify(f)} is not a regular file`);
+  if(fst.uid!==uid)return refuse(`the login file ${JSON.stringify(f)} is not owned by the current user`);
+  if(fst.size===0)return refuse(`the login file ${JSON.stringify(f)} is empty`);
+  let fr:string;try{fr=realpathSync(fp);}catch{return refuse(`the login file ${JSON.stringify(f)} cannot be resolved`);}
+  if(fr!==fp)return refuse(`the login file ${JSON.stringify(f)} resolves elsewhere`);
+ }
+ return real;
+}
+
 /** Profile for one provider call. Throws SandboxError (code names the reason) for anything it cannot place safely; never returns a weaker profile. */
-export function deriveAgentProfile(input:{cwd:string;entry:string;provider:string;readOnly:boolean},settings:SandboxSettings,baseEnv:NodeJS.ProcessEnv=process.env):AgentProfile{
+export function deriveAgentProfile(input:{cwd:string;entry:string;provider:string;readOnly:boolean;/** only scripts/antigravity-login.mjs: the dedicated login file may not exist yet */loginSetup?:boolean},settings:SandboxSettings,baseEnv:NodeJS.ProcessEnv=process.env):AgentProfile{
  const policy=policyFor(input.provider);
  if(!policy)throw new SandboxError(`Sandbox profile refused (provider-policy): no reviewed sandbox policy exists for provider ${JSON.stringify(input.provider)}; the worker was not started`,'provider-policy');
  const home=canon(settings.home??homedir(),'home directory');
@@ -193,7 +237,11 @@ export function deriveAgentProfile(input:{cwd:string;entry:string;provider:strin
  // provider state (reviewed table): required entries must exist as exactly what they claim to be
  const state:AgentMount[]=[],overlays:string[]=[];
  for(const spec of policy.state){
-  const p=join(home,spec.rel);let st;try{st=lstatSync(p);}catch{st=null;}
+  const p=join(home,spec.rel);
+  if(spec.source!==undefined){// dedicated login directory: validated on the host, mounted AT the CLI's usual location; the user's own directory of that name is never exposed
+   const src=dedicatedSource(home,spec,input.provider,dataDir,input.loginSetup===true);state.push({path:p,mode:spec.mode,source:src});continue;
+  }
+  let st;try{st=lstatSync(p);}catch{st=null;}
   if(!st){if(spec.required)throw new SandboxError(`Sandbox profile refused (provider-state): ${input.provider} needs ${JSON.stringify('~/'+spec.rel)} (${spec.why}) and it does not exist under the configured home; log in with the provider CLI first. The worker was not started`,'provider-state');continue;}
   if(st.isSymbolicLink())throw new SandboxError(`Sandbox profile refused (provider-state): ${JSON.stringify('~/'+spec.rel)} is a symbolic link; provider state must be a real ${spec.kind}`,'provider-state');
   if((spec.kind==='dir')!==st.isDirectory()||(spec.kind==='file'&&!st.isFile()))throw new SandboxError(`Sandbox profile refused (provider-state): ${JSON.stringify('~/'+spec.rel)} is not a ${spec.kind}`,'provider-state');
@@ -206,12 +254,12 @@ export function deriveAgentProfile(input:{cwd:string;entry:string;provider:strin
  if(writable){const gits=findGitPaths(cwd);overlays.push(...gits);for(const g of gits)if(lstatSync(g).isFile())overlays.push(...gitFileTargets(g,cwd));}
  const bins=[{name:prog.name,target:prog.real}];
  const access:'read'|'write'=writable?'write':'read';
- const profile:AgentProfile={kind:'agent',provider:input.provider,access,home,project,cwd,node,entry,system,symlinks,readOnly:[...new Set(readOnly.filter(x=>!system.some(s=>within(x,s))))],state,overlays:[...new Set(overlays)],bins,deny:[dataDir]};
+ const profile:AgentProfile={kind:'agent',provider:input.provider,access,home,project,cwd,node,entry,system,symlinks,readOnly:[...new Set(readOnly.filter(x=>!system.some(s=>within(x,s))))],state,overlays:[...new Set(overlays)],bins,deny:[dataDir,join(home,AUTH_ROOT_REL)]};
  planAgentMounts(profile);// validates now: a refused profile never reaches a spawn
  return profile;
 }
 /** Everything needed to start the worker inside bwrap for one provider call. The trusted bwrap is decided first, by the shared resolver. */
-export function agentLaunch(input:{cwd:string;entry:string;provider:string;readOnly:boolean},settings:SandboxSettings,baseEnv:NodeJS.ProcessEnv):AgentLaunch{
+export function agentLaunch(input:{cwd:string;entry:string;provider:string;readOnly:boolean;loginSetup?:boolean},settings:SandboxSettings,baseEnv:NodeJS.ProcessEnv):AgentLaunch{
  const executable=resolveTrustedBwrap(settings.bwrapPath,{owners:settings.testing?.trustedOwners,fs:settings.testing?.trustFs});
  const profile=deriveAgentProfile(input,settings,baseEnv);
  const args=buildAgentBwrapArgs(profile);

@@ -12,14 +12,14 @@ export const SENSITIVE_HOME_RELATIVE=[
  // password stores, keyrings, browsers, mail
  '.password-store','.local/share/keyrings','.mozilla','.thunderbird','.config/google-chrome','.config/chromium','.config/BraveSoftware',
  // provider authentication, configuration, sessions
- '.claude','.claude.json','.codex','.gemini','.antigravity','.config/claude','.config/codex','.config/Antigravity','.local/share/claude','.local/share/codex','.local/share/Antigravity',
+ '.claude','.claude.json','.codex','.gemini','.antigravity','.orchestrator-auth','.config/claude','.config/codex','.config/Antigravity','.local/share/claude','.local/share/codex','.local/share/Antigravity',
  // the orchestrator itself
  '.config/ai-orchestrator','.local/share/ai-orchestrator',
  // shell history
  '.bash_history','.zsh_history','.python_history','.psql_history','.mysql_history',
 ] as const;
 /** Directory/file names that are sensitive wherever they appear (a copy of a home directory under /srv or /mnt is just as sensitive). */
-export const SENSITIVE_NAMES=new Set(['.ssh','.gnupg','.pki','.aws','.azure','.oci','.kube','.docker','.netrc','.git-credentials','.npmrc','.pypirc','.pgpass','.password-store','.claude','.claude.json','.codex','.gemini','.antigravity','keyrings']);
+export const SENSITIVE_NAMES=new Set(['.ssh','.gnupg','.pki','.aws','.azure','.oci','.kube','.docker','.netrc','.git-credentials','.npmrc','.pypirc','.pgpass','.password-store','.claude','.claude.json','.codex','.gemini','.antigravity','.orchestrator-auth','keyrings']);
 /** System locations holding host secrets or runtime control sockets. */
 export const SENSITIVE_SYSTEM=['/root','/boot','/sys','/proc','/dev','/run','/var/run','/etc/ssh','/etc/shadow','/etc/shadow-','/etc/gshadow','/etc/gshadow-','/etc/sudoers','/etc/sudoers.d','/etc/ssl/private','/var/lib/docker','/var/lib/lxd','/var/snap'] as const;
 
