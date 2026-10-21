@@ -24,8 +24,11 @@ export function failurePhase(f:{kind?:FailureKind|'plan'|'verification'|'cancel'
  return f.hasEffects?'partial_mutation':'before_mutation';
 }
 
+/** Largest set of retained partial files whose integrity is verified before a continuation. Above it automatic continuation is refused (fail closed): the verification set is never truncated. */
+export const MAX_RESUME_FILES=1000;
 export type ResumeInput={
  effects:Change[];
+ /** retained files whose path or symlink is unsafe (dangling, resolving outside the project) */unsafePaths?:string[];
  /** paths this task created (added by an accepted or resumed node); null = unknown (list overflowed or absent) */
  created:ReadonlySet<string>|null;
  failure:FailureFacts|null;
@@ -43,6 +46,8 @@ export function assessResume(i:ResumeInput):ResumeVerdict{
   const t=i.failure.termination;
   if(!t||t.treeTerminated!==true)add('containment_unverified',t&&t.treeTerminated===false?'the provider process tree could NOT be verified gone':'process-tree cleanup was not positively verified (no containment evidence)');
  }
+ if(i.effects.length>MAX_RESUME_FILES)add('partial_writer_unreconciled',`${i.effects.length} files were retained, more than the ${MAX_RESUME_FILES} whose integrity can be verified before a continuation; automatic continuation is refused rather than verifying only part of them`);
+ if(i.unsafePaths?.length)add('recovery_ambiguous',`${i.unsafePaths.length} retained path(s) are unsafe (dangling symlink, or a path that resolves outside the project): ${i.unsafePaths.slice(0,3).join(', ')}`);
  const deleted=i.effects.filter(c=>c.change==='deleted');
  if(deleted.length)add('partial_writer_unreconciled',`${deleted.length} file(s) were deleted (${deleted.slice(0,3).map(c=>c.path).join(', ')}); deletions are never continued automatically`);
  const foreign=i.effects.filter(c=>c.change==='modified'&&(i.created===null||!i.created.has(c.path)));
@@ -54,10 +59,10 @@ export function assessResume(i:ResumeInput):ResumeVerdict{
  return {action:'block',code,reasons:why.map(w=>w.reason)};
 }
 
-export type NodeRecovery={state:'resumed'|'unreconciled';count:number;reason:string;at:number;files:{path:string;change:string;hash?:string}[];reasons?:string[];callId?:string;kind?:string};
+export type NodeRecovery={state:'resumed'|'unreconciled';count:number;reason:string;at:number;files:{path:string;change:string;hash?:string}[];/** real number of retained files; `files` holds all of them (with hashes) only when `complete` */total?:number;complete?:boolean;reasons?:string[];callId?:string;kind?:string};
 /** What a continued agent is told. It is context about files on disk, never a claim that they are correct. */
 export function resumeContext(r:NodeRecovery):string{
- const files=r.files.slice(0,40).map(f=>`- ${f.path} (${f.change})`).join('\n');
+ const more=(r.total??r.files.length)-Math.min(40,r.files.length);const files=r.files.slice(0,40).map(f=>`- ${f.path} (${f.change})`).join('\n')+(more>0?`\n- ... and ${more} more file(s) (list them with your tools; all are kept exactly as they are)`:'');
  return `\nRESUME CONTEXT (continuation #${r.count}): a previous run of THIS subtask stopped (${r.reason}) after writing the files below. They are kept exactly as they are and are NOT a verified result. First inspect them. Keep what is correct and complete, do NOT rewrite files that are already complete, and do only the work that is still missing for the acceptance criterion; then run the project's tests once. Files written so far:\n${files||'(none recorded)'}${r.files.length>40?`\n... and ${r.files.length-40} more`:''}`;
 }
 /** Paths remembered as "created by this task" are bounded; beyond the bound the set is unknown (fail closed). */

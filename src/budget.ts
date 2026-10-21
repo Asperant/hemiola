@@ -20,6 +20,13 @@ import type {EffectivePolicy} from './policy.js';
 export type CallRole='plan'|'node'|'final';
 /** How many calls must stay available for the work that is still needed after this one (a plan needs a node and the final report; a node needs the final report). */
 export const CALL_FLOOR:Record<CallRole,number>={plan:2,node:1,final:0};
+/**
+ * Reserved allowance for the FINAL REPORT call only. The duration and token limits stop every other call at the limit; the final report may exceed them by this fixed,
+ * small, explicit amount so a task that finished its work right at the limit can still be summarised by a model. It never applies to the call-count limit (the final
+ * call has its own reserved slot, see CALL_FLOOR), to any other role, or beyond these bounds; the call is reserved and counted like every other. When even the allowance
+ * is exhausted no model call is made and the coordinator writes a deterministic report instead (see outcome.ts `deterministicFinalReport`).
+ */
+export const FINAL_ALLOWANCE={durationMs:10*60_000,tokenFraction:0.05};
 export type Denial={kind:'calls'|'duration'|'tokens';used:number;limit:number;measure:'exact'|'measured'|'estimated';reason:string};
 
 export class BudgetBlocked extends StopError{
@@ -37,14 +44,14 @@ export class TaskBudget{
  /** Reservations still counted (reserved minus released), derived from the event log on first use. */
  used():number{if(this.cached===null)this.cached=this.count('call_reserved')-this.count('call_released');return this.cached;}
  /** Pure check of every limit for a call of this role; null = allowed. Does not reserve. */
- check(role:CallRole):Denial|null{
-  const b=this.policy().budget;
+ check(role:CallRole,allowance=role==='final'):Denial|null{
+  const b=this.policy().budget;const durLimit=b.durationMs+(allowance?FINAL_ALLOWANCE.durationMs:0),tokLimit=b.tokens+(allowance?Math.floor(b.tokens*FINAL_ALLOWANCE.tokenFraction):0);
   if(b.calls!==null){const used=this.used();const need=1+CALL_FLOOR[role];
    if(used+need>b.calls)return {kind:'calls',used,limit:b.calls,measure:'exact',reason:`${used} of ${b.calls} provider calls are used${CALL_FLOOR[role]?` and ${CALL_FLOOR[role]} must stay available for the work that follows a ${role} call`:''}`};}
   const elapsed=this.now()-this.startedAt();
-  if(elapsed>=b.durationMs)return {kind:'duration',used:elapsed,limit:b.durationMs,measure:'exact',reason:`task duration ${Math.round(elapsed/60000)} min reached the limit of ${Math.round(b.durationMs/60000)} min`};
+  if(elapsed>=durLimit)return {kind:'duration',used:elapsed,limit:durLimit,measure:'exact',reason:`task duration ${Math.round(elapsed/60000)} min reached the limit of ${Math.round(b.durationMs/60000)} min${allowance?` (plus the ${FINAL_ALLOWANCE.durationMs/60000} min reserved for the final report)`:''}`};
   const t=taskTokenUsage(this.store.db,this.taskId);
-  if(t.total>=b.tokens)return {kind:'tokens',used:t.total,limit:b.tokens,measure:t.estimatedTokens>0?'estimated':'measured',reason:`${t.total} tokens (${t.reportedTokens} provider-reported, ${t.estimatedTokens} locally estimated) reached the limit of ${b.tokens}`};
+  if(t.total>=tokLimit)return {kind:'tokens',used:t.total,limit:tokLimit,measure:t.estimatedTokens>0?'estimated':'measured',reason:`${t.total} tokens (${t.reportedTokens} provider-reported, ${t.estimatedTokens} locally estimated) reached the limit of ${b.tokens}${allowance?` (plus the ${Math.round(FINAL_ALLOWANCE.tokenFraction*100)}% reserved for the final report)`:''}`};
   return null;
  }
  /** Atomic check-and-reserve. `callId` is chosen by the caller so the reservation and the later `provider_call_started` event share it. */
@@ -52,8 +59,9 @@ export class TaskBudget{
   return this.store.db.transaction(()=>{
    this.cached=null;// re-derive inside the write transaction: another dispatcher may have reserved since the cache was filled
    const denial=this.check(role);if(denial)return {ok:false as const,denial};
+   const usedAllowance=role==='final'&&this.check(role,false)!==null;// only the duration/token allowance can make the difference for the final call
    const used=this.used()+1;
-   this.store.event(this.taskId,'call_reserved',{callId,role,n:used,limit:this.policy().budget.calls,...meta});this.cached=used;
+   this.store.event(this.taskId,'call_reserved',{callId,role,n:used,limit:this.policy().budget.calls,...(usedAllowance?{finalAllowance:true}:{}),...meta});this.cached=used;
    return {ok:true as const,used,limit:this.policy().budget.calls};
   }).immediate();
  }

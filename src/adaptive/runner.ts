@@ -1,3 +1,5 @@
+import {realpathSync} from 'node:fs';
+import {join,sep} from 'node:path';
 import type {Config} from '../../config/schema.js';
 import type {Store,Task} from '../queue/task-store.js';
 import {ProviderAborted,type Reply} from '../claw/claw-client.js';
@@ -14,7 +16,7 @@ import {repairPlanResponse} from '../plan-repair.js';
 import {scopeViolationRecord} from './violations.js';
 import {buildCapacityFactors,type CapacityFactors,type ProviderCapacityRow} from './capacity-report.js';
 import {IncompleteWork,BudgetExceeded,StopError} from '../errors.js';
-import {assessResume,addCreated,failurePhase,type FailureFacts,type NodeRecovery} from './recovery.js';
+import {assessResume,addCreated,failurePhase,MAX_RESUME_FILES,type FailureFacts,type NodeRecovery} from './recovery.js';
 import type {EffectivePolicy} from '../policy.js';
 import {selectAgentTarget,writerSlotFree} from './agents.js';
 
@@ -259,29 +261,44 @@ export class AdaptiveRunner{
   const e=this.env;const p=this.payload();const at=e.now();
   const failure=(((out as {error?:unknown}).error as {failure?:FailureFacts}|undefined)?.failure)??null;
   const created=p.adaptive?.createdOverflow?null:new Set<string>(p.adaptive?.created??[]);const rec=p.recovery??{resumes:0,history:[]};const nodeResumes=n.recovery?.count??0;
-  const verdict=assessResume({effects:report.accepted,created,failure,violations:report.violations.length+(decision.fatal?1:0),tainted:this.tainted.has(n.key),ambiguous:report.ambiguous,nodeResumes,taskResumes:rec.resumes??0,limits:{node:e.config.maxNodeResumes,task:e.policy().budget.resumes}});
-  const files=report.accepted.slice(0,200).map(c=>({path:c.path,change:c.change,...(current[c.path]?{hash:current[c.path]}:{})}));
+  const unsafePaths=report.accepted.length<=MAX_RESUME_FILES?this.unsafeRetained(report.accepted):[];
+  const verdict=assessResume({effects:report.accepted,unsafePaths,created,failure,violations:report.violations.length+(decision.fatal?1:0),tainted:this.tainted.has(n.key),ambiguous:report.ambiguous,nodeResumes,taskResumes:rec.resumes??0,limits:{node:e.config.maxNodeResumes,task:e.policy().budget.resumes}});
+  // The retained set is recorded COMPLETE (every path with its content+mode hash) whenever a continuation is possible: it is the integrity baseline. Only the blocked, unverifiable case keeps a bounded list.
+  const complete=report.accepted.length<=MAX_RESUME_FILES;
+  const files=(complete?report.accepted:report.accepted.slice(0,200)).map(c=>({path:c.path,change:c.change,...(current[c.path]?{hash:current[c.path]}:{})}));
+  const total=report.accepted.length;
   const phase=failurePhase({kind:failure?.kind,hasEffects:true,cleanupVerified:failure?.termination?.treeTerminated??null});
   const save=(node:RNode)=>e.store.saveNode(e.task.id,node);
   if(verdict.action==='resume'){
    this.ledger.absorb(current,report.accepted,provenance);
    const cr=addCreated(p.adaptive?.created,report.accepted.filter(c=>c.change==='added').map(c=>c.path));
-   n.recovery={state:'resumed',count:nodeResumes+1,reason:`${failure!.kind}: ${failure!.message}`.slice(0,200),at,files,callId:failure!.callId,kind:failure!.kind};n.status='READY';n.attempts=Math.max(0,(n.attempts??1)-1);
-   e.store.db.transaction(()=>{save(n);e.store.mergePayload(e.task.id,{adaptive:{...p.adaptive,created:cr.list,...(cr.overflow?{createdOverflow:true}:{})},recovery:{...rec,resumes:(rec.resumes??0)+1,history:[...(rec.history??[]),{node:n.key,at,decision:'resume',failure:failure!.kind,files:files.length}].slice(-20)}});e.checkpoint({node:n.key,resumed:true},this.ledger.snapshot);})();
-   e.store.event(e.task.id,'node_partial_recovered',{node:n.key,phase,failure:failure!.kind,cleanupVerified:true,files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),total:files.length,continuation:n.recovery.count,nodeLimit:e.config.maxNodeResumes,taskResumes:(rec.resumes??0)+1,taskLimit:e.policy().budget.resumes,note:'the original prompt is NOT replayed: the continuation is told which files already exist'});
+   n.recovery={state:'resumed',count:nodeResumes+1,reason:`${failure!.kind}: ${failure!.message}`.slice(0,200),at,files,total,complete,callId:failure!.callId,kind:failure!.kind};n.status='READY';n.attempts=Math.max(0,(n.attempts??1)-1);
+   e.store.db.transaction(()=>{save(n);e.store.mergePayload(e.task.id,{adaptive:{...p.adaptive,created:cr.list,...(cr.overflow?{createdOverflow:true}:{})},recovery:{...rec,resumes:(rec.resumes??0)+1,history:[...(rec.history??[]),{node:n.key,at,decision:'resume',failure:failure!.kind,files:total}].slice(-20)}});e.checkpoint({node:n.key,resumed:true},this.ledger.snapshot);})();
+   e.store.event(e.task.id,'node_partial_recovered',{node:n.key,phase,failure:failure!.kind,cleanupVerified:true,files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),total,continuation:n.recovery.count,nodeLimit:e.config.maxNodeResumes,taskResumes:(rec.resumes??0)+1,taskLimit:e.policy().budget.resumes,note:'the original prompt is NOT replayed: the continuation is told which files already exist'});
    return {};
   }
   for(const c of report.accepted)this.quarantine.set(c.path,current[c.path]);
-  n.recovery={state:'unreconciled',count:nodeResumes,reason:verdict.reasons.join('; ').slice(0,300),at,files,reasons:verdict.reasons,callId:failure?.callId,kind:failure?.kind};
-  e.store.db.transaction(()=>{save(n);e.store.mergePayload(e.task.id,{recovery:{...rec,unresolved:[...new Set([...(rec.unresolved??[]),n.key])],history:[...(rec.history??[]),{node:n.key,at,decision:'block',code:verdict.code,files:files.length}].slice(-20)}});})();
-  e.store.event(e.task.id,'node_partial_unrecoverable',{node:n.key,phase,code:verdict.code,reasons:verdict.reasons,failure:failure?.kind??null,cleanupVerified:failure?.termination?failure.termination.treeTerminated:null,files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),total:files.length,note:'the partial work is preserved untouched; nothing was deleted, rolled back or replayed'});
-  return {fatal:decision.fatal??new StopError(`Node ${n.key} stopped after changing ${files.length} file(s) and cannot be continued automatically: ${verdict.reasons.join('; ')}. The partial work is preserved untouched; nothing was replayed. Manual reconciliation is required.`,{code:verdict.code,retrySafe:false,reconcilable:verdict.code!=='containment_unverified',userInputRequired:true,action:verdict.code==='containment_unverified'?'First make sure no provider process of this task is still running, then review the files listed in the outcome and retry; no automatic replay was performed.':'Review the files listed in the outcome (they are the partial result of the stopped node), keep or remove them, then retry the task; no automatic replay was performed.',cleanupVerified:failure?.termination?failure.termination.treeTerminated:null,nodes:{partial:[n.key]},files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),details:{reasons:verdict.reasons,failure:failure?.kind??null,phase}})};
+  n.recovery={state:'unreconciled',count:nodeResumes,reason:verdict.reasons.join('; ').slice(0,300),at,files,total,complete,reasons:verdict.reasons,callId:failure?.callId,kind:failure?.kind};
+  e.store.db.transaction(()=>{save(n);e.store.mergePayload(e.task.id,{recovery:{...rec,unresolved:[...new Set([...(rec.unresolved??[]),n.key])],history:[...(rec.history??[]),{node:n.key,at,decision:'block',code:verdict.code,files:total}].slice(-20)}});})();
+  e.store.event(e.task.id,'node_partial_unrecoverable',{node:n.key,phase,code:verdict.code,reasons:verdict.reasons,failure:failure?.kind??null,cleanupVerified:failure?.termination?failure.termination.treeTerminated:null,files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),total,note:'the partial work is preserved untouched; nothing was deleted, rolled back or replayed'});
+  return {fatal:decision.fatal??new StopError(`Node ${n.key} stopped after changing ${total} file(s) and cannot be continued automatically: ${verdict.reasons.join('; ')}. The partial work is preserved untouched; nothing was replayed. Manual reconciliation is required.`,{code:verdict.code,retrySafe:false,reconcilable:verdict.code!=='containment_unverified',userInputRequired:true,action:verdict.code==='containment_unverified'?'First make sure no provider process of this task is still running, then review the files listed in the outcome and retry; no automatic replay was performed.':'Review the files listed in the outcome (they are the partial result of the stopped node), keep or remove them, then retry the task; no automatic replay was performed.',cleanupVerified:failure?.termination?failure.termination.treeTerminated:null,nodes:{partial:[n.key]},files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),details:{reasons:verdict.reasons,failure:failure?.kind??null,phase}})};
  }
  /** A continuation starts only from the exact file state recorded when the previous run stopped; anything changed by someone else meanwhile makes the result unattributable. */
  private assertResumeBaseline(n:RNode){
   const r=n.recovery;if(!r||r.state!=='resumed')return;
-  const cur=this.env.manifest();const changed=r.files.filter(f=>f.change!=='deleted'&&f.hash!==undefined&&cur[f.path]!==f.hash).map(f=>f.path);
-  if(changed.length)throw new StopError(`The files kept from the stopped run of node ${n.key} were changed by someone else before the continuation started (${changed.slice(0,3).join(', ')}); automatic continuation refused`,{code:'recovery_ambiguous',retrySafe:false,reconcilable:true,userInputRequired:true,action:'Review the listed files, then retry the task.',nodes:{partial:[n.key]},files:changed.slice(0,50).map(path=>({path,change:'modified'})),details:{reason:'external modification between failure and continuation'}});
+  const refuse=(why:string,paths:string[])=>new StopError(`The files kept from the stopped run of node ${n.key} cannot be verified or were changed by someone else before the continuation started (${why}); automatic continuation refused`,{code:'recovery_ambiguous',retrySafe:false,reconcilable:true,userInputRequired:true,action:'Review the listed files, then retry the task.',nodes:{partial:[n.key]},files:paths.slice(0,50).map(path=>({path,change:'modified'})),details:{reason:why}});
+  // Fail closed: the recorded set must be COMPLETE and every entry must carry a hash. A record that is truncated, or from before complete baselines existed, is never trusted.
+  if(r.complete!==true||(r.total!==undefined&&r.total!==r.files.length))throw refuse('the recorded baseline is incomplete',[]);
+  const cur=this.env.manifest();const changed:string[]=[];
+  for(const f of r.files){if(f.change==='deleted')continue;if(f.hash===undefined||cur[f.path]!==f.hash)changed.push(f.path);}// a missing, edited, re-moded or re-targeted file all differ in the content+mode hash
+  if(changed.length)throw refuse(`${changed.length} of ${r.files.length} retained file(s) changed or disappeared: ${changed.slice(0,3).join(', ')}`,changed);
+ }
+ /** Retained paths that are unsafe to build on: dangling symlinks, or any path (or parent) that resolves outside the project. */
+ private unsafeRetained(changes:{path:string;change:string}[]):string[]{
+  const bad:string[]=[];let realRoot:string;try{realRoot=realpathSync(this.env.root);}catch{return changes.map(c=>c.path);}
+  for(const c of changes){if(c.change==='deleted')continue;let real:string;try{real=realpathSync(join(realRoot,c.path));}catch{bad.push(c.path);continue;}
+   if(real!==realRoot&&!real.startsWith(realRoot+sep))bad.push(c.path);}
+  return bad;
  }
 
  // ---------------------------------------------------------------- dynamic graph

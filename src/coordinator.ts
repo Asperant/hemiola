@@ -31,12 +31,12 @@ import {redact} from './security.js';
 import {AdaptiveRunner,NoCapacity,type RNode} from './adaptive/runner.js';
 import {resumeContext,type FailureFacts} from './adaptive/recovery.js';
 import {IncompleteWork,StopError} from './errors.js';
-import {buildOutcome,nodeStatusReport,classifyChecks} from './outcome.js';
+import {buildOutcome,nodeStatusReport,classifyChecks,deterministicEligible,deterministicFinalReport} from './outcome.js';
 import {computeTaskMetrics,type EventRow} from './metrics.js';
 import {PlanValidationError,describePlanProblems,repairPromptSuffix,refinementPromptSuffix} from './plan-validation.js';
 import {analyzeSizing,sizingProblems,mergeFragments,type SizeNode,type SizingAnalysis} from './adaptive/sizing.js';
 import {parseTaskPolicy,resolvePolicy,providerAllowed,type EffectivePolicy} from './policy.js';
-import {TaskBudget,BudgetBlocked,type CallRole} from './budget.js';
+import {TaskBudget,BudgetBlocked,type CallRole,type Denial} from './budget.js';
 import {buildCapacityFactors,type ProviderCapacityRow} from './adaptive/capacity-report.js';
 import {analyzePlan,type PNode} from './adaptive/plan-quality.js';
 import {classifyFailure,nextBoost,isCapabilityEvidence,NO_BOOST,type Boost} from './adaptive/escalation.js';
@@ -748,7 +748,24 @@ export class Coordinator {
     const before=this.projectFingerprint(task.cwd);const lead=payload.leader?.provider as Provider|undefined;
     const incomplete=this.store.nodes(task.id).filter(n=>n.status!=='COMPLETED');
     if(incomplete.length)throw new Error('Final output requested while sub-tasks are incomplete: '+incomplete.map(n=>n.key).join(', '));
-    const result=await this.invoke(task,`Read-only final response. Do not call modifying tools. You are the lead agent: return ONLY the user's requested final output in exactly the format and language the user asked for, no process logs. Base it on the sub-task results and the independent verification below; never claim unverified tests pass and state plainly if a check failed or none existed. User request:\n${task.prompt}\nSub-agent results:\n${JSON.stringify(this.store.nodes(task.id).map(n=>({task:n.key,goal:n.goal,by:n.provider?`${n.provider}/${n.model||'default'}`:undefined,result:n.result})))}\nIndependent verification (run by the orchestrator, not by a model):\n${JSON.stringify(this.adaptive?compactChecks(payload.checksResult):payload.checksResult)}\nValidation available: ${payload.validated}; local commit: ${payload.commit||'none'}${payload.commitWithheld?' (WITHHELD: '+payload.commitWithheld.reasons.join('; ')+')':''}\nPer-node status (verified = independently verified, implemented = completed but unverified, partial, blocked, not_attempted; report exactly these): ${JSON.stringify(payload.report?.nodes??[])}`,undefined,'final',lead);
+    // Finalization never depends on a model call being PERMITTED: if the budget (duration, tokens, calls) refuses the final call, work that is complete and independently verified
+    // is reported deterministically from recorded state. Nothing is dispatched or reserved for that, and the denial is kept as evidence. A decision is made once (payload.finalReport).
+    let result:{text:string;routed?:{provider:string;model?:string;effort?:string}}|null=null;let deterministic:{denial:Denial;at:number}|null=payload.finalReport?.mode==='deterministic'?{denial:payload.finalReport.denial,at:payload.finalReport.at}:null;
+    if(!deterministic){
+     try{result=await this.invoke(task,`Read-only final response. Do not call modifying tools. You are the lead agent: return ONLY the user's requested final output in exactly the format and language the user asked for, no process logs. Base it on the sub-task results and the independent verification below; never claim unverified tests pass and state plainly if a check failed or none existed. User request:\n${task.prompt}\nSub-agent results:\n${JSON.stringify(this.store.nodes(task.id).map(n=>({task:n.key,goal:n.goal,by:n.provider?`${n.provider}/${n.model||'default'}`:undefined,result:n.result})))}\nIndependent verification (run by the orchestrator, not by a model):\n${JSON.stringify(this.adaptive?compactChecks(payload.checksResult):payload.checksResult)}\nValidation available: ${payload.validated}; local commit: ${payload.commit||'none'}${payload.commitWithheld?' (WITHHELD: '+payload.commitWithheld.reasons.join('; ')+')':''}\nPer-node status (verified = independently verified, implemented = completed but unverified, partial, blocked, not_attempted; report exactly these): ${JSON.stringify(payload.report?.nodes??[])}`,undefined,'final',lead);}catch(e:any){
+      if(!(e instanceof BudgetBlocked))throw e;
+      const elig=deterministicEligible({nodes:this.store.nodes(task.id) as never,checks:(payload.checksResult??[]) as never,validated:!!payload.validated});
+      if(!elig.ok){this.store.event(task.id,'final_deterministic_refused',{why:elig.why,denial:e.denial});throw e;}// unverified or incomplete work is never given a successful report
+      deterministic={denial:e.denial,at:Date.now()};
+     }
+    }
+    if(deterministic){
+     const text=deterministicFinalReport({denial:deterministic.denial,nodes:this.store.nodes(task.id) as never,checks:(payload.checksResult??[]) as never,validated:!!payload.validated,commit:payload.commit??null,commitWithheld:payload.commitWithheld??null});
+     this.store.event(task.id,'final_prepared',{deterministic:true,denial:deterministic.denial,note:'no model call was made; the report is derived from recorded task state'});
+     payload={...payload,error:undefined,result:text,phase:'done',finalReport:{mode:'deterministic',at:deterministic.at,denial:deterministic.denial},leader:{...(payload.leader||{}),status:'deterministic_report',finalBy:null,finalAt:Date.now()}};this.store.patch(task.id,'COMPLETED',payload);
+     this.rememberOutcome(task,'COMPLETED',payload);return;
+    }
+    if(!result)throw new Error('final report missing');
     if(this.projectFingerprint(task.cwd)!==before)throw new Error('Final reporter modified project');
     // A task is complete only when the leader itself delivered a non-empty final output after the independent checks (never because sub-agents merely succeeded).
     if(!result.text||!result.text.trim())throw new Error('Leader returned an empty final output; task not completed');

@@ -76,3 +76,48 @@ export function publicOutcome(o:unknown):Record<string,unknown>|null{
   completedNodes:list(x.completedNodes,60),remainingNodes:list(x.remainingNodes,60),partialNodes:list(x.partialNodes,60),failedNodes:list(x.failedNodes,60),
   files:(Array.isArray(x.files)?x.files:[]).slice(0,50).map(f=>({path:clipText((f as {path?:string}).path,200),change:clipText((f as {change?:string}).change,12)}))};
 }
+
+// ---------------------------------------------------------------- deterministic finalization (no model call)
+export type FinalReportInput={
+ /** why no model call was possible: the budget denial (kind, used, limit, measure, reason) */
+ denial:{kind:string;used:number;limit:number;measure?:string;reason:string};
+ nodes:{key:string;goal?:string;status:string;result?:string;recovery?:{state?:string}|null}[];
+ checks:{cmd:string;args:string[];ok:boolean;skipped?:boolean;timedOut?:boolean;exitCode?:number|null}[];
+ validated:boolean;commit?:string|null;commitWithheld?:{reasons:string[];files?:string[]}|null;
+};
+/** Deterministic finalization is allowed only for work that is complete AND independently verified: every node completed, at least one check ran, none failed. */
+export function deterministicEligible(i:Pick<FinalReportInput,'nodes'|'checks'|'validated'>):{ok:boolean;why:string}{
+ const open=i.nodes.filter(n=>n.status!=='COMPLETED');if(open.length)return {ok:false,why:`${open.length} node(s) are not completed`};
+ const unresolved=i.nodes.filter(n=>n.recovery&&(n.recovery.state==='unreconciled'||n.recovery.state==='partial'));if(unresolved.length)return {ok:false,why:'a node has unresolved partial work'};
+ const ran=i.checks.filter(c=>!c.skipped);if(!i.validated||!ran.length)return {ok:false,why:'no independent verification ran'};
+ if(ran.some(c=>!c.ok)||i.checks.some(c=>c.skipped))return {ok:false,why:'a verification check did not pass'};
+ return {ok:true,why:''};
+}
+/**
+ * The factual report written when no final model call may be dispatched. Every sentence is derived from recorded state: node statuses (via nodeStatusReport, so
+ * "verified" requires the passing independent verification), the commands the orchestrator itself ran, the commit hash or the reasons it was withheld, and the budget
+ * denial. Agent-written node results are quoted as such (bounded) and never presented as verified. It makes no claim about what the code does beyond that.
+ */
+export function deterministicFinalReport(i:FinalReportInput):string{
+ const rep=nodeStatusReport(i.nodes,{validated:i.validated,ok:i.checks.filter(c=>!c.skipped).every(c=>c.ok)});
+ const cmd=(c:FinalReportInput['checks'][number])=>[c.cmd,...c.args].join(' ').slice(0,160);
+ const lines=[
+  'DETERMINISTIC TASK REPORT — written by the orchestrator from recorded task state. No model call was made for this report.',
+  `Reason: the final-report model call was not permitted (${i.denial.kind} budget: ${i.denial.reason}; used ${i.denial.used} of ${i.denial.limit}${i.denial.measure?`, ${i.denial.measure}`:''}). The work itself is complete and was independently verified.`,
+  '',
+  `Result: ${i.nodes.length} of ${i.nodes.length} node(s) completed; independent verification passed (${i.checks.length} check(s) run by the orchestrator, not by a model).`,
+  i.commit?`Local Git commit: ${i.commit}.`:`Local Git commit: none${i.commitWithheld?` — withheld: ${i.commitWithheld.reasons.join('; ')}${i.commitWithheld.files?.length?` (files: ${i.commitWithheld.files.slice(0,10).join(', ')})`:''}; the verified files remain in the working tree, uncommitted`:' (the project is not a Git repository or nothing changed)'}.`,
+  '',
+  'Verification run by the orchestrator:',
+  ...i.checks.map(c=>`- ${cmd(c)} -> passed${c.exitCode!==undefined&&c.exitCode!==null?` (exit ${c.exitCode})`:''}`),
+  '',
+  `Per-node status (${Object.entries(rep.counts).filter(([,v])=>v>0).map(([k,v])=>`${v} ${k}`).join(', ')}):`,
+  ...i.nodes.map((n,k)=>`- ${n.key}: ${rep.nodes[k]!.status}${n.goal?` — ${n.goal.replace(/\s+/g,' ').slice(0,140)}`:''}`),
+  '',
+  'Agent-reported node results (as recorded; NOT independently verified, shown for reference only):',
+  ...i.nodes.map(n=>`- ${n.key}: ${(n.result??'(no text recorded)').replace(/\s+/g,' ').slice(0,300)}`),
+  '',
+  'This report states recorded facts only. A model-written summary was not produced because the task budget did not allow one.',
+ ];
+ return lines.join('\n');
+}
