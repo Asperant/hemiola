@@ -6,6 +6,8 @@ import {posix} from 'node:path';
 export class SandboxError extends Error{constructor(message:string,public readonly code:string){super(message);this.name='SandboxError';}}
 
 export type SandboxProfile={
+ /** discriminates the phase-1 read-only profile from the agent profile (agent.ts) */
+ kind?:'readonly';
  /** Replaced by an empty tmpfs: nothing under it is visible unless re-added through `readOnly`/`writable`/`project`. */
  home:string;
  /** Canonical project root; always read-only in phase 1. */
@@ -29,7 +31,7 @@ export type SandboxProfile={
 /** Private scratch tmpfs mounts, created before anything is bound beneath them. */
 export const PRIVATE_TMPFS=['/tmp','/run','/var/tmp'] as const;
 /** Mount points the sandbox owns; no bind may sit on, under (proc/dev) or above (any) them. */
-const RESERVED=['/','/proc','/dev',...PRIVATE_TMPFS] as const;
+export const RESERVED=['/','/proc','/dev',...PRIVATE_TMPFS] as const;
 
 /** Variables the worker may see. Everything else (SSH_AUTH_SOCK, DBUS_SESSION_BUS_ADDRESS, DISPLAY, *_TOKEN, ...) is dropped on the host side. */
 const ENV_ALLOW=/^(?:PATH|LANG|LANGUAGE|LC_[A-Z_]+|TZ|TERM|USER|LOGNAME|PYTHONDONTWRITEBYTECODE|PYTEST_ADDOPTS|RUFF_NO_CACHE|MYPY_CACHE_DIR)$/;
@@ -40,7 +42,7 @@ export function sandboxEnv(base:NodeJS.ProcessEnv,home:string):NodeJS.ProcessEnv
  env.HOME=home;env.TMPDIR='/tmp';return env;
 }
 
-const fail=(code:string,message:string):never=>{throw new SandboxError(`Sandbox profile refused (${code}): ${message}`,code);};
+export const fail=(code:string,message:string):never=>{throw new SandboxError(`Sandbox profile refused (${code}): ${message}`,code);};
 export function shape(p:unknown,label:string):string{
  if(typeof p!=='string'||!p)return fail('path',`${label} is not a path`);
  if(!p.startsWith('/'))return fail('path',`${label} must be absolute: ${JSON.stringify(p)}`);
@@ -51,8 +53,8 @@ export function shape(p:unknown,label:string):string{
 }
 /** a equals b or lies inside b */
 export const within=(a:string,b:string)=>a===b||(b==='/'?a.startsWith('/'):a.startsWith(b+'/'));
-const depth=(p:string)=>p==='/'?0:p.split('/').length-1;
-const uniq=(xs:string[])=>[...new Set(xs)].sort((a,b)=>depth(a)-depth(b)||(a<b?-1:a>b?1:0));
+export const depth=(p:string)=>p==='/'?0:p.split('/').length-1;
+export const uniq=(xs:string[])=>[...new Set(xs)].sort((a,b)=>depth(a)-depth(b)||(a<b?-1:a>b?1:0));
 
 export type Mount={path:string;mode:'ro'|'rw'};
 /** Validates the profile and returns the bind mounts in the exact order they are applied (parents before children). */

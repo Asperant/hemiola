@@ -5,6 +5,7 @@ import {readFileSync,readdirSync,readlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {SandboxError} from './bwrap.js';
 import type {SandboxProfile} from './bwrap.js';
+import type {AgentProfile} from './agent.js';
 
 export type VerifyExpectation={
  /** pid of the process we spawned (the bwrap supervisor) */supervisorPid:number;
@@ -82,11 +83,12 @@ export async function waitNamespaceEmpty(pidNs:string,opts:{timeoutMs?:number;po
  for(;;){const left=processesInPidNamespace(pidNs,opts.procRoot);if(!left.length||Date.now()>=deadline)return left;await new Promise(r=>setTimeout(r,opts.pollMs??20));}
 }
 
-export async function verifySandbox(exp:VerifyExpectation,opts:VerifyOptions={}):Promise<Verified>{
- const proc=opts.procRoot??'/proc',timeout=opts.timeoutMs??5000,poll=opts.pollMs??10,{profile}=exp;
- const w=await locateWorker(exp.supervisorPid,exp.executable,[profile.node,profile.entry],proc,Date.now()+timeout,timeout,poll);
+/** Shared host-side inspection: the worker is where it should be, in its own namespaces, without capabilities; returns what the caller needs to check the mount table. */
+async function inspectWorker(exp:{supervisorPid:number;executable:string},argv0:string[],opts:VerifyOptions){
+ const proc=opts.procRoot??'/proc',timeout=opts.timeoutMs??5000,poll=opts.pollMs??10;
+ const w=await locateWorker(exp.supervisorPid,exp.executable,argv0,proc,Date.now()+timeout,timeout,poll);
  const base=w.base;
- // 3 it must live in its own pid/mount/ipc/uts/user namespaces, with every capability dropped
+ // it must live in its own pid/mount/ipc/uts/user namespaces, with every capability dropped
  for(const ns of NAMESPACES){
   const wl=link(join(base,'ns',ns)),h=link(join(proc,'self','ns',ns));
   if(!wl||!h)throw fail(`the ${ns} namespace of the worker cannot be read`);
@@ -96,10 +98,16 @@ export async function verifySandbox(exp:VerifyExpectation,opts:VerifyOptions={})
  const pidInfo=pidNamespaceOf(proc,base,status);
  const cap=/^CapEff:\s+([0-9a-fA-F]+)$/m.exec(status)?.[1];
  if(cap===undefined||/[1-9a-fA-F]/.test(cap))throw fail('the worker still holds capabilities');
- // 4 the mount table the worker sees: read-only project and allow-listed paths, scratch tmpfs, hidden home
  const mi=read(join(base,'mountinfo'));if(mi===null)throw fail('the mount table of the worker cannot be read');
  const mounts=parseMountinfo(mi);
  const need=(p:string,test:(m:{ro:boolean;fstype:string})=>boolean,what:string)=>{const m=mounts.get(p);if(!m||!test(m))throw fail(`${what} is not as required inside the worker (${p})`);};
+ return {workerPid:w.pid,pidInfo,mounts,need};
+}
+
+export async function verifySandbox(exp:VerifyExpectation,opts:VerifyOptions={}):Promise<Verified>{
+ const {profile}=exp;
+ const {workerPid,pidInfo,need}=await inspectWorker(exp,[profile.node,profile.entry],opts);
+ // the mount table the worker sees: read-only project and allow-listed paths, scratch tmpfs, hidden home
  need('/',m=>m.fstype==='tmpfs','the root filesystem');
  need('/tmp',m=>m.fstype==='tmpfs','the private /tmp');
  need(profile.home,m=>m.fstype==='tmpfs','the hidden home directory');
@@ -107,5 +115,23 @@ export async function verifySandbox(exp:VerifyExpectation,opts:VerifyOptions={})
  for(const p of profile.readOnly)need(p,m=>m.ro,'a read-only allow-list mount');
  for(const p of profile.system)need(p,m=>m.ro,'a read-only system mount');
  for(const p of profile.writable)need(p,m=>!m.ro,'a declared writable mount');
- return {workerPid:w.pid,...pidInfo};
+ return {workerPid,...pidInfo};
+}
+
+/** Host-side proof for the AGENT profile (agent.ts): everything verifySandbox proves, plus the writable task directory, the read-only `.git` overlays, the reviewed provider state mounts, and that nothing denied (the orchestrator's data directory) is mounted at all. Nothing is claimed about the network. */
+export async function verifyAgentSandbox(exp:{supervisorPid:number;executable:string;profile:AgentProfile},opts:VerifyOptions={}):Promise<Verified>{
+ const {profile:p}=exp;
+ const {workerPid,pidInfo,need,mounts}=await inspectWorker(exp,[p.node,p.entry],opts);
+ need('/',m=>m.fstype==='tmpfs','the root filesystem');
+ for(const t of ['/tmp','/run','/var/tmp'])need(t,m=>m.fstype==='tmpfs',`the private ${t}`);
+ need(p.home,m=>m.fstype==='tmpfs','the hidden home directory');
+ const writableHere=p.access==='write';
+ if(writableHere&&p.cwd===p.project)need(p.project,m=>!m.ro,'the writable task directory');
+ else{need(p.project,m=>m.ro,'the read-only project mount');if(writableHere)need(p.cwd,m=>!m.ro,'the writable task directory');}
+ for(const o of p.overlays)need(o,m=>m.ro,'a read-only overlay (.git or provider program files)');
+ for(const s of p.state)need(s.path,m=>s.mode==='rw'?!m.ro:m.ro,'a reviewed provider state mount');
+ for(const x of p.readOnly)need(x,m=>m.ro,'a read-only allow-list mount');
+ for(const x of p.system)need(x,m=>m.ro,'a read-only system mount');
+ for(const d of p.deny)if(mounts.has(d))throw fail(`the denied location ${d} is mounted inside the worker`);
+ return {workerPid,...pidInfo};
 }

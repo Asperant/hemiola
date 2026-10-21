@@ -8,9 +8,10 @@ import {resolveTrustedBwrap,type TrustedExecutable,type TrustFs} from './trust.j
 import {sensitiveProblem} from './sensitive.js';
 import type {Supervision} from './contain.js';
 
-export type SandboxMode='off'|'enforce-readonly';
+export type SandboxMode='off'|'enforce-readonly'|'enforce-agents';
 export type SandboxSettings=Supervision&{
- /** `off`: nothing changes. `enforce-readonly`: read-only agents run inside bwrap or do not run at all; writers are NOT sandboxed in this phase (and are reported as such). */
+ /** `off`: nothing changes. `enforce-readonly`: read-only agents run inside bwrap or do not run at all; writers are NOT sandboxed in this phase (and are reported as such).
+  *  `enforce-agents`: EVERY provider call (read-only and writer) runs inside the agent sandbox (agent.ts) or does not run at all. Opt-in, off by default; real-provider compatibility is UNVERIFIED (docs/provider-sandbox.md). */
  mode:SandboxMode;
  /** Orchestrator state directory: never mounted, and no operator extra may live inside it. */
  dataDir:string;
@@ -20,15 +21,15 @@ export type SandboxSettings=Supervision&{
  bwrapPath?:string;
  home?:string;node?:string;
  /** TEST SEAMS ONLY. They are not part of the configuration schema and nothing in the service sets them. They let tests exercise broken or weakened launches without a privileged binary. */
- testing?:{trustedOwners?:number[];trustFs?:TrustFs;mutateArgs?:(args:string[])=>string[]};
+ testing?:{trustedOwners?:number[];trustFs?:TrustFs;mutateArgs?:(args:string[])=>string[];/** agent sandbox only: where the provider command is found (a fake provider in tests) */resolveBinary?:(provider:string)=>string|null};
 };
 export type SandboxLaunch={/** absolute, verified path of the bwrap binary to spawn */command:string;executable:TrustedExecutable;args:string[];env:NodeJS.ProcessEnv;profile:SandboxProfile};
 
-const canon=(p:string,what:string)=>{try{return realpathSync(p);}catch{throw new SandboxError(`Sandbox profile refused (missing): ${what} ${JSON.stringify(p)} does not exist`,'missing');}};
+export const canon=(p:string,what:string)=>{try{return realpathSync(p);}catch{throw new SandboxError(`Sandbox profile refused (missing): ${what} ${JSON.stringify(p)} does not exist`,'missing');}};
 /** The repository root of `cwd`, found by walking up to the nearest `.git` (directory or file) WITHOUT running git: a `git` found through PATH would be one more place where a planted executable decides what the sandbox exposes. A directory outside any repository is its own root. */
 export function resolveProjectRoot(cwd:string){const real=canon(cwd,'working directory');for(let d=real;;d=dirname(d)){if(existsSync(join(d,'.git')))return d;if(dirname(d)===d)return real;}}
 /** Nearest ancestor of the worker entry that holds a package.json (the application root); the entry's own file otherwise, so a stand-alone mock worker exposes nothing else. */
-function applicationRoot(entry:string){for(let d=dirname(entry),i=0;i<8&&d!=='/';d=dirname(d),i++)if(existsSync(join(d,'package.json')))return d;return entry;}
+export function applicationRoot(entry:string){for(let d=dirname(entry),i=0;i<8&&d!=='/';d=dirname(d),i++)if(existsSync(join(d,'package.json')))return d;return entry;}
 /** /usr and /etc are bound; the merged-/usr compatibility links (/bin, /lib, ...) are recreated as links; real top-level directories are bound read-only. */
 export function systemLayout(){
  const system:string[]=[],symlinks:{link:string;target:string}[]=[];
