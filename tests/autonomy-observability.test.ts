@@ -35,11 +35,11 @@ test('M2 computeTaskMetrics: counts come from the event log; unknown token usage
 test('M2b per-provider call counts, call durations, queue wait / execution time per node and cleanup verification are derived from events (approximations are labelled)',()=>{
  const events=[ev('agent_selection',100,{}),ev('node_started',130,{node:'a'}),ev('node_accepted',230,{node:'a'}),ev('node_started',260,{node:'b'}),ev('node_failed',300,{node:'b'}),
   ev('provider_call_started',1,{provider:'claude'}),ev('provider_call_started',2,{provider:'codex'}),ev('provider_call_started',3,{provider:'claude'}),ev('model_call',4,{outcome:'completed',durationMs:200}),ev('model_call',5,{outcome:'failed',durationMs:900}),
-  ev('provider_terminated',6,{treeTerminated:true}),ev('provider_terminated',7,{treeTerminated:false}),ev('provider_terminated',8,{})];
+  ev('provider_terminated',6,{treeTerminated:true}),ev('provider_terminated',7,{treeTerminated:false}),ev('provider_terminated',8,{}),ev('worker_containment',9,{state:'requested'}),ev('worker_containment',10,{state:'stopped',termination:{treeTerminated:true}}),ev('worker_containment',11,{state:'stopped',termination:{treeTerminated:true}}),ev('worker_containment',12,{state:'stopped',termination:{treeTerminated:false}}),ev('worker_containment',13,{state:'stopped'})];
  const nodes=[{key:'a',status:'COMPLETED',dependsOn:[]},{key:'b',status:'FAILED',dependsOn:['a']},{key:'c',status:'READY',dependsOn:['b']}];
  const t=nodeTimings(events,nodes);assert.deepEqual(t.executionMs,{count:2,avg:70,max:100});assert.equal(t.queueWaitMs.approximate,true);assert.deepEqual([t.queueWaitMs.count,t.queueWaitMs.avg,t.queueWaitMs.max],[2,30,30],'a: 130-100, b: 260-230; c never started');
  const m=computeTaskMetrics({status:'BLOCKED',events,nodes,payload:{},tokens:{reportedTokens:0,estimatedTokens:0,calls:0},now:1000});
- assert.deepEqual(m.calls.byProvider,{claude:2,codex:1});assert.deepEqual(m.calls.durationMs,{count:2,total:1100,max:900});assert.deepEqual(m.cleanup,{terminated:3,treeVerified:1,notVerified:1,unknown:1});
+ assert.deepEqual(m.calls.byProvider,{claude:2,codex:1});assert.deepEqual(m.calls.durationMs,{count:2,total:1100,max:900});assert.deepEqual(m.cleanup,{stopped:4,treeVerified:2,notVerified:1,unknown:1,forced:3,forcedTreeVerified:1,forcedNotVerified:2});
  assert.deepEqual(nodeTimings([],[]).executionMs,{count:0,avg:null,max:null},'nothing measured: null, not zero');
 });
 test('M3 a finished task records exactly one task_metrics event whose figures agree with the budget and the event log',async t=>{
