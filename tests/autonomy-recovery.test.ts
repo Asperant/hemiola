@@ -149,4 +149,22 @@ test('R18 events carry the evidence: the failure facts (kind, cleanup verificati
  const {id,done}=r.run();await done;const e=r.events(id,'node_partial_unrecoverable')[0];assert.equal(e.failure,'timeout');assert.equal(e.cleanupVerified,false);assert.equal(e.phase,'containment_failure');assert.match(e.note,/preserved untouched/);
  assert.notEqual(r.statuses(id).core,'COMPLETED');
 });
+test('R19 a sibling that finishes AFTER an unreconciled stop is not blamed for the stopped writer\'s files (no false scope violation); its own work is accepted',async t=>{
+ const r=arig(t,{manual:true,nodes:[node('core',{scopes:['pkg'],goal:'Build the package pkg'}),node('other',{scopes:['other'],goal:'Write other'})],
+  nodeCall:async(g,input)=>{if(g==='Build the package pkg'){w(input.cwd,'pkg/a.py');throw timeout(UNVERIFIED);}},onNode:(g,cwd)=>{if(g==='Write other')w(cwd,'other/x.txt');}});
+ const {id,done}=r.run();const until2=async(f:()=>boolean)=>{const end=Date.now()+3000;while(!f()&&Date.now()<end)await sleep(5);};
+ await until2(()=>r.events(id,'node_partial_unrecoverable').length===1&&r.running().includes('Write other'));
+ r.finish('Write other');await done;
+ assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.events(id,'scope_violation').length,0,'the sibling was not blamed');assert.equal(r.statuses(id).other,'COMPLETED');assert.equal(r.payload(id).outcome.code,'containment_unverified');
+ assert.ok(existsSync(join(r.cwd,'pkg/a.py')),'the stopped writer\'s file is untouched');assert.deepEqual(r.payload(id).outcome.partialNodes,['core']);
+});
+test('R20 a continuation starts only from the exact file state recorded at the stop: an outside edit in between refuses it (recovery_ambiguous), nothing is dispatched',async t=>{
+ let mutated=false,id='';
+ const r=arig(t,{nodes:[node('core',{scopes:['pkg'],goal:'Build the package pkg'})],nodeCall:crashing('Build the package pkg',['pkg/a.py'],()=>timeout())});
+ // the resource sampler runs between the settlement of the stopped node and the next dispatch: that is where someone else edits the kept file
+ const cpu=r.res.cpuRatio;Object.defineProperty(r.res,'cpuRatio',{get(){if(id&&!mutated&&r.events(id,'node_partial_recovered').length===1){mutated=true;writeFileSync(join(r.cwd,'pkg/a.py'),'edited by somebody else\n');}return cpu;},configurable:true});
+ const run=r.run();id=run.id;await run.done;
+ assert.equal(mutated,true);assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.payload(id).outcome.code,'recovery_ambiguous');assert.match(r.payload(id).error,/changed by someone else/);
+ assert.equal(nodePrompts(r,'Build the package pkg').length,1,'the continuation was never dispatched');assert.equal(readFileSync(join(r.cwd,'pkg/a.py'),'utf8'),'edited by somebody else\n','the foreign edit is preserved');
+});
 void fingerprint;

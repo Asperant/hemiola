@@ -807,6 +807,7 @@ export class Coordinator {
  /** A task found mid-run after a worker restart: stop it with a structured outcome. Nothing is replayed, deleted or rolled back (invariant I3/I4: no positive cleanup evidence after a crash). */
  private blockInterrupted(task:Task,message:string,action:string,runningNodes:string[]=[]){
   const payload=JSON.parse(this.store.get(task.id)!.payload);const nodes=this.store.nodes(task.id) as {key:string;status:string;recovery?:{state?:string}|null}[];
+  if(!runningNodes.length)runningNodes=nodes.filter(n=>n.status==='RUNNING').map(n=>n.key);
   const outcome=buildOutcome(new StopError(message,{code:'interrupted',retrySafe:false,reconcilable:true,userInputRequired:true,action,cleanupVerified:null,nodes:{partial:runningNodes},details:{runningNodes}}),message,nodes,Date.now());
   this.store.patch(task.id,'BLOCKED',{...payload,error:message,outcome});
   this.store.event(task.id,'recovery_blocked',{code:'interrupted',runningNodes,completed:outcome.completedNodes.length,remaining:outcome.remainingNodes.length,note:'completed work is preserved; nothing was replayed'});

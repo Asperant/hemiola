@@ -165,8 +165,20 @@ export class AdaptiveRunner{
  }
 
  /** Provider fallback is safe only after the failed call's effects have been checked against the accepted ledger. */
+ /**
+  * Files a stopped writer left behind and that were NOT absorbed (the task is stopping with them preserved untouched) are invisible to the settlement of the siblings
+  * that are still running: otherwise a sibling finishing after the failure would be blamed for changes outside every claim. The mask is exact: if such a file changes again
+  * (hash differs from the one recorded at the stop) it becomes visible and is attributed normally.
+  */
+ private quarantine=new Map<string,string|undefined>();
+ private visible(m:Manifest):Manifest{
+  if(!this.quarantine.size)return m;
+  const out={...m},snap=this.ledger.snapshot;
+  for(const [p,h] of this.quarantine){if(out[p]!==h)continue;if(snap[p]===undefined)delete out[p];else out[p]=snap[p]!;}
+  return out;
+ }
  private checkFailedEffects(n:RNode){
-  const e=this.env,current=e.manifest();
+  const e=this.env,current=this.visible(e.manifest());
   const running=(e.store.nodes(e.task.id) as RNode[]).filter(x=>x.status==='RUNNING').map(x=>({key:x.key,write:!x.readOnly,claims:this.claimsOf(x),startedAt:0}));
   const report=this.ledger.settle(current,running,n.key,captureProvenance(e.root,current));
   if(report.accepted.length||report.violations.length)throw new IncompleteWork(`Failed node ${n.key} has unverified file effects; reconciliation required. No automatic provider replay.`);
@@ -180,7 +192,7 @@ export class AdaptiveRunner{
   // Ownership uses the latest validated scope state: the claims the pool captured at start, narrowed by the marker-excluded directories the pre-dispatch inspection found since.
   const byKey=new Map((e.store.nodes(e.task.id) as RNode[]).map(x=>[x.key,x]));
   const settling=running.map(a=>({...a,claims:settlementClaims(a.claims,(a.key===n.key?n:byKey.get(a.key))?.scopes,this.untracked.get(a.key))}));// copies: the pool's entries (locking, conflict detection) are not modified
-  const current=e.manifest();const provenance=captureProvenance(e.root,current);const report=this.ledger.settle(current,settling,n.key,provenance);
+  const raw=e.manifest();const current=this.visible(raw);const provenance=captureProvenance(e.root,current);const report=this.ledger.settle(current,settling,n.key,provenance);
   const fresh=report.violations.filter(v=>!this.reported.has(`${v.path}|${current[v.path]??'deleted'}`));
   let decision:SettleDecision={};
   if(fresh.length){
@@ -222,6 +234,8 @@ export class AdaptiveRunner{
   // A typed outcome that needs the user (question, denied permission, stalled provider, login, broken contract) is final for the task: it is never classified by its text (which could read as
   // "insufficient model" and escalate), never retried and never replayed on another provider.
   if(out.error instanceof TaskBlocked){const tb=out.error;if(report.accepted.length)tb.info.effects=true;e.store.event(e.task.id,'node_blocked',{node:n.key,reason:tb.info.reason,effects:!!tb.info.effects});return {fatal:decision.fatal??tb};}
+  // A typed stop raised BEFORE the call (resume baseline changed, unsafe scope, budget) is final as it is: it is not a provider failure to be re-interpreted by the reconciliation.
+  if(out.error instanceof StopError&&!(out.error as {failure?:unknown}).failure)return {fatal:decision.fatal??out.error};
   if(report.accepted.length)return this.reconcileFailedWriter(n,out,report,decision,current,provenance);
   const message=redact(String((out.error as any)?.message??out.error));
   if(out.error instanceof IncompleteWork)return {fatal:out.error};
@@ -257,6 +271,7 @@ export class AdaptiveRunner{
    e.store.event(e.task.id,'node_partial_recovered',{node:n.key,phase,failure:failure!.kind,cleanupVerified:true,files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),total:files.length,continuation:n.recovery.count,nodeLimit:e.config.maxNodeResumes,taskResumes:(rec.resumes??0)+1,taskLimit:e.policy().budget.resumes,note:'the original prompt is NOT replayed: the continuation is told which files already exist'});
    return {};
   }
+  for(const c of report.accepted)this.quarantine.set(c.path,current[c.path]);
   n.recovery={state:'unreconciled',count:nodeResumes,reason:verdict.reasons.join('; ').slice(0,300),at,files,reasons:verdict.reasons,callId:failure?.callId,kind:failure?.kind};
   e.store.db.transaction(()=>{save(n);e.store.mergePayload(e.task.id,{recovery:{...rec,unresolved:[...new Set([...(rec.unresolved??[]),n.key])],history:[...(rec.history??[]),{node:n.key,at,decision:'block',code:verdict.code,files:files.length}].slice(-20)}});})();
   e.store.event(e.task.id,'node_partial_unrecoverable',{node:n.key,phase,code:verdict.code,reasons:verdict.reasons,failure:failure?.kind??null,cleanupVerified:failure?.termination?failure.termination.treeTerminated:null,files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),total:files.length,note:'the partial work is preserved untouched; nothing was deleted, rolled back or replayed'});

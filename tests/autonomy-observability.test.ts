@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {arig,node,sleep,until} from './adaptive-helpers.js';
-import {computeTaskMetrics,concurrency,type EventRow} from '../src/metrics.js';
+import {computeTaskMetrics,concurrency,nodeTimings,type EventRow} from '../src/metrics.js';
 import {publicOutcome} from '../src/outcome.js';
 import {taskLive} from '../src/panel/live.js';
 import {ProviderAborted} from '../src/claw/claw-client.js';
@@ -32,11 +32,21 @@ test('M2 computeTaskMetrics: counts come from the event log; unknown token usage
  assert.equal(m.verification.isolated,true);assert.deepEqual(m.verification.typedFailures,['test_failure']);assert.deepEqual(m.commit,{committed:true,withheld:false});assert.equal(m.retries.verificationRepairs,2);assert.equal(m.retries.resumes,1);
  assert.equal(computeTaskMetrics({status:'BLOCKED',events:[],nodes:[],payload:{},tokens:{reportedTokens:0,estimatedTokens:0,calls:0},now:5}).durations.totalMs,null,'no events: duration unknown');
 });
+test('M2b per-provider call counts, call durations, queue wait / execution time per node and cleanup verification are derived from events (approximations are labelled)',()=>{
+ const events=[ev('agent_selection',100,{}),ev('node_started',130,{node:'a'}),ev('node_accepted',230,{node:'a'}),ev('node_started',260,{node:'b'}),ev('node_failed',300,{node:'b'}),
+  ev('provider_call_started',1,{provider:'claude'}),ev('provider_call_started',2,{provider:'codex'}),ev('provider_call_started',3,{provider:'claude'}),ev('model_call',4,{outcome:'completed',durationMs:200}),ev('model_call',5,{outcome:'failed',durationMs:900}),
+  ev('provider_terminated',6,{treeTerminated:true}),ev('provider_terminated',7,{treeTerminated:false}),ev('provider_terminated',8,{})];
+ const nodes=[{key:'a',status:'COMPLETED',dependsOn:[]},{key:'b',status:'FAILED',dependsOn:['a']},{key:'c',status:'READY',dependsOn:['b']}];
+ const t=nodeTimings(events,nodes);assert.deepEqual(t.executionMs,{count:2,avg:70,max:100});assert.equal(t.queueWaitMs.approximate,true);assert.deepEqual([t.queueWaitMs.count,t.queueWaitMs.avg,t.queueWaitMs.max],[2,30,30],'a: 130-100, b: 260-230; c never started');
+ const m=computeTaskMetrics({status:'BLOCKED',events,nodes,payload:{},tokens:{reportedTokens:0,estimatedTokens:0,calls:0},now:1000});
+ assert.deepEqual(m.calls.byProvider,{claude:2,codex:1});assert.deepEqual(m.calls.durationMs,{count:2,total:1100,max:900});assert.deepEqual(m.cleanup,{terminated:3,treeVerified:1,notVerified:1,unknown:1});
+ assert.deepEqual(nodeTimings([],[]).executionMs,{count:0,avg:null,max:null},'nothing measured: null, not zero');
+});
 test('M3 a finished task records exactly one task_metrics event whose figures agree with the budget and the event log',async t=>{
  const r=arig(t,{nodes:[node('a'),node('b'),node('c')],delay:30,onNode:(g,cwd)=>w(cwd,g.replace('do ','')+'.txt')});const {id,done}=r.run();await done;
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);const m=r.events(id,'task_metrics');assert.equal(m.length,1);
  assert.equal(m[0].status,'COMPLETED');assert.equal(m[0].calls.counted,r.coordinator.budgetOf({id}).used());assert.equal(m[0].calls.byRole.plan,1);assert.equal(m[0].calls.byRole.node,3);assert.equal(m[0].calls.byRole.final,1);
- assert.equal(m[0].nodes.total,3);assert.equal(m[0].nodes.completed,3);assert.ok(m[0].concurrency.peak>=2,'three independent nodes ran in parallel');assert.ok(m[0].budget.calls.used===m[0].calls.counted);assert.equal(m[0].commit.committed,false);
+ assert.equal(m[0].nodes.total,3);assert.equal(m[0].nodes.completed,3);assert.equal(m[0].timings.executionMs.count,3);assert.ok(m[0].timings.queueWaitMs.count>=1);assert.equal(Object.values(m[0].calls.byProvider as Record<string,number>).reduce((a,b)=>a+b,0),m[0].calls.dispatched);assert.ok(m[0].concurrency.peak>=2,'three independent nodes ran in parallel');assert.ok(m[0].budget.calls.used===m[0].calls.counted);assert.equal(m[0].commit.committed,false);
 });
 test('M4 blocked and failed tasks also record metrics; a retry produces a new record and replaces the stale outcome (kept as lastOutcome)',async t=>{
  let fail=true;const r=arig(t,{nodes:[node('a',{scopes:['pkg']})],nodeCall:async(g,input)=>{if(fail){w(input.cwd,'pkg/x.py');throw Object.assign(new Error('Provider timeout; reconcile checkpoint before retry'),{termination:{containment:'unavailable',treeTerminated:false,basis:'none',path:'forced'}});}},onNode:(g,cwd)=>w(cwd,'pkg/y.py')});
