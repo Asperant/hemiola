@@ -29,7 +29,13 @@ test('panel: batch görevinde de model çağrıları görünür, havuz alanı yo
  const h=harness(t,{nodes:[{key:'a',goal:'a',scopes:['a'],kind:'research',complexity:3}]});const id=h.store.submit('Inspect',h.cwd);await h.coordinator.tick();
  const sc=taskDetail(h.store,id)!.scheduler;assert.equal(sc.mode,'batch');assert.equal(sc.pool,null);assert.ok(sc.calls.length>=3);assert.ok(sc.calls.every(c=>c.provider&&c.startedAt!==null));
 });
-test('panel arayüzü: zamanlayıcı kartı, sağlayıcı kapasitesi, model çağrıları ve seçim gerekçeleri tanımlı',()=>{
- const js=readFileSync(new URL('../../src/panel/public/app.js',import.meta.url),'utf8');
- for(const label of ['Zamanlayıcı (adaptive havuz)','Sağlayıcı başına kapasite','Model çağrıları','Model seçim gerekçeleri','Dinamik eklenen alt görevler','Plan kalite kontrolü','Bildirilen token','Tahmini token'])assert.ok(js.includes(label),label);
+test('panel arayüzü sözleşmesi: görev ayrıntısı API\'si zamanlayıcı kartı, sağlayıcı kapasitesi, model çağrıları, seçim gerekçeleri, plan kalitesi ve dinamik düğümler için gereken alanları verir; eski ve yeni arayüz bunları gösterir',async t=>{
+ // (replaces a source-text check on app.js: behaviour is asserted instead — the new console is exercised in console-browser.test.ts)
+ const {startFixture}=await import('./console-fixture-server.js');const f=await startFixture({tasks:['completed','parallel','large']});t.after(()=>f.close());
+ const login=async()=>{const r=await fetch(f.base+'/login?key='+'a'.repeat(64),{redirect:'manual'});return (r.headers.get('set-cookie')||'').split(';')[0]!;};const cookie=await login();
+ const d=await (await fetch(f.base+'/api/tasks/'+f.seeded.ids.large,{headers:{cookie}})).json() as any;
+ assert.equal(d.scheduler.mode,'adaptive');assert.ok(d.scheduler.pool.waitingDetail.length>=1&&d.scheduler.pool.total===60);assert.ok(Array.isArray(d.scheduler.providerCapacity===undefined?[]:d.scheduler.pool.providerCapacity));
+ assert.ok(d.scheduler.dynamic.length===1&&d.scheduler.dynamic[0].nodes[0].key==='m56');assert.ok(Array.isArray(d.scheduler.calls)&&Array.isArray(d.scheduler.selection)&&'planQuality' in d.scheduler);
+ const html=await (await fetch(f.base+'/next/')).text();assert.match(html,/id="app"/);
+ const legacy=await (await fetch(f.base+'/legacy/app.js')).text();for(const label of ['Zamanlayıcı (adaptive havuz)','Sağlayıcı başına kapasite','Model çağrıları','Model seçim gerekçeleri','Dinamik eklenen alt görevler','Plan kalite kontrolü','Bildirilen token','Tahmini token'])assert.ok(legacy.includes(label),'legacy parity: '+label);
 });

@@ -11,10 +11,12 @@ const QUEUED=['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'];const EXEC=['
 /** Buttons a task offers right now: [{id,label,tone,enabled,reason}]. Phones only get the safe pause. */
 export function taskActionList(task,width=window.innerWidth){
   const allow=actionsAllowed(width);const out=[];const s=task.status;const pc=task.pendingControl;
+  // Phones are monitoring-first: only the safe pause is offered; cancel / retry / resume are not even rendered (desktop only).
   if([...QUEUED,...EXEC].includes(s)&&!pc)out.push({id:'pause',label:'Duraklat',enabled:allow.pause});
-  if(s==='PAUSED')out.push({id:'resume',label:'Devam ettir',tone:'primary',enabled:allow.resume,reason:allow.resume?null:'Masaüstünden yapın'});
-  if(['BLOCKED','FAILED'].includes(s)){const r=task.retry;const ok=r&&r.allowed;out.push({id:'retry',label:'Yeniden dene',tone:ok?'primary':'',enabled:allow.retry&&!!ok,reason:!allow.retry?'Masaüstünden yapın':ok?null:(r&&r.reasons.map(x=>RETRY_REASON[x]).filter(Boolean).join(' '))||'Şu an yeniden denenemez'});}
-  if([...QUEUED,...EXEC,'PAUSED','BLOCKED'].includes(s)&&pc!=='cancel')out.push({id:'cancel',label:'İptal et',tone:'danger',enabled:allow.cancel,reason:allow.cancel?null:'Masaüstünden yapın'});
+  if(!allow.cancel)return out;
+  if(s==='PAUSED')out.push({id:'resume',label:'Devam ettir',tone:'primary',enabled:allow.resume});
+  if(['BLOCKED','FAILED'].includes(s)){const r=task.retry;const ok=r&&r.allowed;out.push({id:'retry',label:'Yeniden dene',tone:ok?'primary':'',enabled:!!ok,reason:ok?null:(r&&r.reasons.map(x=>RETRY_REASON[x]).filter(Boolean).join(' '))||'Şu an yeniden denenemez'});}
+  if([...QUEUED,...EXEC,'PAUSED','BLOCKED'].includes(s)&&pc!=='cancel')out.push({id:'cancel',label:'İptal et',tone:'danger',enabled:allow.cancel});
   return out;
 }
 const errMsg=e=>e&&e.message?e.message:String(e);

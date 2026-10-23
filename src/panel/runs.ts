@@ -102,29 +102,31 @@ const matches=(r:Run,f:RunFilter)=>(!f.provider||r.provider===f.provider)&&(!f.s
 
 /** Live + historical runs, newest first, cursor = first event id of the last returned run. Provider/status filters are applied after assembly (they are derived), with a bounded scan. */
 export function listRuns(store:Store,f:RunFilter,live:LiveCall[],base:Baseline,now:number):{items:Run[];next:string|null;scanned:number;truncated:boolean}{
- const limit=Math.min(Math.max(f.limit??50,1),200);const out:Run[]=[];const seen=new Set<string>();let scanned=0;let cursor=f.cursor&&f.cursor>0?f.cursor:Number.MAX_SAFE_INTEGER;let more=true;let lastFirst:number|null=null;
+ const limit=Math.min(Math.max(f.limit??50,1),200);const liveOut:Run[]=[];const hist:Run[]=[];const seen=new Set<string>();let scanned=0;let cursor=f.cursor&&f.cursor>0?f.cursor:Number.MAX_SAFE_INTEGER;let more=true;
  const liveMap=new Map(live.map(c=>[c.callId,c]));
- if(!f.cursor){// live runs always lead the first page
+ // Live runs always lead the FIRST page and do not count against `limit` (there are at most a few dozen; paging through them would hide in-flight work).
+ if(!f.cursor){
   const ids=live.filter(c=>!f.task||c.taskId===f.task).map(c=>c.callId);const {events,usage}=load(store,ids,f.usage!==false);
-  for(const c of live){if(f.task&&c.taskId!==f.task)continue;const r=assembleRun(c.callId,events.get(c.callId)??[],usage.get(c.callId)??[],c,base,now);if(!r.taskId)r.taskId=c.taskId;if(matches(r,f)){out.push(r);seen.add(r.callId);}}
+  for(const c of live){if(f.task&&c.taskId!==f.task)continue;const r=assembleRun(c.callId,events.get(c.callId)??[],usage.get(c.callId)??[],c,base,now);if(!r.taskId)r.taskId=c.taskId;if(matches(r,f)){liveOut.push(r);seen.add(r.callId);}}
  }
- while(out.length<limit+1&&more&&scanned<1500){
+ const batchSize=Math.max(60,limit*2);
+ while(hist.length<limit+1&&more&&scanned<1500){
   const args:any[]=[];let where=`type IN (${TYPES_SQL}) AND json_extract(payload,'$.callId') IS NOT NULL`;
   if(f.task){where+=' AND task_id=?';args.push(f.task);}
   let having='MIN(id)<?';args.push(cursor);
   if(f.since){having+=' AND MIN(created_at)>=?';args.push(f.since);}
-  const batch=store.db.prepare(`SELECT json_extract(payload,'$.callId') cid,MIN(id) first_id FROM events WHERE ${where} GROUP BY cid HAVING ${having} ORDER BY first_id DESC LIMIT ?`).all(...args,Math.max(60,limit*2)) as {cid:string;first_id:number}[];
+  const batch=store.db.prepare(`SELECT json_extract(payload,'$.callId') cid,MIN(id) first_id FROM events WHERE ${where} GROUP BY cid HAVING ${having} ORDER BY first_id DESC LIMIT ?`).all(...args,batchSize) as {cid:string;first_id:number}[];
   if(!batch.length){more=false;break;}
-  scanned+=batch.length;const cids=batch.map(b=>b.cid);const {events,usage}=load(store,cids,f.usage!==false);
-  for(const b of batch){cursor=b.first_id;lastFirst=b.first_id;if(seen.has(b.cid))continue;
+  scanned+=batch.length;const {events,usage}=load(store,batch.map(b=>b.cid),f.usage!==false);
+  for(const b of batch){cursor=b.first_id;if(seen.has(b.cid))continue;
    const r=assembleRun(b.cid,events.get(b.cid)??[],usage.get(b.cid)??[],liveMap.get(b.cid),base,now);seen.add(b.cid);
-   if(matches(r,f)){out.push({...r,_first:b.first_id} as any);if(out.length>limit)break;}}
-  if(batch.length<Math.max(60,limit*2))more=false;
+   if(matches(r,f)){(r as any)._first=b.first_id;hist.push(r);if(hist.length>limit)break;}}
+  if(batch.length<batchSize)more=false;
  }
- const page=out.slice(0,limit);const hasMore=out.length>limit||(more&&scanned>=1500);
- const lastRun:any=page.at(-1);const next=hasMore&&lastRun&&lastRun._first?String(lastRun._first):hasMore&&lastFirst!==null?String(lastFirst):null;
+ const page=hist.slice(0,limit);const hasMore=hist.length>limit||(more&&scanned>=1500);
+ const lastRun:any=page.at(-1);const next=hasMore&&lastRun?String(lastRun._first):hasMore?String(cursor):null;
  for(const r of page)delete (r as any)._first;
- return {items:page,next,scanned,truncated:scanned>=1500&&hasMore};
+ return {items:[...liveOut,...page],next,scanned,truncated:scanned>=1500&&hasMore};
 }
 export function getRun(store:Store,callId:string,live:LiveCall[],base:Baseline,now:number):Run|null{
  const {events,usage}=load(store,[callId],true);const evs=events.get(callId)??[];const lv=live.find(c=>c.callId===callId);

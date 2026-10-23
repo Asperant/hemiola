@@ -74,3 +74,4 @@ main#main{grid-area:main;min-width:0;padding:var(--s-6) var(--s-7) var(--s-8);ou
  .desktop-only{display:none!important}
 }
 @media (min-width:768px){.mobile-only{display:none!important}}
+.noscript{padding:24px}

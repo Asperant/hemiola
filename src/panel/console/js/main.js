@@ -95,16 +95,16 @@ function route(){
   page.route=r;
   if(key===prevKey&&page.view===view&&prev&&prev.id===r.id&&prev.tab===r.tab&&sameQuery(prev,r)){syncDrawer(false);paintShell();return;}
   const samePage=key===prevKey&&page.view===view&&page.model;
-  page.view=view;page.key=key;
+  page.view=view;page.key=key;const firstRoute=prevKey===null;
   if(!samePage){page.model=null;patch(viewEl,h('div',{'data-k':'page'},view.skeleton?view.skeleton(r):skeleton(6)));
-    document.title=(ROUTE_TITLE[r.route]||'Overview')+' · AI Orchestrator';const live=$('#live');if(live)live.textContent='Sayfa: '+(ROUTE_TITLE[r.route]||'Overview');$('#main').focus({preventScroll:true});window.scrollTo(0,0);}
+    document.title=(ROUTE_TITLE[r.route]||'Overview')+' · AI Orchestrator';const live=$('#live');if(live)live.textContent='Sayfa: '+(ROUTE_TITLE[r.route]||'Overview');if(!firstRoute)$('#main').focus({preventScroll:true});window.scrollTo(0,0);}
   else paint();
   paintShell();load(!!samePage);syncDrawer(false);
 }
 
 // ---------- global state: attention, build ----------
 async function loadAttention(){try{const r=await api.get('/api/attention');set({attention:{items:r.items,loaded:true}});if(page.drawerKey==='attention:all')syncDrawer(false);}catch(e){if(e.code==='auth')return;}}
-async function loadBuild(){try{const s=await api.get('/api/system');build=s.build;if(!state.res)set({res:{worker:s.worker.health,calls:[],resources:null,sched:null}});paintShell();}catch{/* optional */}}
+async function loadBuild(){try{const s=await api.get('/api/system');build=s.build;if(!state.res)set({res:{worker:s.worker.health,calls:null,resources:null,sched:null}});paintShell();}catch{/* optional */}}
 
 // ---------- delegated interaction ----------
 const cycle=(cur,order)=>order[(order.indexOf(cur)+1)%order.length];

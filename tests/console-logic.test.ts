@@ -1,0 +1,139 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,readdirSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {schema} from '../config/schema.js';
+import {KNOWN_TYPES} from '../src/panel/event-catalog.js';
+
+const SOURCE=resolve(fileURLToPath(new URL('../..',import.meta.url)));
+const JS=join(SOURCE,'src/panel/console/js');
+const load=(p:string)=>import(pathToFileURL(join(JS,p)).href) as Promise<any>;
+const walk=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?(['public','console'].includes(e.name)?[]:walk(join(dir,e.name))):e.name.endsWith('.ts')?[join(dir,e.name)]:[]);
+
+test('Turkish dictionaries are complete: every StopCode, every emitted event type, every config key',async()=>{
+ const i18n=await load('core/i18n.js');const cat=await load('core/settings-catalog.js');
+ const errors=readFileSync(join(SOURCE,'src/errors.ts'),'utf8');const union=errors.slice(errors.indexOf('export type StopCode='),errors.indexOf('export type StopFacts'));
+ const codes=[...union.matchAll(/'([a-z_]+)'/g)].map(m=>m[1]!);assert.ok(codes.length>=25);
+ for(const c of codes){assert.ok(i18n.STOP[c],'missing stop code text: '+c);const x=i18n.STOP[c];assert.ok(x.title&&x.explain&&x.action,c);}
+ assert.equal(i18n.stopInfo('never_seen').tone,'unk','unknown codes degrade to an honest "no reason recorded"');
+ // event types emitted anywhere in src/ (excluding the panel UI) must be classified on the server AND have a Turkish label
+ const emitted=new Set<string>();for(const f of walk(join(SOURCE,'src')))for(const m of readFileSync(f,'utf8').matchAll(/\.event\([^,)]+,\s*'([A-Za-z_]+)'/g))emitted.add(m[1]!);
+ for(const st of ['READY','RUNNING','RECOVERING','PAUSED','COMPLETED','FAILED','CANCELLED','BLOCKED','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'])emitted.add(st);
+ assert.ok(emitted.size>70);
+ for(const ty of emitted){assert.ok(KNOWN_TYPES.includes(ty),'event type not in the server catalog: '+ty);assert.ok(i18n.EVENT_LABEL[ty],'event type without Turkish label: '+ty);}
+ // config catalogue covers exactly the schema keys, each once, each with a label and a valid kind
+ const keys=Object.keys((schema as any).shape);const cc=cat.CATALOG.map((e:any)=>e.key);
+ assert.deepEqual([...cc].sort(),[...keys].sort(),'catalogue and config/schema.ts must list the same keys');assert.equal(new Set(cc).size,cc.length);
+ for(const e of cat.CATALOG){assert.ok(e.label&&e.desc&&e.effect,e.key);assert.ok(['sys','file','secure'].includes(e.kind),e.key);assert.ok(cat.GROUPS.some((g:any)=>g[0]===e.group),e.key);}
+ // security-sensitive keys are never offered for editing
+ for(const k of ['sandboxMode','sandboxReadOnlyPaths','sandboxBwrapPath','processContainment','verificationIsolation','verificationReadOnlyPaths','verification','providerContract','resultContract'])assert.equal(cat.CATALOG.find((e:any)=>e.key===k).kind,'secure',k);
+ assert.deepEqual(cat.CATALOG.filter((e:any)=>e.kind==='sys').map((e:any)=>e.key).sort(),['adaptiveMaxAgents','schedulerMode']);
+});
+
+test('design tokens meet WCAG AA contrast in light and dark themes',()=>{
+ const css=readFileSync(join(SOURCE,'src/panel/console/css/tokens.css'),'utf8');
+ const block=(re:RegExp)=>{const m=re.exec(css);assert.ok(m);return Object.fromEntries([...m[1]!.matchAll(/--([a-z0-9-]+):(#[0-9a-fA-F]{6})\b/g)].map(x=>[x[1]!,x[2]!]));};
+ const light=block(/^:root\{([\s\S]*?)\n\}/m);const dark=block(/:root\[data-theme="dark"\]\{([\s\S]*?)\n\}/);
+ const lum=(h:string)=>{const c=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=.03928?v/12.92:((v+.055)/1.055)**2.4);return .2126*c[0]!+.7152*c[1]!+.0722*c[2]!;};
+ const ratio=(a:string,b:string)=>{const [x,y]=[lum(a),lum(b)].sort((p,q)=>q-p);return (x!+.05)/(y!+.05);};
+ for(const [name,t] of [['light',light],['dark',dark]] as const){
+  const check=(fg:string,bg:string,min=4.5)=>{const r=ratio(t[fg]!,t[bg]!);assert.ok(r>=min,`${name}: ${fg} on ${bg} = ${r.toFixed(2)} (< ${min})`);};
+  for(const bg of ['bg','surface','surface-2','surface-3']){check('text',bg);check('text-2',bg);}
+  check('text-3','surface');check('text-3','bg');
+  for(const s of ['ok','warn','bad','info','unk']){check(s,'surface');check(s,'bg');check(s,s+'-bg');}
+  check('accent','surface');check('accent','bg');check('accent','accent-bg');check('accent-text','accent');check('text-inverse','bad');check('text-inverse','text');
+  check('control-border','surface',3);check('control-border','bg',3);// UI component boundaries (inputs, buttons) need 3:1
+ }
+});
+
+test('router: deep links round-trip (route, id, tab, query incl. drawer); unknown routes fall back to overview',async()=>{
+ const r=await load('core/router.js');
+ const p=r.parseHash('#/tasks/abc-123/dag?drawer=node%3Abuild&view=table');assert.deepEqual([p.route,p.id,p.tab,p.query.drawer,p.query.view],['tasks','abc-123','dag','node:build','table']);
+ assert.equal(r.buildHash(p),'#/tasks/abc-123/dag?drawer=node%3Abuild&view=table');
+ const run=r.parseHash('#/runs/'+encodeURIComponent('t:node:u-1'));assert.equal(run.id,'t:node:u-1');assert.equal(r.buildHash({route:'runs',id:'t:node:u-1'}),'#/runs/t%3Anode%3Au-1');
+ assert.equal(r.parseHash('#/providers/claude').id,'claude');assert.equal(r.parseHash('#/nowhere').route,'overview');assert.equal(r.parseHash('').route,'overview');
+ assert.deepEqual(r.drawerOf(r.parseHash('#/security?drawer=event:42')),{kind:'event',key:'42'});assert.equal(r.drawerOf(r.parseHash('#/security')),null);
+ const proj=r.parseHash('#/projects/'+encodeURIComponent('/home/u/my proj'));assert.equal(proj.id,'/home/u/my proj');
+ assert.equal(r.parseHash(r.buildHash({route:'events',query:{category:'security,git',severity:'error'}})).query.category,'security,git');
+});
+
+test('decision band: BLOCKED/FAILED never read as retryable by default; each hazard is stated; success is not overstated',async()=>{
+ const L=await load('core/logic.js');
+ const base={status:'BLOCKED',nodes:[],pendingControl:null};
+ let d=L.decisionFor({...base,outcome:{code:'budget_exhausted',retrySafe:true,reconcilable:null,cleanupVerified:null,userInputRequired:true,completedNodes:[],remainingNodes:[],partialNodes:[],files:[]},retry:{allowed:false,level:'blocked',requires:[],reasons:['budget_exhausted']}},null);
+ assert.equal(d.title,'Görev bütçesi tükendi');assert.match(d.lines.join(' '),/Yeniden deneme kapalı/);assert.match(d.lines.join(' '),/yeni görev olarak başlatabilirsiniz/);assert.ok(d.facts.find((f:any)=>f.k==='Güvenle yeniden denenebilir').v==='evet');
+ d=L.decisionFor({...base,outcome:{code:'stalled',retrySafe:false,reconcilable:false,cleanupVerified:false,userInputRequired:false,completedNodes:['a'],remainingNodes:['b'],partialNodes:['b'],files:[{path:'x',change:'modified'}]},blocked:{reason:'stalled',effects:true},retry:{allowed:true,level:'caution',requires:['cleanup','reconcile'],reasons:['cleanup_not_verified','partial_work']}},null);
+ assert.equal(d.tone,'bad');const f=Object.fromEntries(d.facts.map((x:any)=>[x.k,x]));assert.equal(f['Süreç kapanışı'].v,'DOĞRULANAMADI');assert.equal(f['Süreç kapanışı'].tone,'bad');assert.equal(f['Dosyalar uzlaştırılabilir'].v,'hayır');assert.equal(f['Kısmi (yarım) düğüm'].v,'1');assert.ok(f['Dosya etkisi']);assert.match(d.lines.join(' '),/onay gerekir/);
+ d=L.decisionFor({...base,error:'old failure'},null);assert.equal(d.legacy,true);assert.match(d.title,/Neden kaydı yok/);assert.equal(d.raw,'old failure');
+ d=L.decisionFor({status:'BLOCKED',nodes:[],outcome:{code:'clarification_requested',retrySafe:true,userInputRequired:true,completedNodes:[],remainingNodes:[],partialNodes:[],files:[]},blocked:{reason:'clarification_requested',question:'Which db?',options:['pg','sqlite']},retry:{allowed:true,level:'safe',requires:[],reasons:[]}},null);assert.deepEqual(d.question,{text:'Which db?',options:['pg','sqlite']});
+ d=L.decisionFor({status:'COMPLETED',validated:false,commit:null,commitWithheld:{reasons:['x'],files:[]},nodes:[]},null);assert.equal(d.tone,'warn');assert.match(d.title,/commit tutuldu/);assert.match(d.lines.join(' '),/doğrulanmış sayılmaz/);
+ d=L.decisionFor({status:'COMPLETED',validated:true,commit:'a3d84472acb8',nodes:[]},null);assert.equal(d.tone,'ok');
+ d=L.decisionFor({status:'RUNNING',nodes:[],pendingControl:'cancel'},{effective:{code:'cancelling'}});assert.match(d.lines.join(' '),/yalnızca worker onaylayınca/);
+ d=L.decisionFor({status:'RUNNING',nodes:[]},{effective:{code:'worker_unavailable'}});assert.equal(d.tone,'bad');assert.match(d.lines.join(' '),/canlı bir durum değildir/);
+ d=L.decisionFor({status:'WAITING_FOR_QUOTA',nodes:[],waitReason:'English backend text',nextAt:null},null);assert.ok(!d.lines.join(' ').includes('English backend text'),'English backend reason is not shown as primary text');assert.equal(d.raw,'English backend text');
+});
+
+test('phase strip shows real phases, never a percentage; node counts are real',async()=>{
+ const L=await load('core/logic.js');
+ const st=(o:any)=>L.phaseStrip({status:'RUNNING',nodes:[],...o}).map((p:any)=>p.state).join(',');
+ assert.equal(st({phase:'planning'}),'cur,todo,todo,todo');assert.equal(st({phase:'x',nodes:[{}]}),'done,cur,todo,todo');assert.equal(st({phase:'verification',nodes:[{}]}),'done,done,cur,todo');assert.equal(st({status:'COMPLETED',phase:'done',nodes:[{}]}),'done,done,done,done');
+ assert.equal(st({status:'BLOCKED',phase:'verification',nodes:[{}]}),'done,done,fail,todo');
+ assert.deepEqual(L.nodeCounts([{status:'COMPLETED'},{status:'RUNNING'},{status:'READY'}]),{done:1,running:1,total:3});
+});
+
+test('DAG layout: layered, non-overlapping, cycle-safe, 60+ nodes; critical path is flagged as an estimate unless fully measured',async()=>{
+ const L=await load('core/logic.js');
+ const mk=(n:number)=>Array.from({length:n},(_,i)=>({key:'n'+i,dependsOn:i<3?[]:['n'+Math.floor(i/3),...(i%5===0?['n'+(i-2)]:[])].filter((d,j,a)=>d!=='n'+i&&a.indexOf(d)===j),status:i<40?'COMPLETED':'READY',complexity:1+i%4}));
+ for(const n of [1,7,60,120]){const nodes=mk(n);const lay=L.dagLayout(nodes);assert.equal(lay.pos.size,n);
+  const boxes=[...lay.pos.values()];for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){const a=boxes[i],b=boxes[j];assert.ok(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y,'overlap '+i+','+j);}
+  for(const nd of nodes)for(const d of nd.dependsOn)assert.ok(lay.pos.get(d).layer<lay.pos.get(nd.key).layer,'dependency precedes dependent');
+  assert.ok(lay.edges.length>=(n>3?n-3:0));}
+ const cyc=L.dagLayout([{key:'a',dependsOn:['b']},{key:'b',dependsOn:['a']},{key:'c',dependsOn:['zzz']}]);assert.equal(cyc.pos.size,3,'a cycle or a dangling dependency never hangs or throws');
+ const nodes=[{key:'a',dependsOn:[],status:'COMPLETED',complexity:1},{key:'b',dependsOn:['a'],status:'READY',complexity:2},{key:'c',dependsOn:['a'],status:'READY',complexity:5},{key:'d',dependsOn:['b','c'],status:'READY',complexity:1}];
+ const cp=L.criticalPath(nodes,(k:string)=>k==='a'?1000:undefined);assert.deepEqual(cp.path,['a','c','d']);assert.equal(cp.estimated,true);assert.equal(cp.totalMs,1000+100000+20000);
+ const done=nodes.map(n=>({...n,status:'COMPLETED'}));assert.equal(L.criticalPath(done,()=>5000).estimated,false,'all durations measured: not an estimate');
+});
+
+test('Gantt layout: lanes by node, peak concurrency, live bars end at now, unplaced runs are reported, lead-in wait is kept',async()=>{
+ const L=await load('core/logic.js');const now=100_000;
+ const r=(o:any)=>({callId:Math.random().toString(),role:'node',protection:{level:'unknown'},...o});
+ const g=L.ganttLayout([r({node:'plan',role:'plan',startedAt:0,endedAt:10_000,reservedAt:-50}),r({node:'a',startedAt:12_000,endedAt:60_000}),r({node:'b',startedAt:13_000,endedAt:50_000}),r({node:'c',startedAt:14_000,live:true,endedAt:null}),r({node:'x',startedAt:null,reservedAt:null})],now);
+ assert.equal(g.lanes[0].key,'plan');assert.equal(g.peak,3);assert.equal(g.t1,100_000,'axis reaches "now" because a live bar is open');assert.equal(g.unplaced.length,1);assert.equal(g.t0,-50);assert.equal(L.ganttLayout([],now).empty,true);
+});
+
+test('protection badge data, list protection summary, saved views, mobile gating, quota tone',async()=>{
+ const L=await load('core/logic.js');const I=await load('core/i18n.js');
+ assert.equal(L.listProtection({calls:0,sandbox:0,containmentOnly:0}),null);assert.equal(L.listProtection({calls:6,sandbox:6,containmentOnly:0}).level,'sandbox_proven');assert.equal(L.listProtection({calls:6,sandbox:2,containmentOnly:1}).level,'mixed');assert.equal(L.listProtection({calls:3,sandbox:0,containmentOnly:3}).level,'containment_only');assert.equal(L.listProtection({calls:3,sandbox:0,containmentOnly:0}).level,'unknown');
+ for(const k of ['sandbox_proven','containment_only','unprotected','unknown','not_run','mixed']){const p=I.protection(k);assert.ok(p.label&&p.short&&p.explain&&p.icon&&p.tone,k);}
+ assert.equal(I.protection('unknown').tone,'unk','unknown protection is not rendered as unprotected');
+ assert.deepEqual(L.savedViewParams('blocked'),{statuses:'BLOCKED'});assert.equal(L.savedViewParams('today',new Date('2026-10-23T15:00:00').getTime()).since,new Date('2026-10-23T00:00:00').getTime());assert.deepEqual(L.savedViewParams('all'),{});
+ assert.deepEqual(L.actionsAllowed(390),{pause:true,resume:false,cancel:false,retry:false,newTask:false,settings:false},'phones: only the safe pause');
+ assert.equal(L.actionsAllowed(1000).settings,false);assert.equal(L.actionsAllowed(1440).settings,true);assert.equal(L.actionsAllowed(1000).cancel,true);
+ assert.equal(L.quotaTone({state:'unknown',remaining:null}),'unk');assert.equal(L.quotaTone({state:'fresh',remaining:3}),'bad');assert.equal(L.quotaTone({state:'stale',remaining:80}),'warn');assert.equal(L.quotaTone({state:'fresh',remaining:50}),'ok');
+ const dis=new Set(['b']);assert.deepEqual(L.visibleAttention([{id:'a'},{id:'b'}],dis),{shown:[{id:'a'}],hidden:1});
+});
+
+test('formatting: unknown stays a dash, durations and relative times are stable, long paths keep the project visible',async()=>{
+ const F=await load('core/format.js');
+ assert.equal(F.fmtDur(null),'—');assert.equal(F.fmtDur(5000),'5 sn');assert.equal(F.fmtDur(125_000),'2:05');assert.equal(F.fmtClock(3_725_000),'1:02:05');assert.equal(F.fmtPct(null),'—');assert.equal(F.fmtPct(37.456,1),'%37,5');assert.equal(F.fmtNum(null),'—');
+ assert.equal(F.fmtAgo(1000,1000),'şimdi');assert.equal(F.fmtAgo(0,125_000),'2 dk önce');assert.equal(F.fmtUntil(1000,1000),'şimdi');assert.equal(F.fmtUntil(90_000+1000,1000),'1:30');
+ const long='/home/user/ai-orchestrator-scenarios/wearable-full-20261021-134357';const m=F.midTrunc(long,40);assert.equal(m.length,40);assert.ok(m.endsWith('wearable-full-20261021-134357')||m.endsWith('20261021-134357'));assert.equal(F.midTrunc('/a/b',40),'/a/b');
+ assert.equal(F.baseName('/x/y/z/'),'z');assert.equal(F.firstLine('\n\n  hello\nworld'),'  hello');assert.equal(F.shortId('0123456789'),'01234567');
+});
+
+test('attention texts and event briefs never print raw backend English as the primary line',async()=>{
+ const I=await load('core/i18n.js');
+ const t=I.attentionText({kind:'blocked',params:{code:'budget_exhausted',userInputRequired:true,title:'Do X'}});assert.match(t.title,/^Karar gerekiyor: Görev bütçesi tükendi$/);assert.match(t.detail,/Do X/);
+ assert.match(I.attentionText({kind:'quota_untrusted',provider:'codex',params:{state:'stale'}}).title,/Codex kota verisi eski/);
+ assert.match(I.attentionText({kind:'worker',params:{state:'offline'}}).detail,/canlı değildir/);
+ assert.equal(I.eventBrief({type:'provider_error',payload:{provider:'codex',kind:'transient',error:'Our servers are experiencing high traffic'}}),'Codex: transient');
+ assert.match(I.eventBrief({type:'worker_containment',payload:{provider:'codex',state:'stopped',termination:{treeTerminated:false}}}),/DOĞRULANAMADI/);
+ assert.match(I.eventBrief({type:'model_call',payload:{provider:'claude',model:'sonnet',outcome:'completed',durationMs:4200}}),/Claude · sonnet · tamam · 4 sn/);
+});
+
+test('DOM morphing preserves open <details>, form state and scroll; applies minimal updates; keyed lists reorder without recreating nodes (browser-free check of the algorithm contract)',async()=>{
+ // the DOM-bound behaviour is exercised in the browser tests; here we assert the module's contract surface
+ const M=await load('core/morph.js');assert.equal(typeof M.patch,'function');assert.equal(typeof M.morphChildren,'function');assert.equal(typeof M.markReady,'function');
+ const src=readFileSync(join(JS,'core/morph.js'),'utf8');assert.match(src,/cssText/,'style is synchronised through the CSSOM (CSP)');assert.match(src,/DETAILS/,'open state of <details> is preserved');assert.match(src,/activeElement/,'a focused input is never overwritten');
+});

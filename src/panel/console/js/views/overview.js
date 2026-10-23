@@ -24,7 +24,7 @@ export default {
     const st=ctx.state;const res=st.res;const now=ctx.serverNow();
     const sys=m.system.ok?m.system.data:null;const ov=m.overview.ok?m.overview.data:null;
     const workerH=(res&&res.worker)||(sys&&sys.worker.health)||null;const alive=workerH&&workerH.canProgress;
-    const calls=res?res.calls:(m.worker.ok?m.worker.data.activity.calls:[]);
+    const calls=(res&&res.calls)||(m.worker.ok?m.worker.data.activity.calls:[]);
     const protBy=new Map((m.runs.ok?m.runs.data.items:[]).map(r=>[r.callId,r]));
     const sch=sys&&sys.scheduler.worker;const cap=sch&&sch.capacity;
     return h('div',{class:'stack',style:{gap:'var(--gap)'}},

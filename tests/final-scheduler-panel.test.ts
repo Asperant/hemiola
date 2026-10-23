@@ -156,15 +156,19 @@ test("E8 Coordinator.schedulerStatus(): adaptifte yüklü mod/tavan + faktörlü
 });
 test('E8 schedulerStatus(): CPU ölçülemiyorsa kapasite "bilinmiyor" der, baskı gibi göstermez; kullanıcı kapatması ayrı bayrak',async t=>{
  const r=arig(t,{res:{cpuRatio:1,cpuState:'unavailable'} as any});
- const s=r.coordinator.schedulerStatus() as any;assert.equal(s.capacity.limiting,'unknown-resources');assert.match(s.capacity.reason,/could not be measured/);assert.equal(s.capacity.factors.cpu.state,'unavailable');
+ const s=r.coordinator.schedulerStatus() as any;assert.equal(s.capacity.factors.counters.ready,null,'the idle probe\'s assumed demand is not a queue length');assert.equal(s.capacity.factors.counters.readyAssumed,64);assert.equal(s.capacity.limiting,'unknown-resources');assert.match(s.capacity.reason,/could not be measured/);assert.equal(s.capacity.factors.cpu.state,'unavailable');
  r.store.setProvider('codex',{...r.store.provider('codex'),disabledByUser:true});
  const s2=r.coordinator.schedulerStatus() as any;assert.equal(s2.providers.find((p:any)=>p.provider==='codex').userDisabled,true);assert.equal(s2.providers.find((p:any)=>p.provider==='claude').userDisabled,false);
  assert.equal(s2.providerCapacity.find((p:any)=>p.provider==='codex').status,'disabled_by_user');
 });
 
-test('E9 arayüz: Zamanlayıcı ekranı ve gezinme bağlantısı tanımlı; sunucu metni asla HTML olarak yorumlanmaz; kullanıcı-kapatması ve geçici durum ayrı etiketli; kota bilinmiyorsa BİLİNMİYOR',()=>{
- const app=readFileSync(join(source,'src/panel/public/app.js'),'utf8'),html=readFileSync(join(source,'src/panel/public/index.html'),'utf8');
- assert.match(html,/data-r="scheduler"/);assert.match(app,/views\.scheduler=async/);assert.match(app,/\/api\/scheduler/);
- assert.doesNotMatch(app,/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
- assert.match(app,/kullanıcı tarafından KAPATILDI/);assert.match(app,/geçici/);assert.match(app,/BİLİNMİYOR/);assert.match(app,/Otomatik kapasite/);assert.match(app,/confirm\(/,'a restart is confirmed by the user');
+test('E9 arayüz: Zamanlayıcı/System ekranı API sözleşmesiyle çalışır; kullanıcı-kapatması ve geçici durum ayrı alanlar; kota bilinmiyorsa null (BİLİNMİYOR); sunucu metni asla HTML olarak yorumlanmaz (eski ve yeni arayüz)',async t=>{
+ // behaviour/contract instead of source-text matching of app.js (the console's own behaviour is covered in console-browser.test.ts)
+ const {startFixture}=await import('./console-fixture-server.js');const f=await startFixture({tasks:['completed'],quota:'unknown'});t.after(()=>f.close());
+ const r=await fetch(f.base+'/login?key='+'a'.repeat(64),{redirect:'manual'});const cookie=(r.headers.get('set-cookie')||'').split(';')[0]!;
+ const sch=await (await fetch(f.base+'/api/scheduler',{headers:{cookie}})).json() as any;
+ assert.equal(sch.configured.mode,'adaptive');assert.ok(sch.providers.every((p:any)=>'userDisabled' in p&&'temporarilyExhausted' in p),'user-disabled and temporary exhaustion are separate fields');
+ assert.ok(sch.providers.every((p:any)=>p.quota.fiveHourRemaining===null||p.quota.state!=='unknown'),'unknown quota is null, never a number');assert.equal(sch.safety.blocked,false);
+ for(const rel of ['src/panel/public/app.js','src/panel/public/index.html'])assert.doesNotMatch(readFileSync(join(source,rel),'utf8'),/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
+ const app=readFileSync(join(source,'src/panel/public/app.js'),'utf8');assert.match(app,/kullanıcı tarafından KAPATILDI/);assert.match(app,/BİLİNMİYOR/);assert.match(app,/Otomatik kapasite/);assert.match(app,/confirm\(/,'legacy: a restart is confirmed by the user');
 });

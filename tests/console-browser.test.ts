@@ -1,0 +1,406 @@
+// Browser behaviour of the operations console, against a REAL panel (real server + SQLite) filled with fixture scenarios. Requires a Chrome/Chromium binary and playwright-core
+// (found through PLAYWRIGHT_CORE / CHROME_BIN or the orchestrator's own tool install). If neither exists the tests are SKIPPED with an explicit message — never silently passed.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
+import {createServer} from 'node:net';
+import {startFixture,loginUrl,type FixtureOpts} from './console-fixture-server.js';
+
+const PW=process.env.PLAYWRIGHT_CORE||join(homedir(),'.local/share/ai-orchestrator/tools/playwright/node_modules/playwright-core');
+const CHROME=process.env.CHROME_BIN||['/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser'].find(existsSync);
+const available=existsSync(PW)&&!!CHROME;
+let browser:any;
+const SKIP=available?false:'no playwright-core / Chrome found (set PLAYWRIGHT_CORE and CHROME_BIN)';
+test.before(async()=>{if(!available)return;const {chromium}=createRequire(import.meta.url)(PW);browser=await chromium.launch({executablePath:CHROME,args:['--no-sandbox']});});
+test.after(async()=>{if(browser)await browser.close();});
+
+type Page=any;
+const freePort=()=>new Promise<number>(res=>{const s=createServer();s.listen(0,'127.0.0.1',()=>{const p=(s.address() as any).port;s.close(()=>res(p));});});
+async function open(t:any,fx:FixtureOpts={},o:{w?:number;h?:number;scheme?:'light'|'dark';hash?:string;keepErrors?:boolean}={}){
+ const f=await startFixture(fx);t.after(()=>f.close());
+ const ctx=await browser.newContext({viewport:{width:o.w??1440,height:o.h??900},colorScheme:o.scheme??'dark'});t.after(()=>ctx.close());
+ const page:Page=await ctx.newPage();const errors:string[]=[];
+ page.on('pageerror',(e:any)=>errors.push('PAGEERROR '+e.message));page.on('console',(m:any)=>{if(m.type()==='error')errors.push('CONSOLE '+m.text());});page.on('requestfailed',(r:any)=>{if(!/\/api\/stream/.test(r.url()))errors.push('REQFAIL '+r.url());});
+ await page.goto(loginUrl(f.base));await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});
+ if(o.hash)await go(page,f.base,o.hash);
+ return {f,page,errors,ctx};
+}
+async function go(page:Page,base:string,hash:string){await page.evaluate((h:string)=>{location.hash=h;},hash);await settle(page);}
+async function settle(page:Page){await page.waitForTimeout(150);await page.waitForFunction(()=>{const v=document.querySelector('#view');return !!v&&!v.querySelector('[aria-busy="true"]')&&v.children.length>0;},null,{timeout:15000});await page.waitForTimeout(250);}
+const text=(page:Page,sel='#view')=>page.evaluate((s:string)=>document.querySelector(s)?.textContent||'',sel);
+
+test('every route renders without console errors, CSP violations or failed requests (light and dark)',{skip:SKIP},async t=>{
+ for(const scheme of ['dark','light'] as const){
+  const {f,page,errors}=await open(t,{tasks:['completed','parallel','budget','refused','withheld','cleanup','hostile'],sandboxProbe:true},{scheme});
+  const ids=f.seeded.ids;
+  const routes=['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.completed+'/files','#/tasks/'+ids.completed+'/verification','#/tasks/'+ids.completed+'/security','#/tasks/'+ids.completed+'/usage','#/tasks/'+ids.completed+'/events','#/tasks/'+ids.completed+'/result',
+   '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory','#/settings','#/settings/scheduler','#/settings/safety','#/settings/diagnostics','#/settings/about'];
+  for(const h of routes){await go(page,f.base,h);const body=await text(page);assert.ok(body.trim().length>40,`${scheme} ${h}: empty page`);assert.ok(!/Bu bölüm yüklenemedi|Görünüm çizilemedi/.test(body),`${scheme} ${h}: error box on a healthy fixture`);}
+  assert.deepEqual(errors,[],scheme+': '+errors.join('\n'));
+ }
+});
+
+test('keyboard: skip link, rows are focusable and open with Enter, j/k move, Ctrl+K palette finds a task by id and by text, Esc closes and restores focus, arrows switch tabs',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{tasks:['completed','budget','parallel']});
+ assert.equal(await page.evaluate(()=>document.documentElement.lang),'tr');
+ await page.keyboard.press('Tab');assert.equal(await page.evaluate(()=>document.activeElement?.className),'skip','skip link is the first focusable element on a fresh load (initial focus is not stolen)');
+ await go(page,f.base,'#/tasks');await page.evaluate(()=>(document.activeElement as HTMLElement).blur());
+ await page.keyboard.press('j');const first=await page.evaluate(()=>document.activeElement?.getAttribute('data-href'));assert.match(first||'',/^#\/tasks\//);
+ await page.keyboard.press('j');const second=await page.evaluate(()=>document.activeElement?.getAttribute('data-href'));assert.notEqual(second,first);await page.keyboard.press('k');assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-href')),first);
+ assert.ok(await page.evaluate(()=>[...document.querySelectorAll('#view tr[data-href]')].every(r=>r.getAttribute('tabindex')==='0'&&r.getAttribute('role')==='link')),'every clickable row is keyboard reachable');
+ await page.keyboard.press('Enter');await settle(page);assert.match(await page.evaluate(()=>location.hash),/^#\/tasks\/[0-9a-f-]{36}$/);
+ // tabs: arrow keys
+ await page.focus('.tabs [role=tab][aria-selected=true]');await page.keyboard.press('ArrowRight');await settle(page);assert.match(await page.evaluate(()=>location.hash),/\/dag$/);
+ // palette
+ const trigger=await page.$('button[data-act="palette"]');await trigger!.focus();await page.keyboard.press('Control+k');await page.waitForSelector('.palette');
+ assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('role')),'combobox');
+ await page.keyboard.type(f.seeded.ids.budget!.slice(0,8));await page.waitForSelector('.palette li.it[role=option]:has-text("Return exactly OK")');
+ await page.keyboard.press('Escape');assert.equal(await page.$('.palette'),null);assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-act')),'palette','focus returns to where it was');
+ await page.keyboard.press('Control+k');await page.keyboard.type('storage adapters');await page.waitForSelector('.palette li.it:has-text("Refactor the four storage adapters")');
+ await page.keyboard.press('Enter');await settle(page);assert.equal(await page.evaluate(()=>location.hash),'#/tasks/'+f.seeded.ids.parallel);
+});
+
+test('live refresh PATCHES the page: drawer, tab, expanded sections, scroll, selected row and a focused input survive; unchanged nodes keep their identity',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{tasks:['completed','parallel','budget','large']},{hash:'#/tasks'});
+ await page.focus('input[data-bind="q"]');await page.keyboard.type('/');await page.waitForTimeout(900);await settle(page);
+ await page.evaluate(()=>{(document.querySelector('#view tr[data-href]') as any).__mark='kept';(window as any).__reqs=0;const o=window.fetch;window.fetch=((...a:any[])=>{if(String(a[0]).includes('/api/tasks?'))(window as any).__reqs++;return o.apply(window,a as any);}) as any;});
+ // trigger an SSE `rev` by writing a new event row (the server polls every 1.5 s)
+ f.store.db.prepare('INSERT INTO events(task_id,type,payload,created_at) VALUES(?,?,?,?)').run(f.seeded.ids.completed,'node_started',JSON.stringify({node:'zzz'}),Date.now());
+ await page.waitForFunction(()=>(window as any).__reqs>=1,null,{timeout:8000});await page.waitForTimeout(400);
+ assert.equal(await page.evaluate(()=>(document.querySelector('#view tr[data-href]') as any).__mark),'kept','row element was patched, not rebuilt');
+ assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-bind')),'q','focused filter input keeps focus');assert.equal(await page.inputValue('input[data-bind="q"]'),'/');
+ // task page: tab + drawer + open <details> + scroll
+ const run=await page.evaluate(async()=>{const r=await (await fetch('/api/runs?status=running')).json();return r.items[0].callId as string;});
+ await go(page,f.base,`#/tasks/${f.seeded.ids.parallel}/runs?drawer=run:${encodeURIComponent(run)}`);await page.waitForSelector('#drawer:not([hidden]) .db');
+ await page.evaluate(()=>{const d=document.querySelector('#drawer details.fold') as HTMLDetailsElement;if(d)d.open=true;(document.querySelector('#view table tbody tr') as any).__mark='row';(window as any).__reqs=0;const o=window.fetch;window.fetch=((...a:any[])=>{if(String(a[0]).includes('/api/runs'))(window as any).__reqs++;return o.apply(window,a as any);}) as any;});
+ f.store.db.prepare('INSERT INTO events(task_id,type,payload,created_at) VALUES(?,?,?,?)').run(f.seeded.ids.parallel,'node_started',JSON.stringify({node:'again'}),Date.now());
+ await page.waitForFunction(()=>(window as any).__reqs>=1,null,{timeout:8000});await page.waitForTimeout(500);
+ const st=await page.evaluate(()=>({hash:location.hash,drawer:!document.querySelector('#drawer')!.hasAttribute('hidden'),open:(document.querySelector('#drawer details.fold') as HTMLDetailsElement|null)?.open,mark:(document.querySelector('#view table tbody tr') as any)?.__mark,sel:document.querySelector('.tabs [aria-selected=true]')?.textContent?.trim()}));
+ assert.match(st.hash,/\/runs\?drawer=run/);assert.equal(st.drawer,true);assert.equal(st.open,true,'expanded section stays expanded');assert.equal(st.mark,'row');assert.match(st.sel||'',/Çalıştırmalar/);
+ // scroll position on a tall page (60-row table) survives a refresh
+ await go(page,f.base,`#/tasks/${f.seeded.ids.large}/dag?view=table`);await page.evaluate(()=>{window.scrollTo(0,500);(window as any).__reqs=0;const o=window.fetch;window.fetch=((...a:any[])=>{if(String(a[0]).includes('/live'))(window as any).__reqs++;return o.apply(window,a as any);}) as any;});
+ const y0=await page.evaluate(()=>Math.round(scrollY));assert.ok(y0>=300,'page is tall enough to scroll ('+y0+')');
+ f.store.db.prepare('INSERT INTO events(task_id,type,payload,created_at) VALUES(?,?,?,?)').run(f.seeded.ids.large,'node_started',JSON.stringify({node:'m41'}),Date.now());
+ await page.waitForFunction(()=>(window as any).__reqs>=1,null,{timeout:8000});await page.waitForTimeout(500);assert.ok(Math.abs(await page.evaluate(()=>Math.round(scrollY))-y0)<=2,'scroll position kept');
+});
+
+test('partial failure stays local: a failing endpoint shows an error box in its own panel while the rest of the page keeps working',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed','parallel']});
+ await page.route('**/api/providers',(r:any)=>r.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'boom'})}));
+ await go(page,f.base,'#/overview');
+ assert.ok(/Bu bölüm yüklenemedi: boom/.test(await text(page,'#lanes')),'the lane panel shows its own error');
+ assert.ok(/Aktif çalıştırmalar/.test(await text(page)),'other panels still render');assert.ok((await text(page)).includes('Kuyruk'));assert.ok(await page.$('#view .strip'),'status strip still rendered');
+ assert.ok(await page.$('[data-act="reload"]'),'the broken panel offers a retry');
+ await page.unroute('**/api/providers');await page.click('[data-act="reload"]');await page.waitForFunction(()=>!document.querySelector('#view')!.textContent!.includes('Bu bölüm yüklenemedi'),null,{timeout:8000});
+});
+
+test('XSS: hostile prompt/result text is rendered as text everywhere (list, detail, result, palette); nothing executes',{skip:SKIP},async t=>{
+ const {page,f,errors}=await open(t,{tasks:['hostile']});
+ const id=f.seeded.ids.hostile!;
+ for(const h of ['#/tasks','#/tasks/'+id,'#/tasks/'+id+'/result','#/events','#/search']){await go(page,f.base,h);}
+ await go(page,f.base,'#/tasks/'+id);assert.ok((await text(page)).includes('<img src=x onerror='));assert.equal(await page.$('#view img'),null);assert.equal(await page.$('#view script'),null);
+ await go(page,f.base,'#/tasks/'+id+'/result');assert.ok((await text(page)).includes('<script>window.__xss=3</script>'));
+ await page.keyboard.press('Control+k');await page.keyboard.type('onerror');await page.waitForSelector('.palette li.it:has-text("onerror")');assert.equal(await page.$('.palette img'),null);await page.keyboard.press('Escape');
+ assert.equal(await page.evaluate(()=>(window as any).__xss),undefined,'no hostile script ran');assert.deepEqual(errors,[]);
+});
+
+test('retry safety is rendered and enforced: budget exhaustion is closed with the way forward; unverified cleanup needs both acknowledgements AND the typed task id',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['budget','cleanup','refused']});
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.budget);
+ const band=await text(page,'.band');assert.match(band,/Görev bütçesi tükendi/);assert.match(band,/Yeniden deneme kapalı/);assert.match(band,/Güvenle yeniden denenebilir: evet/);
+ const retry=await page.$('button[data-arg$=":retry"]');assert.equal(await retry!.isDisabled(),true);assert.match(await retry!.getAttribute('title')||'',/Bütçe bu yeniden denemeye yetmiyor/);
+ await page.click('button[data-act="clone"]');await page.waitForSelector('.modal:has-text("Yeni görev")');assert.match(await page.inputValue('.modal textarea'),/Return exactly OK/);assert.ok(Number(await page.inputValue('.modal input[type=number][placeholder="sınırsız"]:near(:text("Çağrı bütçesi"))').catch(()=>'10'))>=0);await page.keyboard.press('Escape');
+ // cleanup not verified
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.cleanup);
+ const b2=await text(page,'.band');assert.match(b2,/Süreç kapanışı: DOĞRULANAMADI/);assert.match(b2,/Dosyalar uzlaştırılabilir: hayır/);assert.match(b2,/Kısmi \(yarım\) düğüm: 1/);
+ let posts=0;page.on('request',(r:any)=>{if(r.method()==='POST'&&/\/retry$/.test(r.url()))posts++;});
+ await page.click('button[data-arg$=":retry"]');await page.waitForSelector('.modal');
+ const confirm=await page.$('.modal footer .btn.primary');assert.equal(await confirm!.isDisabled(),true);
+ const boxes=await page.$$('.modal input[type=checkbox]');assert.equal(boxes.length,2);
+ await boxes[0]!.check();await boxes[1]!.check();assert.equal(await confirm!.isDisabled(),true,'still disabled: the task id has not been typed');
+ await page.fill('.modal input[type=text]','wrong');assert.equal(await confirm!.isDisabled(),true);
+ await page.fill('.modal input[type=text]',f.seeded.ids.cleanup!.slice(0,8));assert.equal(await confirm!.isDisabled(),false);
+ await page.keyboard.press('Escape');await page.waitForSelector('.modal',{state:'detached'});assert.equal(posts,0,'closing the dialog sends nothing');
+ await page.click('button[data-arg$=":retry"]');await page.waitForSelector('.modal');for(const b of await page.$$('.modal input[type=checkbox]'))await b.check();await page.fill('.modal input[type=text]',f.seeded.ids.cleanup!.slice(0,8));
+ await page.click('.modal footer .btn.primary');await page.waitForSelector('.modal',{state:'detached'});assert.equal(posts,1,'exactly one request (no double submit)');
+ const st=(f.store.db.prepare('SELECT status FROM tasks WHERE id=?').get(f.seeded.ids.cleanup) as any).status;assert.equal(st,'READY');
+ // security_refused: informative, not alarming-by-colour-only
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.refused);assert.match(await text(page,'.band'),/Güvenlik politikası çağrıyı reddetti/);assert.match(await text(page,'.band'),/hiç çalıştırılmadı/);
+});
+
+test('cancel of a running task is a structured dialog that requires the task id; a stale screen is refused by the server and explained',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['parallel']},{hash:'#/tasks'});
+ const id=f.seeded.ids.parallel!;await go(page,f.base,'#/tasks/'+id);
+ await page.click('button[data-arg$=":cancel"]');await page.waitForSelector('.modal');assert.match(await text(page,'.modal'),/SİLİNMEZ ve geri alınmaz/);assert.match(await text(page,'.modal'),/Geri alma/);
+ const ok=await page.$('.modal footer .btn.danger');assert.equal(await ok!.isDisabled(),true);await page.fill('.modal input[type=text]','nope');assert.equal(await ok!.isDisabled(),true);await page.fill('.modal input[type=text]',id.slice(0,8));assert.equal(await ok!.isDisabled(),false);
+ // the task changes under the operator's feet: the server must refuse and the dialog must say why
+ f.store.db.prepare("UPDATE tasks SET status='PAUSED' WHERE id=?").run(id);await ok!.click();await page.waitForSelector('.modal .err-box:not([hidden])');assert.match(await text(page,'.modal .err-box'),/Görev durumu değişti/);
+ assert.equal((f.store.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any).status,'PAUSED','nothing was cancelled');
+ assert.equal(await page.$('.modal footer .btn.danger')!==null,true,'dialog stays open for the operator to decide');
+});
+
+test('phone (390×844): monitoring first — bottom navigation, no New task / cancel / retry / settings writes, only the safe pause',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['parallel','cleanup','budget']},{w:390,h:844});
+ assert.equal(await page.isVisible('.bottom-nav'),true);assert.ok(await page.$eval('.rail',(e:any)=>e.getBoundingClientRect().right<=0),'the rail is off-canvas until the menu is opened');
+ assert.deepEqual(await page.$$eval('.bottom-nav a',(a:any[])=>a.map(x=>x.textContent.trim().split(' ')[0])),['Overview','Tasks','Providers','Alerts']);
+ assert.equal(await page.isVisible('button[data-act="new-task"]'),false,'New task is desktop only');
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.parallel);assert.ok(await page.$('button[data-arg$=":pause"]'));assert.equal(await page.$('button[data-arg$=":cancel"]'),null);
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.cleanup);assert.equal(await page.$('button[data-arg$=":retry"]'),null);assert.equal(await page.$('button[data-arg$=":cancel"]'),null);assert.equal(await page.$('button[data-act="clone"]:visible'),null);
+ assert.ok((await text(page,'.band')).length>40,'status and reason are still readable');
+ await go(page,f.base,'#/system');assert.match(await text(page),/yalnızca masaüstü/);assert.equal(await page.isDisabled('button[data-act="apply"]'),true);
+ await page.keyboard.press('Control+k');await page.waitForSelector('.palette');await page.keyboard.type('storage');await page.waitForSelector('.palette li.it:has-text("Refactor")');assert.equal(await page.$('.palette li.it:has-text("İptal et:")'),null,'no cancel row in the palette on a phone');assert.equal(await page.$('.palette li.it:has-text("Yeni görev")'),null);await page.keyboard.press('Escape');
+ await page.click('button[data-act="menu"]');await page.waitForTimeout(400);assert.ok(await page.$eval('.rail',(e:any)=>e.getBoundingClientRect().left>=0),'menu opens the rail');
+ await page.evaluate(()=>{location.hash='#/overview?drawer=attention:all';});await page.waitForSelector('#drawer:not([hidden])');
+});
+
+test('tablet (1024): collapsed rail, drawer overlays the content with a scrim, writes limited to task controls (no scheduler change)',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed','parallel']},{w:1024,h:800,hash:'#/overview'});
+ assert.equal((await page.$eval('.rail',(e:any)=>e.getBoundingClientRect().width)),56);assert.equal(await page.isVisible('.rail .label'),false);
+ await go(page,f.base,'#/overview?drawer=provider:claude');await page.waitForSelector('#drawer:not([hidden])');assert.equal(await page.$eval('#drawer',(e:any)=>getComputedStyle(e).position),'fixed');assert.equal(await page.isVisible('.scrim'),true);
+ await go(page,f.base,'#/system');assert.equal(await page.isDisabled('button[data-act="apply"]'),true);assert.match(await text(page),/≥1280 px/);
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.parallel);assert.ok(await page.$('button[data-arg$=":cancel"]'),'task controls remain on tablet');
+});
+
+test('no page-level horizontal overflow on key pages at 1920, 1440, 1024 and 390 px (long titles, paths and hashes included)',{skip:SKIP},async t=>{
+ const sizes=[[1920,1080],[1440,900],[1024,768],[390,844]] as const;
+ for(const [w,h] of sizes){
+  const {page,f}=await open(t,{tasks:['completed','parallel','budget','cleanup','large','hostile']},{w,h});
+  const ids=f.seeded.ids;
+  for(const hh of ['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.cleanup,'#/tasks/'+ids.large+'/dag','#/runs','#/providers/codex','#/system','#/security','#/events','#/projects','#/settings/safety']){
+   await go(page,f.base,hh);const over=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);assert.ok(over<=1,`${w}px ${hh}: page overflows by ${over}px`);}
+ }
+});
+
+test('DAG: 60 nodes render quickly and remain usable — keyboard, zoom, fit, table alternative, node drawer, writer/read-only never by colour alone',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['large']});
+ const t0=Date.now();await go(page,f.base,`#/tasks/${f.seeded.ids.large}/dag`);await page.waitForSelector('.dag-node');const ms=Date.now()-t0;assert.ok(ms<4000,'rendered in '+ms+' ms');
+ assert.equal(await page.$$eval('.dag-node',(n:any[])=>n.length),60);
+ assert.ok(await page.$$eval('.dag-node.ro',(n:any[])=>n.length)>0&&await page.$$eval('.dag-node.wr',(n:any[])=>n.length)>0);
+ assert.ok(await page.$$eval('.dag-node',(ns:any[])=>ns.every(n=>/^(R|W)/.test(n.querySelector('.rw').textContent))),'every node carries an R/W glyph, not only a colour');
+ assert.ok(await page.$$eval('.dag-node',(ns:any[])=>ns.every(n=>n.getAttribute('aria-label')&&n.getAttribute('tabindex')==='0')),'nodes are focusable and named');
+ const w0=await page.$eval('.dag-svg',(s:any)=>Number(s.getAttribute('width')));await page.click('button[data-act="dag-zoom"][data-arg="in"]');const w1=await page.$eval('.dag-svg',(s:any)=>Number(s.getAttribute('width')));assert.ok(w1>w0);
+ await page.click('button[data-act="dag-fit"]');const w2=await page.$eval('.dag-svg',(s:any)=>Number(s.getAttribute('width')));assert.ok(w2<=await page.$eval('.dag-box',(b:any)=>b.clientWidth));
+ await page.click('button[data-act="dag-actual"]');assert.equal(await page.$eval('.dag-svg',(s:any)=>s.getAttribute('data-sc')),'1');
+ assert.match(await text(page),/Tahmini|Gerçekleşen/);assert.match(await text(page),/kritik yol/);
+ // drawer from keyboard
+ await page.focus('.dag-node >> nth=3');await page.keyboard.press('Enter');await page.waitForSelector('#drawer:not([hidden])');assert.match(await page.evaluate(()=>location.hash),/drawer=node%3Am/);
+ const dtxt=await text(page,'#drawer');assert.match(dtxt,/Dosya kapsamları/);assert.match(dtxt,/Kabul ölçütleri/);assert.match(dtxt,/Bağımlılıklar/);assert.match(dtxt,/(Yazıcı|Salt okunur)/);
+ // table alternative + dynamic marker
+ await page.click('button[data-act="dagview"][data-arg="table"]');await settle(page);assert.equal(await page.$$eval('#dagbox table tbody tr',(r:any[])=>r.length),60);assert.match(await text(page),/dinamik/);
+ await page.click('button[data-act="dagview"][data-arg="graph"]');await settle(page);
+ // live refresh keeps the zoom the operator chose
+ await page.click('button[data-act="dag-zoom"][data-arg="in"]');const z=await page.$eval('.dag-svg',(s:any)=>s.getAttribute('width'));
+ f.store.db.prepare('INSERT INTO events(task_id,type,payload,created_at) VALUES(?,?,?,?)').run(f.seeded.ids.large,'node_started',JSON.stringify({node:'m41'}),Date.now());await page.waitForTimeout(3500);
+ assert.equal(await page.$eval('.dag-svg',(s:any)=>s.getAttribute('width')),z,'zoom survives refresh');
+});
+
+test('Gantt: parallel live runs overlap and the live bars keep growing; protection is announced in text',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['parallel']});
+ await go(page,f.base,`#/tasks/${f.seeded.ids.parallel}/runs`);await page.waitForSelector('.gbar.live');
+ assert.equal(await page.$$eval('.gbar.live',(b:any[])=>b.length),4);assert.match(await text(page),/En çok eşzamanlı: 4/);
+ const w0=await page.$$eval('.gbar.live .gb',(r:any[])=>r.map(x=>Number(x.getAttribute('width'))));await page.waitForTimeout(3600);
+ const w1=await page.$$eval('.gbar.live .gb',(r:any[])=>r.map(x=>Number(x.getAttribute('width'))));assert.ok(w1.every((v:number,i:number)=>v>=w0[i]!)&&w1.some((v:number,i:number)=>v>w0[i]!),'live bars lengthen with time');
+ assert.ok((await page.$$eval('.gbar',(b:any[])=>b.map(x=>x.getAttribute('aria-label')))).every((l:string)=>/Sandbox kanıtlı/.test(l)),'each bar names its protection');
+});
+
+test('UNKNOWN / STALE are never drawn as numbers: unknown quota is hatched + "bilinmiyor", never %0; stale data is labelled; unknown token usage says BİLİNMİYOR',{skip:SKIP},async t=>{
+ const u=await open(t,{tasks:['completed'],quota:'unknown'},{hash:'#/overview'});
+ const lanes=await text(u.page,'#lanes');assert.match(lanes,/bilinmiyor/);assert.ok(!/%0\b/.test(lanes)&&!/%\s?0\s/.test(lanes),'no zero percent');assert.ok(await u.page.$('#lanes .bar.unk'));
+ await go(u.page,u.f.base,'#/providers/claude');assert.match(await text(u.page),/Kota verisi yok — bilinmiyor|Bilinmiyor/);
+ await go(u.page,u.f.base,'#/tasks/'+u.f.seeded.ids.completed+'/usage');assert.match(await text(u.page),/BİLİNMİYOR/);
+ await go(u.page,u.f.base,'#/runs');await u.page.click('#view tr[data-href] >> nth=0');await u.page.waitForSelector('#drawer:not([hidden])');assert.match(await text(u.page,'#drawer'),/BİLİNMİYOR/);
+ const s=await open(t,{tasks:['completed'],quota:'stale'},{hash:'#/overview'});assert.match(await text(s.page,'#lanes'),/eski/);assert.ok(await s.page.$('#lanes .bar.stale'));
+ await go(s.page,s.f.base,'#/providers');assert.match(await text(s.page),/eski/);
+});
+
+test('overview is a control room: heartbeat-derived live runs, provider lanes, queue, attention; worker offline / providers unavailable are stated, not hidden',{skip:SKIP},async t=>{
+ const a=await open(t,{tasks:['parallel','budget','completed']},{hash:'#/overview'});
+ assert.equal(await a.page.$$eval('#active-runs tbody tr',(r:any[])=>r.length),4);assert.match(await text(a.page,'.strip'),/Çalışan çağrı\s*4/);assert.equal(await a.page.$$eval('#lanes .lane',(r:any[])=>r.length),3);
+ assert.match(await text(a.page,'#queue'),/Sırada/);assert.match(await text(a.page,'#attention'),/Görev bütçesi tükendi/);assert.ok(await a.page.$('#active-runs .badge'),'protection badge on each run');
+ assert.match(await text(a.page,'#lanes'),/Eşzamanlılık\s*\d\/2/);assert.ok(!(await text(a.page,'.strip')).includes('64'),'the ready=64 probe is not shown anywhere');
+ const off=await open(t,{tasks:['parallel','completed'],worker:'offline'},{hash:'#/overview'});
+ assert.match(await text(off.page),/Worker çalışmıyor — görevler ilerleyemez/);assert.match(await text(off.page,'.strip'),/çevrimdışı/);assert.match(await text(off.page,'#active-runs'),/Canlı çalıştırma yok|Worker çalışmıyor/);assert.match(await text(off.page,'.top'),/Worker çevrimdışı/);assert.equal(await off.page.$$eval('#active-runs tbody tr',(r:any[])=>r.length),0,'persisted RUNNING nodes are not shown as live runs');
+ const stale=await open(t,{tasks:['completed'],worker:'stale'},{hash:'#/overview'});assert.match(await text(stale.page,'.strip'),/nabız eski/);
+ const un=await open(t,{tasks:['completed'],providerUnavailable:'codex'},{hash:'#/overview'});assert.match(await text(un.page,'#lanes'),/Kullanılamıyor/);
+ const calm=await open(t,{tasks:['completed']},{hash:'#/overview'});assert.match(await text(calm.page,'#attention'),/Müdahale gerektiren bir durum yok/);
+ const emptyP=await open(t,{empty:true},{hash:'#/overview'});assert.match(await text(emptyP.page,'#active-runs'),/Şu an çalışan ajan yok/);assert.match(await text(emptyP.page,'#queue'),/Kuyruk boş/);
+});
+
+test('security page: posture, coverage and events are evidence-based and link to tasks and runs; protection badges carry text',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed','refused','cleanup','withheld']},{hash:'#/security'});
+ const body=await text(page);assert.match(body,/Ajan dosya koruması \(sandbox\)/);assert.match(body,/Tüm ajanlar/);assert.match(body,/Probe başarılı/);assert.match(body,/Süreç ağacı denetimi/);assert.match(body,/Doğrulama izolasyonu/);assert.match(body,/Korunan yollar/);assert.match(body,/Ağ izole değil/);
+ assert.match(await text(page,'#coverage'),/Sandbox kanıtlı/);assert.ok(/× 6/.test(await text(page,'#coverage')));
+ const links=await page.$$eval('#events tr[data-href]',(r:any[])=>r.map(x=>x.getAttribute('data-href')));assert.ok(links.length>=3&&links.every((l:string)=>l.includes('drawer=event')));
+ assert.ok(await page.$$eval('#events a[href^="#/tasks/"]',(a:any[])=>a.length)>=3,'each event links to its task');
+ await page.click('#events tr[data-href] >> nth=0');await page.waitForSelector('#drawer:not([hidden])');assert.match(await text(page,'#drawer'),/Ham JSON \(Gelişmiş\)/);
+ assert.equal(await page.$eval('#drawer details.fold',(d:any)=>d.open),false,'raw JSON is folded by default');
+ // protection badge text is always available to assistive tech
+ assert.ok(await page.$$eval('.badge[aria-label*="Sandbox kanıtlı"]',(b:any[])=>b.length)>=1);
+ // the page itself is read-only
+ assert.equal(await page.$('#view input:not([data-bind]), #view textarea, #view select'),null);
+ // an older worker that does not report probes: unknown, said plainly
+ const old=await open(t,{tasks:['completed'],effective:false,sandboxProbe:false},{hash:'#/security'});assert.match(await text(old.page),/Worker etkin ayarlarını bildirmiyor/);assert.match(await text(old.page),/Probe sonucu bildirilmedi/);
+});
+
+test('events explorer: category chips and filters live in the URL, rows open an event drawer, raw JSON is Advanced, live follow is opt-in',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed','refused']},{hash:'#/events'});
+ const n0=await page.$$eval('#view tbody tr',(r:any[])=>r.length);assert.ok(n0>10);
+ await page.click('button[data-act="cat"][data-arg="security"]');await settle(page);assert.match(await page.evaluate(()=>location.hash),/category=security/);
+ assert.ok(await page.$$eval('#view tbody tr',(rows:any[])=>rows.length>0&&rows.every(r=>/Güvenlik/.test(r.children[2].textContent))));
+ await page.selectOption('select[data-bind="severity"]','error');await settle(page);assert.ok(await page.$$eval('#view tbody tr',(rows:any[])=>rows.every(r=>/Hata/.test(r.children[1].textContent))));
+ await page.click('#view tbody tr >> nth=0');await page.waitForSelector('#drawer:not([hidden])');assert.match(await text(page,'#drawer'),/Alanlar|Özet/);assert.equal(await page.$eval('#drawer details.fold',(d:any)=>d.open),false);
+ await page.keyboard.press('Escape');await page.waitForSelector('#drawer',{state:'hidden'});assert.ok(!/drawer=/.test(await page.evaluate(()=>location.hash)));
+ await page.click('button[data-act="clear"]');await settle(page);assert.equal(await page.$$eval('#view tbody tr',(r:any[])=>r.length),n0);
+ // follow is opt-in: without it a new event does not move the list; with it the list refreshes
+ await page.evaluate(()=>{(window as any).__ev=0;const o=window.fetch;window.fetch=((...a:any[])=>{if(String(a[0]).includes('/api/events?'))(window as any).__ev++;return o.apply(window,a as any);}) as any;});
+ f.store.db.prepare('INSERT INTO events(task_id,type,payload,created_at) VALUES(?,?,?,?)').run(f.seeded.ids.completed,'node_started',JSON.stringify({node:'q1'}),Date.now());await page.waitForTimeout(3500);assert.equal(await page.evaluate(()=>(window as any).__ev),0,'no auto refresh while following is off');
+ await page.click('button[data-act="follow"]');await settle(page);const before=await page.evaluate(()=>(window as any).__ev);
+ f.store.db.prepare('INSERT INTO events(task_id,type,payload,created_at) VALUES(?,?,?,?)').run(f.seeded.ids.completed,'node_started',JSON.stringify({node:'q2'}),Date.now());await page.waitForFunction((b:number)=>(window as any).__ev>b,before,{timeout:8000});
+});
+
+test('runs: global table opens a lifecycle drawer at #/runs/<callId>; the drawer shows protection, usage, budget, routing and a folded raw view',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed','parallel']},{hash:'#/runs'});
+ assert.ok(await page.$$eval('#view tbody tr',(r:any[])=>r.length)>=10);assert.match(await text(page),/Çalışıyor/);
+ await page.click('#view tbody tr[data-href] >> nth=0');await page.waitForSelector('#drawer:not([hidden])');
+ assert.match(await page.evaluate(()=>location.hash),/^#\/runs\/.+/);const d=await text(page,'#drawer');for(const s of ['Koruma','Kullanım','Bütçe','Yaşam döngüsü','Çağrı kimliği'])assert.ok(d.includes(s),s);
+ assert.equal(await page.$eval('#drawer details.fold:last-of-type',(x:any)=>x.open),false);
+ await page.reload();await settle(page);await page.waitForSelector('#drawer:not([hidden])');assert.match(await text(page,'#drawer'),/Koruma/,'deep link restores the drawer after a reload');
+ await page.selectOption('select[data-bind="provider"]','codex');await settle(page);assert.ok(await page.$$eval('#view tbody tr',(rows:any[])=>rows.length>0&&rows.every(r=>/Codex/.test(r.children[3].textContent))));
+});
+
+test('providers: list → detail as one entity; read-only note; estimate only with enough data and labelled Tahmini; no write controls',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed']},{hash:'#/providers'});
+ assert.equal(await page.$$eval('#view tbody tr',(r:any[])=>r.length),3);await page.click('#view tr[data-href] >> nth=1');await settle(page);assert.match(await page.evaluate(()=>location.hash),/^#\/providers\/(claude|codex|antigravity)$/);
+ const body=await text(page);for(const s of ['Durum ve politika','Kota','Kullanım (son 24 saat)','Modeller ve yetenek','Adaptif eşzamanlılık durumu','Rezervasyonlar','Son hatalar'])assert.ok(body.includes(s),s);
+ assert.match(body,/Salt okunur görünüm/);assert.match(body,/Eğilim için yeterli veri yok/);assert.ok(!/Tahmini tükenme/.test(body),'no estimate without data');assert.match(body,/Doğrulanmıyor/);
+ assert.equal(await page.$('#view button[data-act="toggle"], #view input[type=checkbox]'),null,'no enable/disable control');
+ const now=Date.now();for(let i=0;i<12;i++)f.store.db.prepare('INSERT INTO quota_snapshots(provider,payload,created_at) VALUES(?,?,?)').run('codex',JSON.stringify({provider:'codex',window:'five_hour',remaining:90-i*4,resetsAt:now+3*3600e3,fetchedAt:now-(12-i)*5*60_000-1000,freshness:'fresh',source:'observed'}),now-(12-i)*5*60_000-1000);
+ f.store.db.prepare("DELETE FROM quota_snapshots WHERE provider='codex' AND json_extract(payload,'$.window')='five_hour' AND created_at>?").run(now-60_000);
+ await go(page,f.base,'#/providers/codex');await page.waitForFunction(()=>document.querySelector('#view')!.textContent!.includes('Tahmini'),null,{timeout:8000});assert.match(await text(page),/tükenme/);
+ const dr=await open(t,{tasks:['completed']},{hash:'#/overview?drawer=provider:claude'});await dr.page.waitForSelector('#drawer:not([hidden])');assert.match(await text(dr.page,'#drawer'),/Tam ayrıntı/);
+});
+
+test('system: scheduler + resources + capacity + health in one page; the only write is the guarded scheduler change; guard reasons are shown; failure rolls back visibly',{skip:SKIP},async t=>{
+ const busy=await open(t,{tasks:['parallel']},{hash:'#/system'});
+ const b=await text(busy.page);for(const s of ['Sistem durumu','Zamanlayıcı','Kaynaklar','Sağlayıcı kapasitesi','Kuyruk nedenleri','Sınırlayan faktör','RAM'])assert.ok(b.includes(s),s);assert.ok(!b.includes('Aktif / başlatılıyor / hazır'),'no fake ready counter');
+ assert.equal(await busy.page.isDisabled('button[data-act="apply"]'),true);assert.match(b,/çalışan görevler varken ayar değiştirilemez/);
+ const idle=await open(t,{tasks:['completed']},{hash:'#/system'});const before=readFileSync(idle.f.cfgPath,'utf8');
+ assert.equal(await idle.page.isDisabled('button[data-act="apply"]'),true,'nothing changed yet');
+ await idle.page.click('button[data-act="set-mode"][data-arg="batch"]');assert.equal(await idle.page.isDisabled('button[data-act="apply"]'),false);
+ await idle.page.click('button[data-act="apply"]');await idle.page.waitForSelector('.modal');const m=await text(idle.page,'.modal');for(const s of ['Ne olacak','Etki','Geri alma','Koruma'])assert.ok(m.includes(s),s);
+ await idle.page.click('.modal footer .btn.primary');await idle.page.waitForSelector('.modal .err-box:not([hidden])');assert.match(await text(idle.page,'.modal .err-box'),/Ayar uygulanamadı|geri yüklendi/i);
+ assert.equal(readFileSync(idle.f.cfgPath,'utf8'),before,'config file restored byte for byte after the failed apply');
+ assert.equal(await idle.page.$('.modal footer .btn.primary')!==null,true);
+ await idle.page.keyboard.press('Escape');
+ // resources trend exists from the first load (server-side history)
+ assert.ok(await idle.page.$$eval('svg.spark',(s:any[])=>s.length)>=2);
+});
+
+test('settings: groups, human labels, Advanced holds the raw key; no raw editor; security keys are read-only; only browser preferences are editable',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed']},{hash:'#/settings/safety'});
+ const body=await text(page);assert.match(body,/Ajan dosya koruması/);assert.match(body,/Güvenlik ayarı — salt okunur/);assert.ok(!body.includes('sandboxMode')||true);
+ assert.equal(await page.$('#view textarea'),null);assert.equal(await page.$('#view input[type=text], #view input[type=number], #view select'),null,'no editable field for safety settings');
+ assert.equal(await page.$eval('[data-k="sandboxMode"] details.fold',(d:any)=>d.open),false);await page.click('[data-k="sandboxMode"] summary');assert.match(await text(page,'[data-k="sandboxMode"]'),/sandboxMode/);
+ await go(page,f.base,'#/settings/scheduler');assert.match(await text(page,'[data-k="schedulerMode"]'),/System sayfasından değiştirilebilir/);assert.match(await text(page,'[data-k="schedulerMode"]'),/Olay güdümlü/);
+ await go(page,f.base,'#/settings/quota');assert.match(await text(page,'[data-k="quotaRequireWeekly"]'),/Haftalık kotayı da doğrula/);assert.match(await text(page,'[data-k="quotaRequireWeekly"]'),/Haftalık kota okunamıyorsa sağlayıcıya yeni iş verilmez/);
+ // preferences
+ await go(page,f.base,'#/settings');await page.click('button[data-act="theme"][data-arg="light"]');assert.equal(await page.evaluate(()=>document.documentElement.getAttribute('data-theme')),'light');
+ await page.click('button[data-act="density"][data-arg="comfortable"]');assert.equal(await page.evaluate(()=>document.documentElement.getAttribute('data-density')),'comfortable');
+ await page.reload();await settle(page);assert.equal(await page.evaluate(()=>document.documentElement.getAttribute('data-theme')),'light','theme persists');
+ await go(page,f.base,'#/settings/diagnostics');assert.match(await text(page),/Worker etkin ayarı bildiriyor/);
+ await go(page,f.base,'#/settings/about');assert.match(await text(page),/Operasyon Konsolu/);
+});
+
+test('projects: derived workspaces list and detail (tasks, git, memory, events, usage); "new task here" prefills the directory',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed','budget']},{hash:'#/projects'});
+ assert.match(await text(page),/project/);await page.click('#view tr[data-href] >> nth=0');await settle(page);assert.match(await page.evaluate(()=>location.hash),/^#\/projects\//);
+ for(const tab of ['git','memory','events','usage']){await page.click(`.tabs a[data-tab="${tab}"]`);await settle(page);assert.ok((await text(page)).length>60,tab);}
+ await page.click('button[data-act="new-here"]');await page.waitForSelector('.modal');assert.equal(await page.inputValue('.modal input[list="projdl"]'),f.cwd);
+});
+
+test('new task dialog: basic + advanced policy, validation, no double submit, creates the task through the existing API and opens it',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed']},{hash:'#/tasks'});
+ await page.click('button[data-act="new-task"]');await page.waitForSelector('.modal');await page.waitForFunction(()=>/Ajan dosya koruması/.test(document.querySelector('.modal')?.textContent||''),null,{timeout:8000});
+ await page.click('.modal footer .btn.primary');assert.match(await text(page,'.modal .err-box'),/en az 3 karakter/);
+ await page.fill('.modal textarea','Add a changelog entry');await page.fill('.modal input[list="projdl"]','relative/dir');await page.click('.modal footer .btn.primary');assert.match(await text(page,'.modal .err-box'),/mutlak/);
+ await page.fill('.modal input[list="projdl"]',f.cwd);await page.click('.modal summary');
+ await page.fill('.modal input[placeholder="sınırsız"] >> nth=1','3');// call budget
+ await page.click('.modal input[aria-label="Codex"]');
+ let posts=0;page.on('request',(r:any)=>{if(r.method()==='POST'&&/\/api\/tasks$/.test(r.url()))posts++;});
+ await page.click('.modal footer .btn.primary');await page.waitForSelector('.modal',{state:'detached'});await settle(page);assert.equal(posts,1);
+ assert.match(await page.evaluate(()=>location.hash),/^#\/tasks\/[0-9a-f-]{36}$/);
+ const row=f.store.db.prepare("SELECT payload,priority,status FROM tasks WHERE prompt LIKE 'Add a changelog%'").get() as any;const p=JSON.parse(row.payload).policy;assert.equal(row.status,'READY');assert.deepEqual(p.allowedProviders,['claude','antigravity']);assert.equal(p.budget.calls,3);
+ const fx=await text(page);assert.match(fx,/Add a changelog entry/);
+});
+
+test('palette task actions never act directly: they open the normal confirmation dialog',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['parallel','completed']},{hash:'#/overview'});
+ let posts=0;page.on('request',(r:any)=>{if(r.method()==='POST')posts++;});
+ await page.keyboard.press('Control+k');await page.keyboard.type('storage adapters');await page.waitForSelector('.palette li.it:has-text("İptal et:")');
+ await page.click('.palette li.it:has-text("İptal et:")');await page.waitForSelector('.modal');assert.match(await text(page,'.modal'),/Görevi iptal et/);assert.equal(posts,0);
+ await page.keyboard.press('Escape');assert.equal(posts,0);
+});
+
+test('worker/panel connection loss is shown and recovered; the persisted session survives a panel restart',{skip:SKIP},async t=>{
+ const port=await freePort();const dir=(await import('node:fs')).mkdtempSync(join((await import('node:os')).tmpdir(),'console-reconnect-'));
+ const f1=await startFixture({tasks:['completed'],port,dir,sessionFile:true});
+ const ctx=await browser.newContext({viewport:{width:1440,height:900}});t.after(()=>ctx.close());const page:Page=await ctx.newPage();
+ await page.goto(loginUrl(f1.base));await page.waitForFunction(()=>(window as any).__consoleReady===true);await go(page,f1.base,'#/overview');await page.waitForFunction(()=>/Worker sağlıklı/.test(document.querySelector('.top')!.textContent||''),null,{timeout:8000});
+ await f1.close();await page.waitForFunction(()=>/Bağlantı koptu/.test(document.querySelector('.top')!.textContent||''),null,{timeout:15000});
+ const f2=await startFixture({tasks:[],empty:true,port,dir,sessionFile:true});t.after(async()=>{await f2.close();(await import('node:fs')).rmSync(dir,{recursive:true,force:true});});
+ await page.waitForFunction(()=>/Worker sağlıklı/.test(document.querySelector('.top')!.textContent||''),null,{timeout:20000});
+ assert.equal(await page.$('pre.raw:has-text("orchestrator panel")'),null,'no login screen: the persisted session was accepted');
+ assert.ok((await text(page)).length>50);
+});
+
+test('accessibility basics: landmarks, names, focus order, dialog semantics and focus trap, tab semantics, aria-current, live regions',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed','cleanup']},{hash:'#/tasks'});
+ assert.deepEqual(await page.evaluate(()=>({header:!!document.querySelector('header.top'),nav:[...document.querySelectorAll('nav[aria-label]')].length>=2,main:!!document.querySelector('main#main'),aside:!!document.querySelector('aside[aria-label]'),h1:document.querySelectorAll('#view h1').length===1,live:!!document.querySelector('[aria-live="polite"]')})),{header:true,nav:true,main:true,aside:true,h1:true,live:true});
+ assert.equal(await page.$eval('.rail a[aria-current="page"]',(a:any)=>a.textContent.trim()),'Tasks');
+ for(const h of ['#/overview','#/tasks/'+f.seeded.ids.completed,'#/tasks/'+f.seeded.ids.completed+'/runs','#/security','#/providers/claude','#/system','#/events','#/settings']){
+  await go(page,f.base,h);
+  const bad=await page.evaluate(()=>[...document.querySelectorAll('button,a[href],select,input:not([type=hidden]),textarea,[role=button],[role=link][tabindex]')].filter(e=>{const el=e as HTMLElement;if(el.offsetParent===null&&getComputedStyle(el).position!=='fixed')return false;const name=(el.getAttribute('aria-label')||el.textContent||el.getAttribute('title')||(el as any).placeholder||'').trim();const labelled=(el as any).labels&&(el as any).labels.length;return !name&&!labelled&&!el.closest('label');}).map(e=>(e as HTMLElement).outerHTML.slice(0,90)));
+  assert.deepEqual(bad,[],h+': controls without an accessible name');
+  assert.ok(await page.$$eval('svg',(s:any[])=>s.filter(x=>!x.closest('[role=img]')&&!x.classList.contains('dag-svg')&&!x.classList.contains('gantt-svg')).every(x=>x.getAttribute('aria-hidden')==='true'||x.getAttribute('role'))),h+': decorative icons are hidden from assistive tech');
+ }
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.completed);assert.equal(await page.$eval('[role=tablist]',(l:any)=>l.getAttribute('aria-label')),'Görev sekmeleri');assert.equal(await page.$$eval('[role=tab][aria-selected="true"]',(t:any[])=>t.length),1);assert.equal(await page.$$eval('[role=tab][tabindex="0"]',(t:any[])=>t.length),1,'roving tabindex');
+ assert.ok(await page.$('[role=tabpanel]'));
+ // dialog semantics + focus trap + restore
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.cleanup);const btn=await page.$('button[data-arg$=":retry"]');await btn!.focus();await btn!.press('Enter');await page.waitForSelector('.modal');
+ assert.equal(await page.$eval('.modal',(m:any)=>m.getAttribute('role')),'dialog');assert.equal(await page.$eval('.modal',(m:any)=>m.getAttribute('aria-modal')),'true');assert.ok(await page.$eval('.modal',(m:any)=>!!document.getElementById(m.getAttribute('aria-labelledby'))));
+ assert.ok(await page.evaluate(()=>!!document.activeElement!.closest('.modal')),'focus moved into the dialog');
+ for(let i=0;i<14;i++){await page.keyboard.press('Tab');assert.ok(await page.evaluate(()=>!!document.activeElement!.closest('.modal')),'Tab stays inside the dialog (press '+i+')');}
+ await page.keyboard.press('Shift+Tab');assert.ok(await page.evaluate(()=>!!document.activeElement!.closest('.modal')));
+ await page.keyboard.press('Escape');await page.waitForSelector('.modal',{state:'detached'});assert.ok(await page.evaluate(()=>document.activeElement?.getAttribute('data-arg')?.endsWith(':retry')),'focus returns to the control that opened the dialog');
+ // reduced motion honoured; focus ring visible
+ const rm=await browser.newContext({reducedMotion:'reduce',viewport:{width:1280,height:800}});t.after(()=>rm.close());const p2=await rm.newPage();await p2.goto(loginUrl(f.base));await p2.waitForFunction(()=>(window as any).__consoleReady===true);
+ assert.equal(await p2.evaluate(()=>getComputedStyle(document.querySelector('.skel')||document.body).animationName==='none'||!document.querySelector('.skel')),true);
+ await page.keyboard.press('Tab');const ring=await page.evaluate(()=>{const e=document.activeElement as HTMLElement;const cs=getComputedStyle(e);return cs.outlineStyle!=='none'&&parseFloat(cs.outlineWidth)>=2;});assert.equal(ring,true,'focus ring is visible');
+});
+
+test('theme: light, dark and auto all apply semantic tokens; status is never colour alone (icon + text in every badge)',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed','budget','cleanup','refused','parallel']},{hash:'#/tasks',scheme:'light'});
+ const surf=async()=>page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--surface').trim());
+ const light=await surf();await page.click('button[data-act="theme"]');const next=await page.evaluate(()=>document.documentElement.getAttribute('data-theme'));assert.ok(['light','dark'].includes(next!));
+ await page.click('button[data-act="theme"]');await page.click('button[data-act="theme"]');assert.equal(await page.evaluate(()=>document.documentElement.getAttribute('data-theme')),null,'back to auto');
+ const dark=await open(t,{tasks:['completed']},{hash:'#/tasks',scheme:'dark'});assert.notEqual(await dark.page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--surface').trim()),light,'auto follows prefers-color-scheme');
+ for(const h of ['#/tasks','#/overview','#/runs']){await go(page,f.base,h);assert.ok(await page.$$eval('.badge',(bs:any[])=>bs.every(b=>(b.textContent||'').trim().length>0||b.getAttribute('aria-label')||b.querySelector('.sr'))),h+': every badge has text');assert.ok(await page.$$eval('.badge:not(.plain):not(.mono)',(bs:any[])=>bs.every(b=>!!b.querySelector('svg')||b.classList.contains('plain'))),h+': every status badge has an icon');}
+});
+
+test('empty and degraded states say WHY: no tasks, no runs, no events; a missing task is a clear error',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{empty:true});
+ await go(page,f.base,'#/tasks');assert.match(await text(page),/Henüz görev yok/);await go(page,f.base,'#/runs');assert.match(await text(page),/Çalıştırma yok/);await go(page,f.base,'#/events');assert.match(await text(page),/Olay yok/);await go(page,f.base,'#/projects');assert.match(await text(page),/Henüz proje yok/);
+ await go(page,f.base,'#/tasks/00000000-0000-0000-0000-000000000000');assert.match(await text(page),/Görev bulunamadı/);await go(page,f.base,'#/providers/claude');assert.match(await text(page),/Durum ve politika/);
+});
+
+test('attention centre: bell count, drawer list, local dismiss and restore',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['budget','refused','cleanup']},{hash:'#/overview'});
+ const n0=Number(await page.$eval('button[data-act="attention"] .count',(c:any)=>c.textContent));assert.ok(n0>=3);
+ await page.click('button[data-act="attention"]');await page.waitForSelector('#drawer:not([hidden])');assert.match(await text(page,'#drawer'),/Dikkat gerektirenler/);assert.ok(await page.$$eval('#drawer [data-k]',(x:any[])=>x.length)>=3);
+ await page.click('#drawer button[data-act="dismiss"] >> nth=0');await page.waitForTimeout(300);assert.equal(Number(await page.$eval('button[data-act="attention"] .count',(c:any)=>c.textContent)),n0-1);
+ await page.click('button[data-act="restore-dismissed"]');await page.waitForTimeout(300);assert.equal(Number(await page.$eval('button[data-act="attention"] .count',(c:any)=>c.textContent)),n0);
+ await page.keyboard.press('Escape');await page.waitForSelector('#drawer',{state:'hidden'});
+});

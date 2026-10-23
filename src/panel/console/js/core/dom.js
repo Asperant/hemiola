@@ -1,4 +1,4 @@
-// DOM construction helpers. Text is ALWAYS inserted as text nodes (no innerHTML anywhere): server-supplied strings can never become markup.
+// DOM construction helpers. Text is ALWAYS inserted as text nodes (no HTML-string sinks anywhere): server-supplied strings can never become markup.
 const SVGNS='http://www.w3.org/2000/svg';
 function apply(el,props){
   for(const [k,v] of Object.entries(props||{})){
