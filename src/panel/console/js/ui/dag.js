@@ -9,7 +9,7 @@ const STATE={COMPLETED:['ok','tamam'],RUNNING:['info','çalışıyor'],READY:['u
 const trunc=(t,n)=>{t=String(t??'');return t.length>n?t.slice(0,n-1)+'…':t;};
 /** nodes: [{key,goal,status,readOnly,dependsOn,provider,model,kind,dynamic,wait:{reason},durMs}] ; crit: Set of keys on the estimated critical path */
 export function dagSvg(nodes,{crit=new Set(),selected=null,hrefFor=()=>null,compact=false}={}){
-  const lay=dagLayout(nodes,compact?{w:168,h:44,gx:44,gy:10}:{});
+  const lay=dagLayout(nodes,compact?{w:168,h:50,gx:44,gy:10}:{});
   const pad=12;const W=Math.max(lay.width,10)+pad*2,H=Math.max(lay.height,10)+pad*2;
   const edges=lay.edges.map(e=>{const mx=(e.x1+e.x2)/2;const onCrit=crit.has(e.from)&&crit.has(e.to);
     return s('path',{class:['dag-edge',onCrit&&'crit'],'marker-end':'url(#arr)',d:`M${e.x1} ${e.y1}C${mx} ${e.y1} ${mx} ${e.y2} ${e.x2} ${e.y2}`,'data-k':e.from+'>'+e.to});});
@@ -21,7 +21,7 @@ export function dagSvg(nodes,{crit=new Set(),selected=null,hrefFor=()=>null,comp
       s('rect',{class:'box',width:p.w,height:p.h,rx:3}),
       s('rect',{class:'bar',width:n.readOnly?0:4,height:p.h}),
       s('text',{class:'k',x:12,y:16},trunc(n.key,compact?18:22)),
-      s('text',{class:'g',x:12,y:compact?32:32},trunc(n.goal,compact?26:32)),
+      s('text',{class:'g',x:12,y:compact?29:32},trunc(n.goal,compact?26:32)),
       compact?null:s('text',{class:'m',x:12,y:p.h-6},trunc((n.provider?providerName(n.provider)+(n.model?' · '+n.model:''):'yönlendirilmedi'),28)+(n.durMs!=null?' · '+fmtDur(n.durMs):'')),
       s('text',{class:'rw',x:p.w-8,y:15,'text-anchor':'end'},(n.readOnly?'R':'W')+(n.kind==='verify'?' ✓':'')+(n.dynamic?' +':'')),
       s('text',{class:'st',x:p.w-8,y:p.h-6,'text-anchor':'end'},wait?'⏳ '+(WAIT_REASON[n.wait.reason]||n.wait.reason):stl));});

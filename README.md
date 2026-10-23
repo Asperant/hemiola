@@ -19,6 +19,8 @@ orchestrator doctor
 
 ## Web yönetim paneli (ayrı özellik)
 
+> **Operations Console.** `/` artık yeni konsoldur (Overview, Tasks, Runs, Providers, System, Security, Events, Projects, Settings); önceki panel `/legacy/` altında durur (`ORCHESTRATOR_PANEL_ROOT_UI=legacy` ile `/` yeniden eskiye çevrilebilir). Tasarım, API'ler ve güvenlik kuralları: `docs/operations-console.md`. Aşağıdaki oturum/CSRF/loopback anlatımı aynen geçerlidir.
+
 Yalnızca yerel bilgisayarda çalışır: `http://127.0.0.1:7878` (LAN/internete açılmaz, root değildir, ayrı kullanıcı servisi `ai-orchestrator-panel.service`). Panel mevcut SQLite veritabanını ve kota yöneticisini okur; görevleri aynı kuyruğa ekler. İkinci bir görev yöneticisi, veritabanı veya genel shell endpoint'i yoktur.
 
 ```sh

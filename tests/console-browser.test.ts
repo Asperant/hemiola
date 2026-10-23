@@ -38,7 +38,7 @@ test('every route renders without console errors, CSP violations or failed reque
   const ids=f.seeded.ids;
   const routes=['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.completed+'/files','#/tasks/'+ids.completed+'/verification','#/tasks/'+ids.completed+'/security','#/tasks/'+ids.completed+'/usage','#/tasks/'+ids.completed+'/events','#/tasks/'+ids.completed+'/result',
    '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory','#/settings','#/settings/scheduler','#/settings/safety','#/settings/diagnostics','#/settings/about'];
-  for(const h of routes){await go(page,f.base,h);const body=await text(page);assert.ok(body.trim().length>40,`${scheme} ${h}: empty page`);assert.ok(!/Bu bölüm yüklenemedi|Görünüm çizilemedi/.test(body),`${scheme} ${h}: error box on a healthy fixture`);}
+  for(const h of routes){await go(page,f.base,h);const body=await text(page);assert.ok(body.trim().length>40,`${scheme} ${h}: empty page`);assert.ok(!/Bu bölüm yüklenemedi|Görünüm çizilemedi/.test(body),`${scheme} ${h}: error box on a healthy fixture`);assert.ok(!/\[object |undefined|NaN/.test(body),`${scheme} ${h}: leaked JS value in the page text`);}
   assert.deepEqual(errors,[],scheme+': '+errors.join('\n'));
  }
 });
