@@ -4,8 +4,8 @@ import {evaluateQuota,type QuotaGuard,type QuotaPolicy,type QuotaVerdict,type Qu
 import {resolveQuotaScope} from './quota/quota-groups.js';
 import {selectOptions,type TaskProfile,type History,type Selection,type ModelOverride} from './selection.js';
 export const DEFAULT_STOP_PERCENT=5;
-export type RouteOptions={effort?:string;model?:string;pinned?:Record<string,string>;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number;requireKnownQuota?:boolean;quotaGuard?:QuotaGuard;staleMs?:number;profile?:TaskProfile;history?:History;overrides?:Record<string,ModelOverride>;weight?:number;noEffort?:(provider:string,model:string)=>boolean;incompatible?:(provider:string,model:string)=>string|null;effortRequired?:(provider:string,model:string)=>boolean;avoid?:(provider:string,model:string,effort:import('./selection.js').Effort|null)=>string|null;trustEstimated?:boolean;/** An option stronger than the task needs is penalised convexly (default on, every scheduler mode); false disables it for diagnostics only */penalizeOverQualified?:boolean;/** retry ceiling: options above this tier/effort are excluded (a failure that more capability would not fix does not justify escalation) */ceiling?:{tier:import('./selection.js').Tier;effort:import('./selection.js').Effort;why:string}};
-export type Choice={provider:Provider;score:number;/** the provider's established options that were eligible for this task (cheapest first, at most 6), kept for the routing decision record */eligible:{model:string;tier:string|null;effort:string|null;cost:number}[];model:string|undefined;effort:string|undefined;quotaKnown:boolean;selection:Selection;verdict:QuotaVerdict;scope:QuotaScope};
+export type RouteOptions={effort?:string;model?:string;pinned?:Record<string,string>;exclude?:Provider[];now?:number;success?:(p:Provider)=>number;active?:(p:Provider)=>number;stopPercent?:number;requireKnownQuota?:boolean;quotaGuard?:QuotaGuard;staleMs?:number;profile?:TaskProfile;history?:History;overrides?:Record<string,ModelOverride>;weight?:number;noEffort?:(provider:string,model:string)=>boolean;incompatible?:(provider:string,model:string)=>string|null;effortRequired?:(provider:string,model:string)=>boolean;avoid?:(provider:string,model:string,effort:import('./selection.js').Effort|null)=>string|null;trustEstimated?:boolean;/** which call is being routed; when given, Claude's reasoning-work preference (claudePreference) applies */role?:'plan'|'final'|'node';/** An option stronger than the task needs is penalised convexly (default on, every scheduler mode); false disables it for diagnostics only */penalizeOverQualified?:boolean;/** retry ceiling: options above this tier/effort are excluded (a failure that more capability would not fix does not justify escalation) */ceiling?:{tier:import('./selection.js').Tier;effort:import('./selection.js').Effort;why:string}};
+export type Choice={provider:Provider;score:number;/** the provider's established options that were eligible for this task (cheapest first, at most 6), kept for the routing decision record */eligible:{model:string;tier:string|null;effort:string|null;cost:number}[];model:string|undefined;effort:string|undefined;quotaKnown:boolean;selection:Selection;verdict:QuotaVerdict;scope:QuotaScope;/** soft score bonus the provider received for reasoning-heavy work (absent = none) */preference?:{bonus:number;why:string[]}};
 export type Rejection={provider:Provider;state:string;reason:string};
 const TIER_RANK:Record<string,number>={economy:1,standard:2,strong:3};const EFFORT_RANK_:Record<string,number>={low:1,medium:2,high:3};
 /** Score penalty for choosing more capability than required. Convex in the rung gap: 0, .25, .75 for tiers; 0, .05, .15 for effort. Never applied to the requirement itself. */
@@ -13,6 +13,27 @@ export function overQualification(sel:Selection):number{
  const t=sel.option.tier?Math.max(0,TIER_RANK[sel.option.tier]!-TIER_RANK[sel.required.tier]!):0;
  const e=sel.option.effort?Math.max(0,EFFORT_RANK_[sel.option.effort]!-EFFORT_RANK_[sel.required.effort]!):0;
  return .25*(2**t-1)+.05*(2**e-1);
+}
+/**
+ * Soft preference (a score bonus, never a rule): Claude is a strong planner/synthesiser, so it gets a better chance at plan/final calls, reasoning-heavy kinds and
+ * strong-complexity work. It is added AFTER every gate (availability, auth, cooldown, quota, capability/compatibility, task policy, concurrency), so it can only reorder providers
+ * that are already eligible, and the convex over-qualification penalty still applies. Simple/economy node work earns nothing, so cheap parallel workers keep their advantage.
+ */
+export const CLAUDE_PREFERENCE={leader:.30,reasoningKind:.15,strongComplexity:.10,hardNode:.06,cap:.40};
+const REASONING_KINDS=new Set<string>(['architecture','debug','verify','research']);
+export function claudePreference(provider:string,role:RouteOptions['role'],sel:Selection,remaining:number=1):{bonus:number;why:string[]}|undefined{
+ if(provider!=='claude'||!role)return undefined;
+ const p=sel.profile,w=CLAUDE_PREFERENCE;const why:string[]=[];let bonus=0;
+ // a node that needs only the economy tier is simple work: no preference
+ if(role==='node'&&sel.required.tier==='economy')return undefined;
+ if(role==='plan'||role==='final'){bonus+=w.leader;why.push(`${role} call: leader/synthesis work`);}
+ else if(REASONING_KINDS.has(p.kind)){bonus+=w.reasoningKind;why.push(`${p.kind} work: reasoning-heavy`);}
+ if(p.complexity>=4||sel.required.tier==='strong'){bonus+=w.strongComplexity;why.push(`strong-complexity work (c${p.complexity}, needs ${sel.required.tier})`);}
+ if(role==='node'&&p.complexity>=3&&(p.evidence?.points??0)>=1){bonus+=w.hardNode;why.push('hard node: corroborated by '+p.evidence!.points+' evidence signal(s)');}
+ bonus=Math.min(w.cap,bonus);
+ // The preference fades as Claude's own quota runs low (full strength from 40% remaining, none at 0%): scarce quota is never spent because of a preference.
+ const fade=Math.max(0,Math.min(1,remaining/.4));if(fade<1){bonus*=fade;why.push(`faded to ${Math.round(fade*100)}% (Claude quota remaining ${Math.round(remaining*100)}%)`);}
+ return bonus>0?{bonus,why}:undefined;
 }
 const DEFAULT_PROFILE:TaskProfile={kind:'code',complexity:3,reasons:['no task profile supplied'],source:'heuristic'};
 export function policyOf(options:RouteOptions):QuotaPolicy{return options.quotaGuard?.policy??{stopPercent:options.stopPercent??DEFAULT_STOP_PERCENT,staleMs:options.staleMs??60000,requireKnown:options.requireKnownQuota??true,defaultEstimate:0.5};}
@@ -42,8 +63,9 @@ export function rankProviders(caps:Capability[],quota:Snapshot[],state:(p:Provid
   const fit=selection.option.meetsRequirement?1:.5;
   // Convex over-qualification penalty: each rung above what the task needs costs more than the previous one (rung gap g -> 2^g - 1), for tier and (smaller) for effort.
   const over=options.penalizeOverQualified===false?0:overQualification(selection);
-  const score=.25*fit+.15*economy+.20*observed+.20*(options.success?.(c.provider)??.5)+.10*efficiency+.10*latency-over;
-  ranked.push({provider:c.provider,score,eligible:selections.slice(0,6).map(x=>({model:x.option.model,tier:x.option.tier,effort:x.option.effort,cost:x.option.cost})),model:selection.option.model||undefined,effort:selection.option.sendEffort,quotaKnown:verdict.source==='observed',selection,verdict,scope});
+  const preference=claudePreference(c.provider,options.role,selection,observed);
+  const score=.25*fit+.15*economy+.20*observed+.20*(options.success?.(c.provider)??.5)+.10*efficiency+.10*latency-over+(preference?.bonus??0);
+  ranked.push({provider:c.provider,score,...(preference?{preference}:{}),eligible:selections.slice(0,6).map(x=>({model:x.option.model,tier:x.option.tier,effort:x.option.effort,cost:x.option.cost})),model:selection.option.model||undefined,effort:selection.option.sendEffort,quotaKnown:verdict.source==='observed',selection,verdict,scope});
  }
  return {ranked:ranked.sort((a,b)=>b.score-a.score),rejected};
 }

@@ -427,7 +427,8 @@ test('a model that rejects --effort is remembered: it is never used again for wo
  const id=h.store.submit('Inspect the project and its security handling',h.cwd);await h.coordinator.tick();
  assert.equal(h.store.get(id)!.status,'COMPLETED');const bad=h.calls[0]!;assert.ok(bad.effort);assert.equal(h.store.provider(bad.provider as any).noEffort[bad.model!],true);
  const next=h.calls[1]!;assert.ok(next.effort,'the retry still states an effort the CLI supports');assert.ok(!(next.provider===bad.provider&&next.model===bad.model),'the rejecting model is not retried without the flag');
- assert.ok(h.calls.every((c,i)=>i===0||!(c.provider===bad.provider&&c.model===bad.model)));
+ // work that needs an effort level never goes back to the rejecting model; effort-free work (the read-only final answer, effort low) may legitimately use it without a flag (with the Claude final/synthesis preference that is where it now lands)
+ assert.ok(h.calls.every((c,i)=>i===0||!(c.provider===bad.provider&&c.model===bad.model)||(!c.effort&&c.prompt.startsWith('Read-only final response.'))));
 });
 
 test('Antigravity never receives an effort flag: effort is part of the gemini model id; other models take none',()=>{
