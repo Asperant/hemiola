@@ -1,0 +1,21 @@
+const pad=n=>String(n).padStart(2,'0');
+export const fmtTime=t=>{if(t==null)return '—';const d=new Date(t);return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;};
+export const fmtDateTime=t=>{if(t==null)return '—';const d=new Date(t);return `${pad(d.getDate())}.${pad(d.getMonth()+1)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;};
+export const fmtDate=t=>{if(t==null)return '—';const d=new Date(t);return `${pad(d.getDate())}.${pad(d.getMonth()+1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;};
+export function fmtDur(ms){if(ms==null||!Number.isFinite(ms))return '—';const s=Math.max(0,Math.floor(ms/1000));if(s<60)return `${s} sn`;const m=Math.floor(s/60);if(m<60)return `${m}:${pad(s%60)}`;const h=Math.floor(m/60);if(h<48)return `${h} sa ${pad(m%60)} dk`;return `${Math.floor(h/24)} gün ${h%24} sa`;}
+export function fmtClock(ms){if(ms==null||!Number.isFinite(ms))return '—';const s=Math.max(0,Math.floor(ms/1000));const m=Math.floor(s/60);const h=Math.floor(m/60);return h?`${h}:${pad(m%60)}:${pad(s%60)}`:`${m}:${pad(s%60)}`;}
+export function fmtAgo(t,now=Date.now()){if(t==null)return '—';const s=Math.max(0,Math.round((now-t)/1000));if(s<5)return 'şimdi';if(s<60)return `${s} sn önce`;if(s<3600)return `${Math.floor(s/60)} dk önce`;if(s<86400)return `${Math.floor(s/3600)} sa önce`;return `${Math.floor(s/86400)} gün önce`;}
+export function fmtUntil(t,now=Date.now()){if(t==null)return '—';const s=Math.round((t-now)/1000);if(s<=0)return 'şimdi';const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);if(d)return `${d} gün ${h} sa`;if(h)return `${h} sa ${m} dk`;if(m>=2)return `${m} dk`;return `${m}:${pad(s%60)}`;}
+const nf=new Intl.NumberFormat('tr-TR');
+export const fmtNum=n=>n==null||!Number.isFinite(n)?'—':nf.format(Math.round(n));
+export const fmtCompact=n=>{if(n==null||!Number.isFinite(n))return '—';const a=Math.abs(n);if(a>=1e6)return (n/1e6).toFixed(a>=1e7?0:1).replace('.',',')+' Mn';if(a>=1e4)return (n/1e3).toFixed(0)+' B';return nf.format(Math.round(n));};
+export const fmtPct=(n,d=0)=>n==null||!Number.isFinite(n)?'—':`%${(Math.round(n*10**d)/10**d).toString().replace('.',',')}`;
+export const fmtMb=n=>n==null?'—':n>=1024?`${(n/1024).toFixed(1).replace('.',',')} GB`:`${Math.round(n)} MB`;
+export const fmtBytes=n=>{if(n==null)return '—';if(n<1024)return `${n} B`;if(n<1048576)return `${(n/1024).toFixed(0)} KB`;return `${(n/1048576).toFixed(1).replace('.',',')} MB`;};
+export const shortId=id=>id?String(id).slice(0,8):'—';
+export const firstLine=(t,n=140)=>{const l=String(t??'').split('\n').find(x=>x.trim())||'';return l.length>n?l.slice(0,n-1)+'…':l;};
+/** Shorten a long path from the middle so the project (last segments) stays visible. */
+export function midTrunc(p,max=48){p=String(p??'');if(p.length<=max)return p;const keep=max-1;const tail=Math.ceil(keep*0.65);return p.slice(0,keep-tail)+'…'+p.slice(p.length-tail);}
+export const baseName=p=>String(p??'').split('/').filter(Boolean).pop()||String(p??'');
+export const callTail=id=>{const s=String(id??'');return s.length>14?'…'+s.slice(-12):s;};
+export const clampPct=v=>Math.max(0,Math.min(100,v));

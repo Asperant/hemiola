@@ -1,0 +1,96 @@
+// Task detail — the main product screen. Top = decision, middle = evidence (tabs), bottom = raw detail (folded). Sticky summary rail on the right (a strip on narrow screens).
+import {h} from '../core/dom.js';
+import {get,settle,qs} from '../core/api.js';
+import {section,statusBadge,badge,toneBadge,phases,tabs,errBox,skeleton,kv,meter,protectionBadge,runBadge,mono,tick,btn,empty,fold,table,rawBlock} from '../ui/components.js';
+import {icon} from '../ui/icons.js';
+import {taskActionList} from '../ui/actions.js';
+import {openNewTask} from '../ui/newtask.js';
+import {taskTitle,decisionFor,phaseStrip,nodeCounts,listProtection} from '../core/logic.js';
+import {providerName,limitingInfo,RETRY_REASON,EFFECTIVE} from '../core/i18n.js';
+import {fmtClock,fmtDur,fmtNum,fmtCompact,baseName,shortId,fmtDateTime,midTrunc} from '../core/format.js';
+import {link,setQuery} from '../core/router.js';
+import * as T from './task-tabs.js';
+import {dagZoom,dagFit,dagActual} from '../ui/dag.js';
+
+export const TABS=[['overview','Genel'],['dag','Plan & DAG'],['runs','Çalıştırmalar'],['files','Dosyalar & Git'],['verification','Doğrulama'],['security','Güvenlik'],['usage','Kullanım'],['events','Olaylar'],['result','Sonuç']];
+const eventTabs={events:{},security:{category:'security,git'},verification:{type:'verification,verification_failure_typed,verification_refused'}};
+
+/** Annotate nodes with dynamic-expansion, wait reason and measured duration so the DAG, table and drawer agree. */
+export function annotateNodes(task,runs){
+  const dyn=new Set();for(const d of (task.scheduler&&task.scheduler.dynamic)||[])for(const n of d.nodes||[])if(n.key)dyn.add(n.key);
+  const wait=new Map();const pool=task.scheduler&&task.scheduler.pool;if(pool)for(const w of pool.waitingDetail||[])wait.set(w.key,{reason:w.reason,detail:w.detail});if(pool)for(const x of pool.held||[])if(!wait.has(x.node))wait.set(x.node,{reason:'quota',detail:x.reason});
+  const dur=new Map();for(const r of runs||[])if(r.role==='node'&&r.node){const d=r.durationMs;if(typeof d==='number')dur.set(r.node,(dur.get(r.node)||0)+d);}
+  return (task.nodes||[]).map(n=>({...n,dynamic:dyn.has(n.key),wait:wait.get(n.key)||null,durMs:dur.has(n.key)?dur.get(n.key):null}));
+}
+export const taskDetail={
+  title:()=>'Görev',live:true,
+  crumbs(route,m){const t=m&&m.task&&m.task.ok?m.task.data:null;const root=t?(t.gitTrust&&t.gitTrust.root)||t.cwd:null;return [{label:'Tasks',href:'#/tasks'},...(t?[{label:baseName(root),href:link({route:'projects',id:root})}]:[]),{label:shortId(route.id)}];},
+  skeleton:()=>h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},skeleton(2))),section('Karar',skeleton(2)),section('Ayrıntı',skeleton(6))),
+  async load(route,prev){
+    const id=route.id;const tab=route.tab||'overview';
+    const jobs=[settle(get('/api/tasks/'+id)),settle(get('/api/tasks/'+id+'/live')),settle(get('/api/runs'+qs({task:id,limit:200})))];
+    const ev=eventTabs[tab];if(ev)jobs.push(settle(get('/api/events'+qs({v:2,task:id,limit:100,category:ev.category,type:ev.type,before:route.query.before}))));
+    const [task,live,runs,events]=await Promise.all(jobs);
+    const items=runs.ok?runs.data.items:[];
+    return {id,task,live,runs,events:events||(prev&&prev.events)||null,eventsTab:ev?tab:prev&&prev.eventsTab,nodes:task.ok?annotateNodes(task.data,items):[]};
+  },
+  acts:{
+    'dag-zoom'(arg,el){dagZoom(el.closest('.dag-wrap'),arg==='in'?1.2:1/1.2);},'dag-fit'(arg,el){dagFit(el.closest('.dag-wrap'));},'dag-actual'(arg,el){dagActual(el.closest('.dag-wrap'));},
+    clone(arg,el,ctx){const t=ctx.model.task.data;const used=t.budget&&t.budget.calls;openNewTask({prompt:t.prompt,cwd:t.cwd,calls:used&&used.limit?Math.max(10,used.limit*3):null});},
+    bind(name,value){setQuery({[name]:value||null});},
+    dagview(arg){setQuery({view:arg==='table'?'table':null});},
+  },
+  render(m,route,ctx){
+    if(!m.task.ok)return h('div',null,section('Görev',errBox(m.task.error,false)),btn('Görevlere dön',{href:'#/tasks'}));
+    const t=m.task.data;const live=m.live.ok?m.live.data:null;const runs=m.runs.ok?m.runs.data.items:[];const tab=TABS.some(x=>x[0]===route.tab)?route.tab:'overview';const now=ctx.serverNow();
+    const dec=decisionFor(t,live,now);const acts=taskActionList(t);
+    const strip=phaseStrip(t);
+    const header=h('div',{class:'page-h'},h('div',{class:'titles'},
+      h('h1',{class:'wrap-any'},taskTitle(t)),
+      h('div',{class:'row',style:{marginTop:'6px'}},statusBadge(t.status),phases(strip),
+        h('span',{class:'muted'},'Süre ',t.finishedAt?fmtDur(t.finishedAt-t.createdAt):h('span',{'data-tick':'elapsed','data-ts':t.createdAt},fmtClock(now-t.createdAt))),
+        h('span',{class:'mono faint',title:t.id},shortId(t.id)),h('span',{class:'muted trunc',title:t.cwd,style:{maxWidth:'360px'}},midTrunc(t.cwd,52)))),
+      h('div',{class:'row'},acts.map(a=>h('button',{class:['btn',a.tone],type:'button','data-act':'task-action','data-arg':`${t.id}:${a.id}`,disabled:!a.enabled||null,title:a.reason||null,'aria-disabled':a.enabled?null:'true'},a.label)),
+        ['BLOCKED','FAILED','CANCELLED'].includes(t.status)?h('button',{class:'btn desktop-only',type:'button','data-act':'clone',title:'Aynı istek ve proje; yeni bütçeyle başlatılır'},icon('copy'),'Yeni görev olarak kopyala'):null));
+    const band=decisionBand(dec,t);
+    const tabBar=tabs(TABS.map(([id,label])=>({id,label,href:link({route:'tasks',id:t.id,tab:id==='overview'?null:id}),badge:tabBadge(id,t,runs,m)})),tab,'Görev sekmeleri');
+    const content=T.render(tab,{t,live,runs,m,route,ctx,now});
+    return h('div',null,header,band,tabBar,h('div',{class:'task-grid'},h('div',{class:'task-main',role:'tabpanel'},content),summaryRail(t,live,runs,now)));
+  },
+};
+function tabBadge(id,t,runs,m){
+  if(id==='dag')return t.nodes.length?String(t.nodes.length):null;if(id==='runs')return runs.length?String(runs.length):null;
+  if(id==='security'){const bad=runs.filter(r=>r.protection.level==='unprotected'||r.cleanup.treeTerminated===false||r.status==='refused').length;return bad?'⚠ '+bad:null;}
+  if(id==='files')return t.commitWithheld?'⚠':(t.files&&t.files.scopeViolation)?'⚠':null;
+  if(id==='verification')return t.verification.length?(t.verification.at(-1).ok?'✔':'✖'):null;
+  return null;
+}
+function decisionBand(d,t){
+  const toneIcon={ok:'check',warn:'alert',bad:'x',info:'play',unk:'help'}[d.tone]||'info';
+  return h('section',{class:['band',d.tone],'aria-label':'Karar ve sıradaki adım','data-k':'band'},icon(d.icon||toneIcon,{cls:'ic',size:20}),
+    h('div',{class:'stack',style:{gap:'4px',minWidth:0}},h('h2',null,d.title),d.lines.map(l=>h('div',{class:'muted',style:{color:'var(--text)'}},l)),
+      d.question?h('div',{class:'stack',style:{gap:'2px',marginTop:'4px'}},h('b',null,'Ajanın sorusu: '),h('span',{class:'wrap-any'},d.question.text),d.question.options.length?h('ul',{style:{margin:'2px 0',paddingLeft:'18px'}},d.question.options.map(o=>h('li',null,o))):null):null,
+      d.action?h('div',null,h('b',null,'Sıradaki adım: '),d.action):null,
+      d.facts.length?h('div',{class:'facts'},d.facts.map(f=>h('span',{'data-k':f.k},f.k+': ',h('b',{class:'tone-'+f.tone},f.v)))):null,
+      d.raw?fold('Kayıtlı ham neden (Gelişmiş)',h('pre',{class:'raw'},d.raw)):null),
+    h('span'));
+}
+function summaryRail(t,live,runs,now){
+  const b=t.budget;const calls=b.calls,dur=b.duration,tok=b.tokens;const running=runs.filter(r=>r.live).length;
+  const prot=listProtection({calls:runs.filter(r=>r.status!=='refused'&&r.status!=='released'&&r.status!=='skipped').length,sandbox:runs.filter(r=>r.protection.level==='sandbox_proven').length,containmentOnly:runs.filter(r=>r.protection.level==='containment_only').length});
+  const unknownUsage=runs.filter(r=>!r.usage.known&&!['refused','released','skipped'].includes(r.status)).length;
+  const lim=t.scheduler&&t.scheduler.decisions&&t.scheduler.decisions.at(-1);const limInfo=lim&&lim.limiting?limitingInfo(lim.limiting):null;
+  const v=t.verification.at(-1);const verTone=!v?'unk':v.ok?'ok':'bad';
+  const row=(k,val)=>h('div',{class:'rr','data-k':k},h('span',{class:'k'},k),h('span',{class:'v'},val));
+  const pct=(u,l)=>l?Math.min(100,u/l*100):null;
+  return h('aside',{class:'task-rail','aria-label':'Görev özeti'},
+    row('Aşama',phases(phaseStrip(t))),
+    row('Çalıştırmalar',h('span',{'data-live':'1'},`${running} çalışıyor · ${runs.length} toplam`)),
+    row('Kapasite sınırlayıcı',limInfo?h('span',{title:limInfo.hint},limInfo.label):h('span',{class:'faint'},'kayıt yok')),
+    h('div',{class:'rr','data-k':'cb'},h('span',{class:'k'},'Çağrı bütçesi'),calls.limit?meter('',pct(calls.used,calls.limit),{text:`${calls.used}/${calls.limit}`,tone:calls.used>=calls.limit?'bad':calls.used/calls.limit>.8?'warn':null}):h('span',{class:'v'},`${calls.used} · sınırsız`)),
+    h('div',{class:'rr','data-k':'tb'},h('span',{class:'k'},'Süre bütçesi'),dur.limitMs?meter('',pct(dur.usedMs,dur.limitMs),{text:`${fmtDur(dur.usedMs)} / ${fmtDur(dur.limitMs)}`,tone:dur.usedMs>=dur.limitMs?'bad':dur.usedMs/dur.limitMs>.8?'warn':null}):h('span',{class:'v'},fmtDur(dur.usedMs))),
+    row('Token',h('span',{'data-live':'1'},`${fmtCompact(tok.reported)} raporlu`,tok.estimated?` + ~${fmtCompact(tok.estimated)} tahmini`:'',unknownUsage?h('span',{class:'tone-unk'},` · ${unknownUsage} çağrı BİLİNMİYOR`):null)),
+    row('Doğrulama',h('span',{class:'tone-'+verTone},!v?'yapılmadı / henüz yok':v.ok?(v.validated?'✔ geçti':'✔ geçti (doğrulanmamış)'):'✖ başarısız')),
+    row('Güvenlik',prot?protectionBadge(prot.level,{detail:prot.detail}):h('span',{class:'faint'},'çağrı yok')),
+    row('Commit',t.commit?mono(String(t.commit).slice(0,12)):t.commitWithheld?toneBadge('warn','tutuldu','alert'):h('span',{class:'faint'},'yok')));
+}

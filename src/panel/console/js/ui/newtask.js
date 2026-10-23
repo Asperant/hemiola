@@ -1,0 +1,65 @@
+// New task dialog. Basic: request + project. Advanced: priority, agents, allowed providers, work breakdown, call/time/token budget.
+// A task policy can only TIGHTEN the global limits (the server clamps with min()); the form says so. Phones do not offer this action.
+import {h} from '../core/dom.js';
+import {get,post,qs} from '../core/api.js';
+import {openModal} from './modal.js';
+import {toast} from './toast.js';
+import {navigate} from '../core/router.js';
+import {PROVIDER_NAME,SANDBOX_MODE,CONTAINMENT_MODE} from '../core/i18n.js';
+import {actionsAllowed} from '../core/logic.js';
+import {icon} from './icons.js';
+
+const num=(el)=>{const v=el.value.trim();if(v==='')return undefined;const n=Number(v);return Number.isFinite(n)?n:NaN;};
+export function openNewTask(pre={}){
+  if(!actionsAllowed(window.innerWidth).newTask){toast('Yeni görev yalnızca masaüstünden başlatılır.',{tone:'bad'});return null;}
+  const f={prompt:h('textarea',{rows:6,maxlength:20000,placeholder:'Ne yapılmasını istiyorsunuz?','data-autofocus':'1','aria-label':'Görev açıklaması'}),
+    cwd:h('input',{type:'text',list:'projdl',placeholder:'/home/kullanici/proje',spellcheck:'false','aria-label':'Proje dizini (mutlak yol)'}),
+    priority:h('input',{type:'number',min:0,max:100,placeholder:'0'}),mode:'auto',desired:h('input',{type:'number',min:1,max:64,placeholder:'ör. 3'}),maxActive:h('input',{type:'number',min:1,max:64,placeholder:'sınırsız'}),
+    breakdown:'auto',files:h('input',{type:'number',min:1,max:30,placeholder:'ör. 5'}),nodeMin:h('input',{type:'number',min:1,max:120,placeholder:'ör. 20'}),maxNodes:h('input',{type:'number',min:1,max:500,placeholder:'ör. 20'}),
+    calls:h('input',{type:'number',min:3,max:1000,placeholder:'sınırsız'}),minutes:h('input',{type:'number',min:1,max:10080,placeholder:'ör. 60'}),tokens:h('input',{type:'number',min:1000,placeholder:'ör. 500000'})};
+  const provs=Object.keys(PROVIDER_NAME).map(p=>({p,el:h('input',{type:'checkbox',checked:true,'aria-label':PROVIDER_NAME[p]})}));
+  const dl=h('datalist',{id:'projdl'});
+  get('/api/projects').then(r=>{for(const p of (r.items||[]).slice(0,30))dl.append(h('option',{value:p.root},p.name));}).catch(()=>{});
+  f.prompt.value=pre.prompt||'';f.cwd.value=pre.cwd||'';if(pre.calls)f.calls.value=String(pre.calls);
+  const summary=h('div',{class:'stack',style:{gap:'6px'}},h('b',null,'Özet'),h('div',{class:'muted'},'Güvenlik duruşu yükleniyor…'));
+  get('/api/security').then(s=>{const p=s.posture;summary.replaceChildren(h('b',null,'Özet'),
+    h('div',null,'Ajan dosya koruması: ',h('b',null,SANDBOX_MODE[p.sandbox.mode]||p.sandbox.mode)),h('div',null,'Süreç denetimi: ',h('b',null,CONTAINMENT_MODE[p.containment.mode]||p.containment.mode)),
+    h('div',{class:'muted'},'Ajanlar proje dizininde dosya yazar. Görev politikası global limitleri yalnızca sıkılaştırabilir.'));}).catch(()=>{summary.replaceChildren(h('b',null,'Özet'),h('div',{class:'muted'},'Güvenlik duruşu okunamadı.'));});
+  const seg=(key,opts)=>{const wrap=h('div',{class:'seg',role:'group'});const btns=opts.map(([v,l])=>h('button',{type:'button','aria-pressed':String(f[key]===v)},l));btns.forEach((b,i)=>b.addEventListener('click',()=>{f[key]=opts[i][0];btns.forEach((x,j)=>x.setAttribute('aria-pressed',String(j===i)));sync();}));wrap.append(...btns);return wrap;};
+  const manualAgents=h('div',{class:'grid',style:{gridTemplateColumns:'1fr 1fr',gap:'8px'},hidden:true},h('label',{class:'field'},'İstenen ajan sayısı',f.desired),h('label',{class:'field'},'Eşzamanlı ajan üst sınırı',f.maxActive));
+  const manualBreak=h('div',{class:'grid',style:{gridTemplateColumns:'1fr 1fr 1fr',gap:'8px'},hidden:true},h('label',{class:'field'},'Düğüm başına dosya',f.files),h('label',{class:'field'},'Düğüm başına en çok dk',f.nodeMin),h('label',{class:'field'},'En çok düğüm',f.maxNodes));
+  const sync=()=>{manualAgents.hidden=f.mode!=='manual';manualBreak.hidden=f.breakdown!=='manual';};
+  const create=h('button',{class:'btn primary',type:'button'},'Görevi başlat');const cancel=h('button',{class:'btn',type:'button','data-modal-close':'1'},'Vazgeç');
+  const body=h('div',{class:'stack',style:{gap:'12px'}},
+    h('label',{class:'field'},'Görev açıklaması',f.prompt),h('label',{class:'field'},'Proje dizini (mutlak yol)',f.cwd,dl,h('span',{class:'hint'},'Bilinen projeler öneri olarak listelenir; yol sunucuda doğrulanır.')),
+    summary,
+    h('details',{class:'fold'},h('summary',null,'Gelişmiş: öncelik, ajanlar, sağlayıcılar, bütçe'),h('div',{class:'fb stack',style:{gap:'12px'}},
+      h('label',{class:'field'},'Öncelik (0–100)',f.priority),
+      h('div',{class:'stack',style:{gap:'6px'}},h('span',{class:'muted'},'Ajan sayısı'),seg('mode',[['auto','Otomatik'],['manual','Elle']]),manualAgents),
+      h('div',{class:'stack',style:{gap:'6px'}},h('span',{class:'muted'},'İzinli sağlayıcılar (hepsi seçiliyse kısıt yok)'),h('div',{class:'row'},provs.map(x=>h('label',{class:'check'},x.el,PROVIDER_NAME[x.p])))),
+      h('div',{class:'stack',style:{gap:'6px'}},h('span',{class:'muted'},'İş bölümü'),seg('breakdown',[['auto','Otomatik'],['manual','Elle']]),manualBreak),
+      h('div',{class:'grid',style:{gridTemplateColumns:'1fr 1fr 1fr',gap:'8px'}},h('label',{class:'field'},'Çağrı bütçesi (≥3)',f.calls),h('label',{class:'field'},'Süre bütçesi (dk)',f.minutes),h('label',{class:'field'},'Token bütçesi',f.tokens)),
+      h('p',{class:'muted'},'En az 3 çağrı gerekir (plan + düğüm + sonuç raporu). Bütçe görev başladıktan sonra bu ekrandan artırılamaz.'))));
+  const m=openModal({title:'Yeni görev',body,footer:[cancel,create],wide:true});
+  create.addEventListener('click',async()=>{
+    if(m.busy)return;m.setError(null);
+    const prompt=f.prompt.value.trim(),cwd=f.cwd.value.trim();
+    if(prompt.length<3){m.setError('Görev açıklaması en az 3 karakter olmalı.');return;}
+    if(!cwd.startsWith('/')){m.setError('Proje dizini mutlak bir yol olmalı (/ ile başlar).');return;}
+    const policy={};const budget={};const bad=[];
+    const put=(o,k,v,label)=>{if(v===undefined)return;if(Number.isNaN(v)){bad.push(label);return;}o[k]=v;};
+    if(f.mode==='manual'){policy.agentSelectionMode='manual';put(policy,'desiredAgents',num(f.desired),'İstenen ajan sayısı');put(policy,'maxActiveAgents',num(f.maxActive),'Ajan üst sınırı');}
+    else put(policy,'maxActiveAgents',num(f.maxActive),'Ajan üst sınırı');
+    const sel=provs.filter(x=>x.el.checked).map(x=>x.p);if(!sel.length){m.setError('En az bir sağlayıcı seçili olmalı.');return;}if(sel.length<provs.length)policy.allowedProviders=sel;
+    if(f.breakdown==='manual'){policy.workBreakdownMode='manual';put(policy,'preferredNodeFiles',num(f.files),'Düğüm başına dosya');put(policy,'maxNodeMinutes',num(f.nodeMin),'Düğüm süresi');put(policy,'maxNodes',num(f.maxNodes),'En çok düğüm');}
+    put(budget,'calls',num(f.calls),'Çağrı bütçesi');const mins=num(f.minutes);if(mins!==undefined)put(budget,'durationMs',Number.isNaN(mins)?mins:Math.round(mins*60000),'Süre bütçesi');put(budget,'tokens',num(f.tokens),'Token bütçesi');
+    if(bad.length){m.setError('Geçersiz sayı: '+bad.join(', '));return;}
+    if(Object.keys(budget).length)policy.budget=budget;
+    const body={prompt,cwd};const pr=num(f.priority);if(pr!==undefined&&!Number.isNaN(pr))body.priority=pr;if(Object.keys(policy).length)body.policy=policy;
+    m.setBusy(true);
+    try{const r=await post('/api/tasks',body);m.setBusy(false);m.close();toast(r.budgetAdvice&&r.budgetAdvice.headroomAboveMinimum<2?'Görev kuyruğa eklendi. Not: '+r.budgetAdvice.note:'Görev kuyruğa eklendi.');navigate({route:'tasks',id:r.id});}
+    catch(e){m.setBusy(false);m.setError(e&&e.message?e.message:String(e));}
+  });
+  return m;
+}
+export const newTaskButtonIcon=()=>icon('plus');

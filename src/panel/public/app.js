@@ -327,7 +327,7 @@ function schedFactors(c){
     ['RAM',`${ram.freeMb} / ${ram.totalMb} MB boş (yedek ${ram.reserveMb} MB, ajan başına ${ram.perAgentMb} MB) → ${ram.slots} ajan`],
     ['Operatör üst sınırı',f.operatorCap.configured==null?'yok — otomatik (kaynaklara göre)':`${f.operatorCap.configured} ajan (kalan: ${f.operatorCap.slots})`],
     ['Kaynak baskısı',f.pressure?`çarpan ×${f.pressure.factor} — ${f.pressure.reason}`:'—'],
-    ['Aktif / başlatılıyor / hazır',`${f.counters.active} / ${f.counters.young} / ${f.counters.ready}`],
+    ['Aktif / başlatılıyor / hazır',`${f.counters.active} / ${f.counters.young} / ${f.counters.ready??'—'}`],
   ]);
 }
 const PST_TR={ready:'hazır',degraded:'kısıtlı',rate_limited:'oran sınırı',quota_exhausted:'kota tükendi',auth_error:'kimlik doğrulama hatası',no_subscription:'abonelik yok',disabled_by_user:'kullanıcı kapattı',unavailable:'kullanılamıyor'};

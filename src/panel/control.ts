@@ -1,9 +1,13 @@
-import {parseTaskPolicy,budgetAdviceFor} from '../policy.js';
+import {parseTaskPolicy,budgetAdviceFor,resolvePolicy} from '../policy.js';
 import {existsSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import type {Store} from '../queue/task-store.js';
+import type {Config} from '../../config/schema.js';
+import {retryAdvice} from './retry-advice.js';
+import {callsUsed} from './task-extras.js';
 
-export class ControlError extends Error{constructor(message:string,public status=409){super(message);}}
+export class ControlError extends Error{constructor(message:string,public status=409,public code?:string){super(message);}}
+export type ControlOpts={/** the status the operator saw: a different current status refuses the action (stale screen) */expectStatus?:string;/** acknowledgements the retry advice may require */ack?:{cleanup?:boolean;reconcile?:boolean};config?:Config};
 const NOT_EXECUTING=['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'];
 const EXECUTING=['RUNNING','RECOVERING'];
 
@@ -20,9 +24,10 @@ export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;prior
 }
 
 /** Pause/cancel of a running task is only a request: the coordinator applies it after the in-flight model call. */
-export function controlTask(store:Store,id:string,action:string){
+export function controlTask(store:Store,id:string,action:string,opts:ControlOpts={}){
  const task=store.get(id);if(!task)throw new ControlError('Görev bulunamadı.',404);
  const s=task.status;
+ if(opts.expectStatus&&opts.expectStatus!==s)throw new ControlError(`Görev durumu değişti (${opts.expectStatus} → ${s}); ekranı yenileyip yeniden değerlendirin.`,409,'stale_state');
  if(action==='pause'){
   if(NOT_EXECUTING.includes(s)){if(!store.transition(id,NOT_EXECUTING,'PAUSED'))throw new ControlError('Görev durumu değişti; yenileyin.');return {status:'PAUSED',applied:true};}
   if(EXECUTING.includes(s)){store.requestControl(id,'pause');return {status:s,applied:false,message:'Durdurma isteği kaydedildi (henüz uygulanmadı). İşçi çalışan sağlayıcı çağrısını denetimli biçimde sonlandırır ve yeni çağrı başlatmaz; görev ancak işçi onayladıktan sonra duraklatılmış görünür. Adımlar "Canlı durum" kartında.'};}
@@ -34,7 +39,16 @@ export function controlTask(store:Store,id:string,action:string){
  }
  if(action==='retry'){
   if(!['BLOCKED','FAILED'].includes(s))throw new ControlError('Yalnızca engellenmiş/başarısız görev yeniden denenebilir.');
-  store.patch(id,'READY',{...JSON.parse(task.payload),reconciledByUserAt:Date.now(),blocked:undefined});return {status:'READY',applied:true};
+  const payload=JSON.parse(task.payload);
+  let budget:{limit:number|null;used:number}|null=null;
+  if(opts.config){const pol=parseTaskPolicy(payload.policy);if(pol.ok)budget={limit:resolvePolicy(pol.policy,opts.config).budget.calls,used:callsUsed(store,id)};}
+  const advice=retryAdvice({status:s,outcome:payload.outcome,blocked:payload.blocked,budget});
+  if(!advice.allowed)throw new ControlError(advice.reasons.includes('budget_exhausted')?'Görev bütçesi yeniden denemeye yetmiyor ve bütçe bu görevde artırılamıyor; aynı isteği daha yüksek bütçeyle yeni görev olarak başlatın.':'Bu görev şu an yeniden denenemez.',409,'retry_blocked');
+  if(advice.requires.includes('cleanup')&&!opts.ack?.cleanup)throw new ControlError('Sağlayıcı süreçlerinin kapandığı doğrulanamadı: kalan süreçleri elle kontrol ettiğinizi onaylamadan yeniden denenemez.',409,'ack_cleanup_required');
+  if(advice.requires.includes('reconcile')&&!opts.ack?.reconcile)throw new ControlError('Yarım kalmış/uzlaştırılmamış dosya değişikliği olabilir: dosya durumunu uzlaştırdığınızı onaylamadan yeniden denenemez.',409,'ack_reconcile_required');
+  store.patch(id,'READY',{...payload,reconciledByUserAt:Date.now(),blocked:undefined});
+  store.event(id,'task_retry_requested',{by:'panel',from:s,level:advice.level,reasons:advice.reasons,ack:{cleanup:!!opts.ack?.cleanup,reconcile:!!opts.ack?.reconcile}});
+  return {status:'READY',applied:true,advice};
  }
  if(action==='cancel'){
   if([...NOT_EXECUTING,'PAUSED','BLOCKED'].includes(s)){if(!store.transition(id,[...NOT_EXECUTING,'PAUSED','BLOCKED'],'CANCELLED'))throw new ControlError('Görev durumu değişti; yenileyin.');return {status:'CANCELLED',applied:true};}

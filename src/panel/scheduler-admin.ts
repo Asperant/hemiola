@@ -5,6 +5,7 @@ import {schema} from '../../config/schema.js';
 import type {Store} from '../queue/task-store.js';
 import {withMaintenance} from '../updates/maintenance.js';
 import {ControlError} from './control.js';
+import {HEARTBEAT_STALE_MS} from './live.js';
 
 /**
  * Scheduler management for the web panel. It can change exactly TWO configuration keys (schedulerMode, adaptiveMaxAgents), never anything else, and
@@ -79,7 +80,7 @@ export function createSchedulerAdmin(deps:AdminDeps){
  /** Live, verified view: configured (file) vs what the running worker reports. */
  function state(){
   let file:SchedulerSettings|null=null,fileError:string|null=null;try{file=settingsOf(readRaw(deps.configPath));}catch(e:any){fileError=String(e?.message||e).slice(0,300);}
-  const hb=heartbeat();const age=hb?.at?now()-hb.at:null;const alive=age!==null&&age<10000;
+  const hb=heartbeat();const age=hb?.at?now()-hb.at:null;const alive=age!==null&&age<HEARTBEAT_STALE_MS;
   const sch=alive?hb.scheduler:null;
   const workerSettings=sch&&!sch.error?{mode:sch.mode as 'batch'|'adaptive',adaptiveMaxAgents:(sch.operatorCap??null) as number|null}:null;
   const pendingRestart=!!(file&&workerSettings&&(file.mode!==workerSettings.mode||file.adaptiveMaxAgents!==workerSettings.adaptiveMaxAgents));
@@ -111,7 +112,7 @@ export function createSchedulerAdmin(deps:AdminDeps){
   const end=now()+timeout;let last='nabız yok';
   while(now()<end){
    const hb=heartbeat();const s=hb?.scheduler;
-   if(hb&&now()-hb.at<10000&&(oldPid===null||hb.pid!==oldPid)){
+   if(hb&&now()-hb.at<HEARTBEAT_STALE_MS&&(oldPid===null||hb.pid!==oldPid)){
     if(s&&!s.error&&s.mode===want.mode&&(s.operatorCap??null)===want.adaptiveMaxAgents)return;
     last=s?.error?'servis durum hatası: '+s.error:`servis ${s?.mode}/${s?.operatorCap??'otomatik'} bildiriyor`;
    }else last=hb?(hb.pid===oldPid?'eski süreç hâlâ çalışıyor':'nabız eski'):'nabız yok';
@@ -123,7 +124,7 @@ export function createSchedulerAdmin(deps:AdminDeps){
  async function apply(body:unknown){
   let current:SchedulerSettings;try{current=settingsOf(readRaw(deps.configPath));}catch(e:any){throw new ControlError('Mevcut yapılandırma okunamadı/geçersiz; değişiklik yapılmadı: '+String(e?.message||e).slice(0,200),409);}
   const want=parseChange(body,current);
-  const hb0=heartbeat();const alive=!!(hb0?.at&&now()-hb0.at<10000);
+  const hb0=heartbeat();const alive=!!(hb0?.at&&now()-hb0.at<HEARTBEAT_STALE_MS);
   if(!alive)throw new ControlError('Servis yanıt vermiyor (nabız yok); ayar uygulanamaz.',409);
   const running=hb0.scheduler&&!hb0.scheduler.error?{mode:hb0.scheduler.mode as 'batch'|'adaptive',adaptiveMaxAgents:(hb0.scheduler.operatorCap??null) as number|null}:null;
   const sameAsFile=want.mode===current.mode&&want.adaptiveMaxAgents===current.adaptiveMaxAgents;

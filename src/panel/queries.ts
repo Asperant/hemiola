@@ -8,6 +8,12 @@ import {redact} from '../security.js';
 import {usageTotals} from '../quota/usage-ledger.js';
 import {evaluateQuota,type QuotaPolicy,ALL_SCOPE,type QuotaScope} from '../quota/quota-guard.js';
 import type {Snapshot} from '../quota/cclimits-adapter.js';
+import type {Config} from '../../config/schema.js';
+import {HEARTBEAT_STALE_MS} from './live.js';
+import {projectOf} from './projects-api.js';
+import {taskExtras,callsUsed} from './task-extras.js';
+import {publicBlocked} from '../providers/interaction.js';
+import {publicOutcome} from '../outcome.js';
 
 /** Read models for the web panel. Everything comes from the orchestrator's own SQLite database. */
 export const QUOTA_STALE_MS=5*60*1000;
@@ -43,6 +49,8 @@ export function quotaStatus(store:Store,policy:QuotaPolicy,now=Date.now()){
 
 function providerStates(store:Store){return PROVIDERS.map(p=>{const s=store.provider(p);return {provider:p,healthy:s.healthy??null,blockedUntil:s.blockedUntil||0,failures:s.failures||0,lastError:s.lastError||null,total:s.total||0,successes:s.successes||0,avgLatencyMs:s.avgLatencyMs?Math.round(s.avgLatencyMs):null,disabledByUser:!!s.disabledByUser,concurrency:s.capacity?{cap:s.capacity.cap??null,status:s.capacity.status??null,reason:text(s.capacity.reason,200),until:s.capacity.until||null}:null};});}
 
+export const providerStatesOf=providerStates;
+
 export function counts(store:Store){
  const c:Record<string,number>={};for(const r of store.db.prepare('SELECT status,COUNT(*) n FROM tasks GROUP BY status').all() as any[])c[r.status]=r.n;
  const g=(...s:string[])=>s.reduce((a,k)=>a+(c[k]||0),0);
@@ -57,19 +65,44 @@ export function recentEvents(store:Store,limit=30,onlyProblems=false){
 }
 
 export function overview(store:Store,heartbeat:{at?:number;pid?:number}|null,resources:unknown,now=Date.now(),policy?:QuotaPolicy){
- const alive=!!heartbeat?.at&&now-heartbeat.at<15000;
+ const alive=!!heartbeat?.at&&now-heartbeat.at<HEARTBEAT_STALE_MS;
  return {service:{state:alive?'healthy':'unavailable',pid:heartbeat?.pid??null,heartbeatAgeMs:heartbeat?.at?now-heartbeat.at:null},counts:counts(store),activeAgents:activeAgentCount(store),providers:providerStates(store),quota:quotaRows(store,now),quotaStatus:policy?quotaStatus(store,policy,now):[],resources,errors:recentEvents(store,8,true),events:recentEvents(store,12)};
 }
 
 const STATUS_ORDER:Record<string,number>={RUNNING:0,RECOVERING:0,READY:1,WAITING_FOR_QUOTA:1,WAITING_FOR_RESOURCES:1,PAUSED:2,BLOCKED:3,FAILED:3,COMPLETED:4,CANCELLED:4};
-export function taskList(store:Store,opts:{status?:string;q?:string;limit?:number;offset?:number}={}){
- const where:string[]=[];const args:any[]=[];
- if(opts.status&&/^[A-Z_]+$/.test(opts.status)){where.push('status=?');args.push(opts.status);}
+export type TaskListOpts={status?:string;statuses?:string[];q?:string;limit?:number;offset?:number;project?:string;provider?:string;since?:number;until?:number;sort?:string;dir?:string;outcome?:string;now?:number;cwdRoots?:boolean};
+const SORTS:Record<string,string>={updated:'updated_at',created:'created_at',status:"CASE status WHEN 'RUNNING' THEN 0 WHEN 'RECOVERING' THEN 0 WHEN 'READY' THEN 1 WHEN 'WAITING_FOR_QUOTA' THEN 1 WHEN 'WAITING_FOR_RESOURCES' THEN 1 WHEN 'PAUSED' THEN 2 WHEN 'BLOCKED' THEN 3 WHEN 'FAILED' THEN 3 ELSE 4 END"};
+/** Protection counts per task (distinct calls): derived from sandbox/containment `established` events. UNKNOWN stays distinguishable: `calls` counts started calls only. */
+function protectionCounts(store:Store,ids:string[]){
+ const out=new Map<string,{calls:number;sandbox:number;containmentOnly:number}>();if(!ids.length)return out;
+ const rows=store.db.prepare(`SELECT task_id,type,json_extract(payload,'$.callId') cid FROM events WHERE task_id IN (${ids.map(()=>'?').join(',')}) AND (type='provider_call_started' OR (type='worker_sandbox' AND json_extract(payload,'$.state')='established' AND json_extract(payload,'$.applied')=1) OR (type='worker_containment' AND json_extract(payload,'$.state')='established'))`).all(...ids) as any[];
+ const m=new Map<string,{st:Set<string>;sb:Set<string>;ct:Set<string>}>();
+ for(const r of rows){const x=m.get(r.task_id)??m.set(r.task_id,{st:new Set(),sb:new Set(),ct:new Set()}).get(r.task_id)!;(r.type==='provider_call_started'?x.st:r.type==='worker_sandbox'?x.sb:x.ct).add(r.cid);}
+ for(const [k,x] of m){const all=new Set([...x.st,...x.sb,...x.ct]);out.set(k,{calls:all.size,sandbox:x.sb.size,containmentOnly:[...x.ct].filter(c=>!x.sb.has(c)).length});}
+ return out;
+}
+export function taskList(store:Store,opts:TaskListOpts={}){
+ const where:string[]=[];const args:any[]=[];const now=opts.now??Date.now();
+ const statuses=(opts.statuses??(opts.status?[opts.status]:[])).filter(x=>/^[A-Z_]+$/.test(x));
+ if(statuses.length){where.push(`status IN (${statuses.map(()=>'?').join(',')})`);args.push(...statuses);}
  if(opts.q){where.push('(prompt LIKE ? OR cwd LIKE ? OR id LIKE ?)');const like='%'+opts.q.replace(/[%_]/g,'')+'%';args.push(like,like,like);}
+ if(opts.provider&&/^[a-z]{1,20}$/.test(opts.provider)){where.push("EXISTS(SELECT 1 FROM events e WHERE e.task_id=tasks.id AND e.type='provider_assigned' AND json_extract(e.payload,'$.provider')=?)");args.push(opts.provider);}
+ if(opts.since){where.push('updated_at>=?');args.push(opts.since);}if(opts.until){where.push('updated_at<=?');args.push(opts.until);}
+ if(opts.outcome&&/^[a-z_]{1,40}$/.test(opts.outcome)){where.push("(json_extract(payload,'$.outcome.code')=? OR json_extract(payload,'$.blocked.reason')=?)");args.push(opts.outcome,opts.outcome);}
+ if(opts.project){const ids=(store.db.prepare("SELECT id,cwd,json_extract(payload,'$.gitPin.top') pin FROM tasks").all() as any[]).filter(t=>projectOf(t.cwd,t.pin,now).root===opts.project).map(t=>t.id);where.push(ids.length?`id IN (${ids.map(()=>'?').join(',')})`:'0');args.push(...ids);}
  const clause=where.length?'WHERE '+where.join(' AND '):'';
  const total=(store.db.prepare(`SELECT COUNT(*) n FROM tasks ${clause}`).get(...args) as any).n;
- const rows=store.db.prepare(`SELECT id,prompt,cwd,status,priority,next_at,created_at,updated_at,payload FROM tasks ${clause} ORDER BY created_at DESC LIMIT ? OFFSET ?`).all(...args,Math.min(opts.limit||50,200),Math.max(opts.offset||0,0)) as any[];
- return {total,items:rows.map(t=>({id:t.id,prompt:text(t.prompt,240),cwd:t.cwd,status:t.status,priority:t.priority,nextAt:t.next_at||null,createdAt:t.created_at,updatedAt:t.updated_at,phase:parse(t.payload).phase??null,progress:progress(store,t.id,t.status,parse(t.payload).phase),pendingControl:store.pendingControl(t.id)})).sort((a,b)=>(STATUS_ORDER[a.status]??5)-(STATUS_ORDER[b.status]??5)||b.createdAt-a.createdAt)};
+ const sortKey=opts.sort&&SORTS[opts.sort]?opts.sort:null;const dir=opts.dir==='asc'?'ASC':'DESC';
+ const order=sortKey?`${SORTS[sortKey]} ${dir}, created_at DESC`:'created_at DESC';
+ const rows=store.db.prepare(`SELECT id,prompt,cwd,status,priority,next_at,created_at,updated_at,payload FROM tasks ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args,Math.min(opts.limit||50,200),Math.max(opts.offset||0,0)) as any[];
+ const prot=protectionCounts(store,rows.map(r=>r.id));
+ const items=rows.map(t=>{const p=parse(t.payload);const nodes=store.nodes(t.id);const pr=projectOf(t.cwd,p.gitPin?.top,now);const o=publicOutcome(p.outcome);const b=publicBlocked(p.blocked);const terminal=['COMPLETED','FAILED','CANCELLED','BLOCKED'].includes(t.status);
+  return {id:t.id,prompt:text(t.prompt,240),cwd:t.cwd,status:t.status,priority:t.priority,nextAt:t.next_at||null,createdAt:t.created_at,updatedAt:t.updated_at,phase:p.phase??null,progress:progress(store,t.id,t.status,p.phase),pendingControl:store.pendingControl(t.id),
+   project:{root:pr.root,name:pr.root.split('/').filter(Boolean).pop()||pr.root,isGit:pr.isGit},nodes:{done:nodes.filter(n=>n.status==='COMPLETED').length,total:nodes.length},
+   leader:p.leader?.provider?{provider:p.leader.provider,model:p.leader.model??null}:null,elapsedMs:Math.max(0,(terminal?t.updated_at:now)-t.created_at),calls:callsUsed(store,t.id),
+   security:prot.get(t.id)??{calls:0,sandbox:0,containmentOnly:0},code:o?.code??b?.reason??null,commit:typeof p.commit==='string'?p.commit.slice(0,12):null,commitWithheld:!!p.commitWithheld};});
+ const sorted=sortKey?items:items.sort((a,b)=>(STATUS_ORDER[a.status]??5)-(STATUS_ORDER[b.status]??5)||b.createdAt-a.createdAt);
+ return {total,items:sorted};
 }
 
 function progress(store:Store,id:string,status:string,phase?:string){
@@ -111,7 +144,7 @@ export function tokens(store:Store,taskId:string,provider?:string|null){
  return {reported:{input:t.reported.input,output:t.reported.output,cacheRead:t.reported.cacheRead,cacheWrite:t.reported.cacheWrite,engineTurns:t.reported.turns,coverage:t.reported.coverage,inputSemantics:t.reported.inputSemantics,calls:t.reported.calls,available:t.reported.input!==null||t.reported.output!==null,costUsd:t.reported.costUsd},estimated:{input:t.estimated.input,output:t.estimated.output,calls:t.estimated.calls,label:'tahmini'},localRequests:t.localRequests,supersededEstimates:t.supersededEstimates,legacyRowsIgnored:t.legacyRowsIgnored,requests:t.localRequests,costNote:t.costNote};
 }
 
-export function taskDetail(store:Store,id:string,now=Date.now()){
+export function taskDetail(store:Store,id:string,now=Date.now(),cfg?:Config){
  const t=store.get(id);if(!t)return null;
  const payload=parse(t.payload);const nodes=store.nodes(id);const all=assignments(store,id);
  const events=(store.db.prepare('SELECT id,type,payload,created_at FROM events WHERE task_id=? ORDER BY id').all(id) as any[]);
@@ -124,12 +157,12 @@ export function taskDetail(store:Store,id:string,now=Date.now()){
  const usage=[...new Set(all.map(a=>a.provider))].map(p=>({provider:p,...tokens(store,id,p)!}));
  return {id:t.id,prompt:text(t.prompt,20000),cwd:t.cwd,status:t.status,priority:t.priority,phase:payload.phase??null,progress:progress(store,id,t.status,payload.phase),createdAt:t.created_at,startedAt:first,finishedAt:terminal?t.updated_at:null,updatedAt:t.updated_at,nextAt:t.next_at||null,waitReason:text(payload.waitReason,400),error:text(payload.error,2000),pendingControl:store.pendingControl(id),
   leader:leader?{provider:leader.provider,model:leader.model,effort:leader.effort}:null,finalOutput:lp?.finalBy?{provider:lp.finalBy.provider,model:lp.finalBy.model??'sağlayıcı varsayılanı',effort:lp.finalBy.effort??'sağlayıcı varsayılanı',switchedFromLeader:!!lp.switched,status:lp.status}:null,memory:payload.memory?{status:payload.memory.status,entries:payload.memory.entries??null,error:payload.memory.error?text(payload.memory.error,300):null}:null,rollback:payload.rollback??null,
-  nodes:nodes.map(n=>({key:n.key,goal:text(n.goal,1000),status:n.status,attempts:n.attempts,provider:n.provider??null,model:n.model??null,effort:n.routing?.effort??n.effort??null,routing:n.routing??null,dependsOn:n.dependsOn||[],scopes:n.scopes||[],readOnly:!!n.readOnly,result:text(n.result,3000),handedOff:all.some(a=>a.node===n.key&&a.handedOff)})),
+  nodes:nodes.map(n=>({key:n.key,goal:text(n.goal,1000),status:n.status,attempts:n.attempts,provider:n.provider??null,model:n.model??null,effort:n.routing?.effort??n.effort??null,routing:n.routing??null,dependsOn:n.dependsOn||[],scopes:n.scopes||[],readOnly:!!n.readOnly,result:text(n.result,3000),handedOff:all.some(a=>a.node===n.key&&a.handedOff),priority:typeof n.priority==='number'?n.priority:null,kind:text(n.kind,30),complexity:typeof n.complexity==='number'?n.complexity:null,acceptance:Array.isArray(n.acceptance)?n.acceptance.slice(0,20).map((x:unknown)=>text(x,400)):n.acceptance?[text(n.acceptance,800)]:[],tools:Array.isArray(n.tools)?n.tools.slice(0,30).map((x:unknown)=>text(String(x),60)):[],recovery:n.recovery?{state:text(n.recovery.state,30),continuations:n.recovery.count??0,reason:text(n.recovery.reason,300)}:null})),
   assignments:all,handoffs,verification,errors,usage,commit:typeof payload.commit==='string'?payload.commit:null,result:text(payload.result,20000),validated:payload.validated??null,files:{...changedFiles(t.cwd,payload.commit,t.status,payload.gitPin),scopeViolation:latestScopeViolation(events)},scheduler:schedulerView(payload,events),
-  timeline:events.slice(-150).map(e=>({id:e.id,type:e.type,at:e.created_at,detail:text(e.payload,500)}))};
+  timeline:events.slice(-150).map(e=>({id:e.id,type:e.type,at:e.created_at,detail:text(e.payload,500)})),...taskExtras(store,t,payload,cfg,now)};
 }
 
-function sanitizeChecks(v:any){return {ok:!!v.ok,validated:!!v.validated,results:(Array.isArray(v.results)?v.results:[]).slice(0,20).map((r:any)=>({cmd:text(r.cmd,200),args:Array.isArray(r.args)?r.args.map((a:any)=>text(String(a),200)):[],ok:r.ok??(r.code===0),code:r.code??null,output:text(r.output??r.stdout??'',1500)}))};}
+function sanitizeChecks(v:any){return {ok:!!v.ok,validated:!!v.validated,results:(Array.isArray(v.results)?v.results:[]).slice(0,20).map((r:any)=>({cmd:text(r.cmd,200),args:Array.isArray(r.args)?r.args.map((a:any)=>text(String(a),200)):[],ok:r.ok??(r.code===0),code:r.code??null,output:text(r.output??r.stdout??'',1500),isolation:typeof r.isolation==='string'?r.isolation.slice(0,20):null,exitCode:typeof r.exitCode==='number'?r.exitCode:null,timedOut:!!r.timedOut,skipped:!!r.skipped,durationMs:typeof r.durationMs==='number'?r.durationMs:null}))};}
 
 /** Trusted Git for the panel: pinned to the repository recorded at the task's baseline. A task without a pin (queued, or created before the pin existed) keeps the previous hardened, unpinned behaviour. */
 function git(cwd:string,args:string[],pin?:GitPin){return pin?trustedGit(pin,cwd,args,{timeout:5000,maxBuffer:1<<20,stdio:['ignore','pipe','ignore']}):execFileSync('git',[...GIT_HARDENING,'-C',cwd,...args],{env:gitEnv(),encoding:'utf8',timeout:5000,maxBuffer:1<<20,stdio:['ignore','pipe','ignore']});}

@@ -372,7 +372,7 @@ export class Coordinator {
   const resources=this.takeSnapshot();
   const plan=adaptiveCapacity({resources,active:activeCalls,young:0,unrouted:0,ready:64,providers:this.providerLoads(),stopPercent:c.quotaStopPercent,limits:{minFreeMemoryMb:c.minFreeMemoryMb,maxCpuRatio:c.maxCpuRatio,agentMemoryMb:c.agentMemoryMb,agentCpuCores:c.adaptiveAgentCpuCores,hardCap:c.adaptiveMaxAgents}});
   const providerCapacity=this.providerCapacityReport();
-  const factors=buildCapacityFactors({plan,resources,config:c,pressure:this.pressureInfo(),providerCapacity:providerCapacity as ProviderCapacityRow[]});
+  const factors=buildCapacityFactors({plan,resources,config:c,pressure:this.pressureInfo(),providerCapacity:providerCapacity as ProviderCapacityRow[],readyIsProbe:true});
   return {...base,providerCapacity,capacity:{newSlots:plan.newSlots,totalAgents:plan.total,limiting:plan.limiting,reason:plan.reason,factors}};
  }
  providerCapacityReport(){return this.caps.map(c=>this.pcap.describe(c.provider,this.providerActive.get(c.provider)||0,this.pressure()));}
