@@ -89,6 +89,26 @@ export class Coordinator {
  private overrides():Record<string,ModelOverride>{return {...Object.fromEntries(Object.entries(this.config.modelTiers).map(([m,tier])=>[m,{tier}])),...this.config.modelCapabilities};}
  private get quotaError(){return this.quotaErrors.size?[...this.quotaErrors.values()].join('; '):null;}
  private rs(p:Provider){let st=this.readState.get(p);if(!st){st={lastRead:0,blockedUntil:0,errorStreak:0,quotaAt:0,inflight:null};this.readState.set(p,st);}return st;}
+ /**
+  * Service start: re-adopts the last observations recorded by the previous process, under exactly the rule that already governs retained observations at runtime
+  * (fresh, numeric, inside quotaStaleMs, window not reset). They keep their ORIGINAL time stamp, so they age honestly and are never presented as new. This stops one failed
+  * first read after a restart (provider rate limit) from leaving the gate with nothing at all; it also counts as the last read, so a restart does not immediately re-read a rate-limited endpoint.
+  */
+ restoreQuota(now=Date.now()):Record<string,number>{
+  const restored:Record<string,number>={};
+  for(const c of this.caps){
+   const rows=this.store.db.prepare('SELECT payload FROM quota_snapshots WHERE provider=? AND created_at>=? ORDER BY id DESC LIMIT 60').all(c.provider,now-this.config.quotaStaleMs) as {payload:string}[];
+   const latest=new Map<string,Snapshot>();
+   for(const r of rows){let s:Snapshot;try{s=JSON.parse(r.payload);}catch{continue;}if(!latest.has(s.window))latest.set(s.window,s);}
+   const kept=[...latest.values()];
+   // Only a COMPLETE, good last observation is re-adopted: any error/unknown/stale/expired row means the previous reading was not a clean one.
+   const good=kept.length>0&&kept.every(s=>s.remaining!==null&&s.freshness==='fresh'&&typeof s.fetchedAt==='number'&&now-s.fetchedAt<=this.config.quotaStaleMs&&s.fetchedAt<=now&&!(typeof s.resetsAt==='number'&&s.resetsAt<=now));
+   if(!good)continue;
+   this.quota=[...this.quota.filter(x=>x.provider!==c.provider),...kept];restored[c.provider]=kept.length;
+   const st=this.rs(c.provider);const newest=Math.max(...kept.map(s=>s.fetchedAt));st.lastRead=newest;st.quotaAt=newest;
+  }
+  return restored;
+ }
  /** Forces the next read of every provider (cache, throttle and backoff windows are cleared). */
  invalidateQuota(){for(const st of this.readState.values()){st.quotaAt=0;st.lastRead=0;st.blockedUntil=0;}}
  /**
@@ -129,8 +149,9 @@ export class Coordinator {
     const previous=this.quota.filter(x=>x.provider===p);
     if(rows.every(x=>x.remaining===null)){
      const prev=previous.filter(x=>x.remaining!==null&&x.freshness==='fresh'&&stamp-x.fetchedAt<=this.config.quotaStaleMs);
-     if(prev.length&&rows.some(x=>x.freshness==='error'||x.freshness==='unknown')){fail(p,'quota reader error');continue;}
-     if(rows.some(x=>x.freshness==='error')){this.quota=[...this.quota.filter(x=>x.provider!==p),...rows];for(const q of rows)this.store.receipt('quota_snapshots',q);fail(p,'quota reader error');continue;}
+     const why=(()=>{const r=rows.find(x=>x.errorType);return r?`quota reader error (${r.errorType}${r.errorReason?': '+r.errorReason:''})`:'quota reader error';})();
+     if(prev.length&&rows.some(x=>x.freshness==='error'||x.freshness==='unknown')){fail(p,why);continue;}
+     if(rows.some(x=>x.freshness==='error')){this.quota=[...this.quota.filter(x=>x.provider!==p),...rows];for(const q of rows)this.store.receipt('quota_snapshots',q);fail(p,why);continue;}
     }
     this.quota=[...this.quota.filter(x=>x.provider!==p),...rows];for(const q of rows)this.store.receipt('quota_snapshots',q);
     st.quotaAt=stamp;st.errorStreak=0;st.blockedUntil=0;this.quotaErrors.delete(p);result[p]='ok';

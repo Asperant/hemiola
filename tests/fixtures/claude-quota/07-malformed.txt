@@ -1,0 +1,1 @@
+{"claude": {"status": "ok", "source": "claude_code_oauth", "five_hour": {"used": "79.0%", 

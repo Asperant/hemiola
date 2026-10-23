@@ -1,0 +1,24 @@
+{
+    "claude": {
+        "seven_day": {
+            "remaining": "26.0%",
+            "resets_in": "1d 2h",
+            "used": "74.0%",
+            "resets_at": "2026-10-24T05:59:59.965980+00:00"
+        },
+        "newField": {
+            "x": 1
+        },
+        "five_hour": {
+            "unknownKey": true,
+            "remaining": "21.0%",
+            "used": "79.0%",
+            "resets_at": "2026-10-23T03:39:59.965962+00:00"
+        },
+        "status": "ok",
+        "source": "claude_code_oauth"
+    },
+    "extra_provider": {
+        "whatever": 1
+    }
+}

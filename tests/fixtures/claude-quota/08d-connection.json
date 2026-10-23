@@ -1,0 +1,1 @@
+{"claude": {"error": "HTTP 0", "details": "Connection error: HTTPSConnectionPool(host='api.anthropic.com', port=443): Max retries exceeded"}}

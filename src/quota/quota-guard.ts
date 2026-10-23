@@ -32,6 +32,8 @@ export const reportedGroups=(snaps:Snapshot[],provider:Provider):string[]=>provi
 const missingGroups=(snaps:Snapshot[],provider:Provider,kind:WindowKind,scope:QuotaScope)=>scope.group?[]:reportedGroups(snaps,provider).filter(g=>!snaps.some(s=>s.provider===provider&&s.window===`${g}:${kind}`));
 const rowsFor=(snaps:Snapshot[],provider:Provider,kind:WindowKind,scope:QuotaScope)=>snaps.filter(s=>s.provider===provider&&(scope.group?s.window===`${scope.group}:${kind}`:s.window===kind||s.window.endsWith(':'+kind)));
 
+/** Appends the reader's own error class and short reason (e.g. " (auth_required: Token expired)") when the rows carry one: auth, rate-limit, timeout and parse problems stay distinguishable. */
+const typed=(rows:Snapshot[])=>{const r=rows.find(s=>s.freshness==='error'&&s.errorType);return r?` (${r.errorType}${r.errorReason?': '+r.errorReason:''})`:'';};
 function evalWindow(provider:Provider,snaps:Snapshot[],kind:WindowKind,policy:QuotaPolicy,now:number,estimate:number,reserved:number,scope:QuotaScope):WindowVerdict{
  const stop=kind==='five_hour'?policy.stopPercent:policy.weeklyStopPercent??0;
  const tolerated=!policy.requireKnown||(kind==='seven_day'&&policy.requireWeekly===false);
@@ -58,7 +60,7 @@ function evalWindow(provider:Provider,snaps:Snapshot[],kind:WindowKind,policy:Qu
  }
  const passed=bad.some(s=>s.remaining!==null&&resetPassed(s));
  const state:QuotaState=!bad.length&&gaps.length?'unknown':bad.some(s=>s.freshness==='error')?'error':passed||bad.some(s=>s.remaining!==null&&(s.freshness==='stale'||now-s.fetchedAt>policy.staleMs))?'stale':'unknown';
- const why=!bad.length&&gaps.length?gapText:state==='error'?'quota reader reported an error':passed?'observation predates the window reset time; a new reading is required':state==='stale'?`last observation older than ${Math.round(policy.staleMs/1000)}s`:`${label} remaining not reported`;
+ const why=!bad.length&&gaps.length?gapText:state==='error'?`quota reader reported an error${typed(bad)}`:passed?'observation predates the window reset time; a new reading is required':state==='stale'?`last observation older than ${Math.round(policy.staleMs/1000)}s`:`${label} remaining not reported`;
  return {...base,...observed,allowed:tolerated,state,reason:`${label}: ${why}${bad.length&&good.length?` (${bad.length} of ${rows.length} rows unusable)`:''}${bad.length&&gaps.length?`; ${gapText}`:''}${tolerated?' (policy: tolerated)':''}`};
 }
 
