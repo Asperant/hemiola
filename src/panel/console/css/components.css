@@ -25,7 +25,7 @@ label.field{display:flex;flex-direction:column;gap:var(--s-2);font-size:var(--fs
 label.field>.hint{font-weight:400;color:var(--text-3)}
 label.check{display:flex;align-items:center;gap:var(--s-3);font-size:var(--fs-md)}
 input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
-.seg{display:inline-flex;border:var(--bw) solid var(--control-border);border-radius:var(--r-2);overflow:hidden}
+.seg{display:inline-flex;align-self:flex-start;border:var(--bw) solid var(--control-border);border-radius:var(--r-2);overflow:hidden}
 .seg button{height:26px;padding:0 var(--s-5);border:0;border-right:var(--bw) solid var(--border);background:var(--surface);cursor:pointer;color:var(--text-2)}
 .seg button:last-child{border-right:0}.seg button[aria-pressed="true"]{background:var(--accent-bg);color:var(--accent);font-weight:600}
 /* ---- layout primitives ---- */

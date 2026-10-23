@@ -11,16 +11,17 @@ import {eventTable} from './event-list.js';
 export const projectsList={
   title:()=>'Projects',crumbs:()=>[{label:'Projects'}],
   skeleton:()=>section('Projeler',skeleton(5)),
-  async load(){return {p:await settle(get('/api/projects'))};},
+  async load(){const [p,mem]=await Promise.all([settle(get('/api/projects')),settle(get('/api/memory'))]);return {p,mem};},
   render(m,route,ctx){
     const now=ctx.serverNow();const r=m.p;
+    const gm=m.mem.ok?section(`Genel hafıza (proje dışı) · ${m.mem.data.globalTotal}`,m.mem.data.global.length?table({rows:m.mem.data.global,key:g=>String(g.id),caption:'Genel hafıza',cols:[{label:'Konu',render:g=>g.topic},{label:'Not',cls:'wrap',render:g=>h('span',{class:'wrap-any'},g.content)},{label:'Doğrulanmış',render:g=>g.verified?toneBadge('ok','evet','check'):toneBadge('unk','hayır','help')},{label:'Zaman',render:g=>fmtAgo(g.at,now)}]}):h('div',{class:'muted'},'Genel hafıza kaydı yok.'),{flush:m.mem.data.global.length>0,id:'gmem',sub:'Doğrulama yalnızca CLI’dan (memory-verify)'}):null;
     const body=!r.ok?errBox(r.error):table({rows:r.data.items,key:p=>p.root,href:p=>link({route:'projects',id:p.root}),caption:'Projeler',empty:{title:'Henüz proje yok',detail:'Bir görev başlatıldığında projesi burada türetilir.'},
       cols:[{label:'Proje',cls:'wrap',render:p=>h('div',null,h('b',null,p.name),' ',p.isGit?tag('git'):tag('dizin'),h('div',{class:'faint mono',title:p.root},midTrunc(p.root,52)))},
         {label:'Görevler',render:p=>h('span',{class:'row nw'},p.tasks.active?toneBadge('info',p.tasks.active+' aktif','play'):null,p.tasks.waiting?toneBadge('warn',p.tasks.waiting+' bekliyor','clock'):null,p.tasks.blocked?toneBadge('bad',p.tasks.blocked+' engelli','x'):null,h('span',{class:'muted'},`${p.tasks.completed} tamam / ${p.tasks.total}`))},
         {label:'Son etkinlik',render:p=>h('span',{'data-tick':'ago','data-ts':p.lastActivityAt},fmtAgo(p.lastActivityAt,now))},
         {label:'Son sonuç',cls:'wrap',render:p=>p.lastTask?h('span',null,statusBadge(p.lastTask.status),p.lastTask.outcomeCode?h('span',{class:'muted'},' '+stopInfo(p.lastTask.outcomeCode).title):null):'—'},
         {label:'Son commit',render:p=>p.lastCommit?mono(p.lastCommit.hash.slice(0,10)):'—'},{label:'Hafıza',num:true,render:p=>p.memory?`${p.memory.n} (${p.memory.verified} doğrulanmış)`:'—'}]});
-    return h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Projects'),h('div',{class:'sub'},'Çalışma alanları, görevlerin Git kökünden (yoksa dizininden) türetilir; ayrı bir proje kaydı yoktur.'))),section('Projeler',body,{flush:true}));
+    return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Projects'),h('div',{class:'sub'},'Çalışma alanları, görevlerin Git kökünden (yoksa dizininden) türetilir; ayrı bir proje kaydı yoktur.'))),section('Projeler',body,{flush:true}),gm);
   },
 };
 const TABS=[['tasks','Görevler'],['git','Git'],['memory','Hafıza'],['events','Olaylar'],['usage','Kullanım']];

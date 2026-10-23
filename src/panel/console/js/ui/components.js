@@ -41,10 +41,10 @@ export function resultSection(title,result,render,o={}){
 /** cols: [{label,render(row),cls,num,sort}] ; rows keyed by key(row); a row with href(row) is keyboard reachable and navigates on Enter/click. */
 export function table({cols,rows,key,href,selected,empty:em,sort,caption,wrapCls}){
   if(!rows.length&&em)return empty(em.title,em.detail);
-  const head=h('tr',null,cols.map(c=>h('th',{class:c.num&&'num',scope:'col','aria-sort':sort&&c.sort&&sort.key===c.sort?(sort.dir==='asc'?'ascending':'descending'):null},
+  const head=h('tr',null,cols.map(c=>h('th',{class:[c.num&&'num',c.hideM&&'hide-m'],scope:'col','aria-sort':sort&&c.sort&&sort.key===c.sort?(sort.dir==='asc'?'ascending':'descending'):null},
     c.sort?h('button',{class:'sort',type:'button','data-act':'sort','data-arg':c.sort},c.label,sort&&sort.key===c.sort?icon('chevron',{size:10,cls:'sort-ic'}):null):c.label)));
   const body=rows.map((r,i)=>{const hr=href&&href(r);const sel=selected&&selected(r);
-    return h('tr',{'data-k':key?key(r):String(i),'data-href':hr||null,tabindex:hr?0:null,role:hr?'link':null,'aria-selected':sel?'true':null},cols.map(c=>h('td',{class:[c.num&&'num',c.cls]},c.render(r))));});
+    return h('tr',{'data-k':key?key(r):String(i),'data-href':hr||null,tabindex:hr?0:null,role:hr?'link':null,'aria-selected':sel?'true':null},cols.map(c=>h('td',{class:[c.num&&'num',c.cls,c.hideM&&'hide-m']},c.render(r))));});
   return h('div',{class:['tw',wrapCls]},h('table',{class:'t'},caption?h('caption',{class:'sr'},caption):null,h('thead',null,head),h('tbody',null,body)));
 }
 export const kv=(pairs)=>h('dl',{class:'kv'},pairs.filter(Boolean).flatMap(([k,v])=>[h('dt',null,k),h('dd',null,v??'—')]));

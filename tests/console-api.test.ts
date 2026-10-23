@@ -135,7 +135,7 @@ test('providers: one entity with availability, policy, capacity, quota, stats, m
  f.store.reservationOpen({instance:'i1',provider:'codex',scope:'*',five:.5,weekly:.1});
  const rv=(await get(f.base,s,'/api/quota/reservations?provider=codex')).body;assert.equal(rv.open.length,1);assert.ok(rv.reservedFive>0);
  recordUsage(f.store.db,f.seeded.ids.completed,usageRecords('c-u1','codex',400,100,{source:'reported',input:100,output:20,turns:1,schema:2}));recordUsage(f.store.db,f.seeded.ids.completed,usageRecords('c-u2','codex',400,100,undefined));
- const us=(await get(f.base,s,'/api/usage/series?provider=codex&bucket=3600000')).body;const tot=us.series.reduce((a:any,x:any)=>({c:a.c+x.calls,r:a.r+x.reportedCalls,u:a.u+x.unknownCalls}),{c:0,r:0,u:0});assert.ok(tot.c>=tot.r&&tot.u===tot.c-tot.r);
+ const us=(await get(f.base,s,'/api/usage/series?provider=codex&bucket=3600000')).body;const est=us.series.reduce((a:any,x:any)=>({i:a.i+(x.estimatedInput??0),c:a.c+x.estimatedCalls}),{i:0,c:0});assert.equal(est.c,1,'an estimate is counted only for calls WITHOUT a provider report');assert.equal(est.i,100,'only c-u2 (no provider report) contributes its chars/4 estimate');const tot=us.series.reduce((a:any,x:any)=>({c:a.c+x.calls,r:a.r+x.reportedCalls,u:a.u+x.unknownCalls}),{c:0,r:0,u:0});assert.ok(tot.c>=tot.r&&tot.u===tot.c-tot.r);
 });
 
 test('system: worker/panel/build/db/maintenance/queue; the heartbeat probe value ready=64 is never reported as a queue length; stale thresholds agree',async t=>{
@@ -223,6 +223,7 @@ test('task detail: outcome, budget, effective policy, commit withheld, git trust
  for(const p of [`/api/tasks/${f.seeded.ids.completed}`,`/api/tasks/${f.seeded.ids.completed}/live`,'/api/tasks?limit=50','/api/runs?limit=50','/api/security','/api/system','/api/settings']){const txt=JSON.stringify((await get(f.base,s,p)).body);assert.ok(!/SESSION-SECRET-123|NODE-SESSION-456/.test(txt),p);}
  // list: project, nodes, security counts, filters, sort
  const lst=(await get(f.base,s,'/api/tasks?limit=50&sort=updated&dir=desc')).body;assert.equal(lst.total,5);const comp=lst.items.find((x:any)=>x.id===f.seeded.ids.completed);assert.equal(comp.nodes.total,4);assert.equal(comp.security.calls,6);assert.equal(comp.security.sandbox,6);assert.equal(comp.project.root,f.cwd);assert.equal(comp.calls,6);
+ assert.equal(lst.items.find((x:any)=>x.id===f.seeded.ids.budget).callLimit,3,'effective call ceiling is shown next to the usage');assert.equal(comp.callLimit,null);
  assert.equal((await get(f.base,s,'/api/tasks?statuses=BLOCKED&limit=50')).body.total,2);assert.equal((await get(f.base,s,'/api/tasks?provider=nobody')).body.total,0);assert.equal((await get(f.base,s,'/api/tasks?outcome=budget_exhausted')).body.total,1);
  assert.equal((await get(f.base,s,'/api/tasks?project='+encodeURIComponent(f.cwd))).body.total,5);assert.equal((await get(f.base,s,'/api/tasks?project=/other')).body.total,0);assert.equal((await get(f.base,s,'/api/tasks?limit=2&offset=4')).body.items.length,1);
 });

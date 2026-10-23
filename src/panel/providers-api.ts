@@ -44,12 +44,16 @@ export function quotaReservations(store:Store,provider?:string){
  return {counts,open,reservedFive:open.reduce((a,r)=>a+(r.fivePercent||0),0),reservedWeekly:open.reduce((a,r)=>a+(r.weeklyPercent||0),0),note:'Rezervasyon = yerel tahmin (ölçüm değil); sonraki gerçek kota okumasıyla kapanır.'};
 }
 export function usageSeries(store:Store,provider:string|undefined,since:number,bucketMs:number){
- const rows=store.db.prepare(`SELECT provider,source,payload,created_at FROM usage_events WHERE created_at>=? AND call_id IS NOT NULL AND source IN ('local_requests','reported')${provider?' AND provider=?':''} ORDER BY created_at`).all(...(provider?[since,provider]:[since])) as any[];
- const b=new Map<number,{t:number;calls:number;reportedCalls:number;input:number|null;output:number|null}>();
- for(const r of rows){const k=Math.floor(r.created_at/bucketMs)*bucketMs;const x=b.get(k)??b.set(k,{t:k,calls:0,reportedCalls:0,input:null,output:null}).get(k)!;
-  if(r.source==='local_requests')x.calls++;else{const p=parse(r.payload);x.reportedCalls++;if(num(p.input)!==null)x.input=(x.input??0)+p.input;if(num(p.output)!==null)x.output=(x.output??0)+p.output;}}
+ const rows=store.db.prepare(`SELECT provider,source,payload,created_at,call_id FROM usage_events WHERE created_at>=? AND call_id IS NOT NULL AND source IN ('local_requests','reported','estimated')${provider?' AND provider=?':''} ORDER BY created_at`).all(...(provider?[since,provider]:[since])) as any[];
+ const reported=new Set(rows.filter(r=>r.source==='reported').map(r=>r.call_id));
+ type B={t:number;calls:number;reportedCalls:number;input:number|null;output:number|null;estimatedCalls:number;estimatedInput:number|null;estimatedOutput:number|null};
+ const b=new Map<number,B>();
+ for(const r of rows){const k=Math.floor(r.created_at/bucketMs)*bucketMs;const x=b.get(k)??b.set(k,{t:k,calls:0,reportedCalls:0,input:null,output:null,estimatedCalls:0,estimatedInput:null,estimatedOutput:null}).get(k)!;
+  if(r.source==='local_requests')x.calls++;
+  else if(r.source==='reported'){const p=parse(r.payload);x.reportedCalls++;if(num(p.input)!==null)x.input=(x.input??0)+p.input;if(num(p.output)!==null)x.output=(x.output??0)+p.output;}
+  else if(!reported.has(r.call_id)){const p=parse(r.payload);x.estimatedCalls++;if(num(p.input)!==null)x.estimatedInput=(x.estimatedInput??0)+p.input;if(num(p.output)!==null)x.estimatedOutput=(x.estimatedOutput??0)+p.output;}}
  const series=[...b.values()].map(x=>({...x,unknownCalls:Math.max(0,x.calls-x.reportedCalls)}));
- return {provider:provider??null,since,bucketMs,series,note:'Raporlanan değerler sağlayıcının bildirdiğidir; raporu olmayan çağrılar BİLİNMİYOR'};
+ return {provider:provider??null,since,bucketMs,series,note:'Raporlanan değerler sağlayıcının bildirdiğidir; yerel tahmin (karakter/4) yalnızca raporu olmayan çağrılar için hesaplanır ve raporlu değerle toplanmaz; raporsuz çağrılar BİLİNMİYOR.'};
 }
 
 type Deps={store:Store;config:Config;policy:QuotaPolicy;caps:Capability[];hb:any;now:number};

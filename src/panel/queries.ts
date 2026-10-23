@@ -14,6 +14,7 @@ import {projectOf} from './projects-api.js';
 import {taskExtras,callsUsed} from './task-extras.js';
 import {publicBlocked} from '../providers/interaction.js';
 import {publicOutcome} from '../outcome.js';
+import {parseTaskPolicy,resolvePolicy} from '../policy.js';
 
 /** Read models for the web panel. Everything comes from the orchestrator's own SQLite database. */
 export const QUOTA_STALE_MS=5*60*1000;
@@ -70,7 +71,7 @@ export function overview(store:Store,heartbeat:{at?:number;pid?:number}|null,res
 }
 
 const STATUS_ORDER:Record<string,number>={RUNNING:0,RECOVERING:0,READY:1,WAITING_FOR_QUOTA:1,WAITING_FOR_RESOURCES:1,PAUSED:2,BLOCKED:3,FAILED:3,COMPLETED:4,CANCELLED:4};
-export type TaskListOpts={status?:string;statuses?:string[];q?:string;limit?:number;offset?:number;project?:string;provider?:string;since?:number;until?:number;sort?:string;dir?:string;outcome?:string;now?:number;cwdRoots?:boolean};
+export type TaskListOpts={cfg?:Config;status?:string;statuses?:string[];q?:string;limit?:number;offset?:number;project?:string;provider?:string;since?:number;until?:number;sort?:string;dir?:string;outcome?:string;now?:number;cwdRoots?:boolean};
 const SORTS:Record<string,string>={updated:'updated_at',created:'created_at',status:"CASE status WHEN 'RUNNING' THEN 0 WHEN 'RECOVERING' THEN 0 WHEN 'READY' THEN 1 WHEN 'WAITING_FOR_QUOTA' THEN 1 WHEN 'WAITING_FOR_RESOURCES' THEN 1 WHEN 'PAUSED' THEN 2 WHEN 'BLOCKED' THEN 3 WHEN 'FAILED' THEN 3 ELSE 4 END"};
 /** Protection counts per task (distinct calls): derived from sandbox/containment `established` events. UNKNOWN stays distinguishable: `calls` counts started calls only. */
 function protectionCounts(store:Store,ids:string[]){
@@ -96,10 +97,11 @@ export function taskList(store:Store,opts:TaskListOpts={}){
  const order=sortKey?`${SORTS[sortKey]} ${dir}, created_at DESC`:'created_at DESC';
  const rows=store.db.prepare(`SELECT id,prompt,cwd,status,priority,next_at,created_at,updated_at,payload FROM tasks ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...args,Math.min(opts.limit||50,200),Math.max(opts.offset||0,0)) as any[];
  const prot=protectionCounts(store,rows.map(r=>r.id));
+ const limitOf=(p:any)=>{if(!opts.cfg)return null;const pol=parseTaskPolicy(p.policy);return pol.ok?resolvePolicy(pol.policy,opts.cfg).budget.calls:null;};
  const items=rows.map(t=>{const p=parse(t.payload);const nodes=store.nodes(t.id);const pr=projectOf(t.cwd,p.gitPin?.top,now);const o=publicOutcome(p.outcome);const b=publicBlocked(p.blocked);const terminal=['COMPLETED','FAILED','CANCELLED','BLOCKED'].includes(t.status);
   return {id:t.id,prompt:text(t.prompt,240),cwd:t.cwd,status:t.status,priority:t.priority,nextAt:t.next_at||null,createdAt:t.created_at,updatedAt:t.updated_at,phase:p.phase??null,progress:progress(store,t.id,t.status,p.phase),pendingControl:store.pendingControl(t.id),
    project:{root:pr.root,name:pr.root.split('/').filter(Boolean).pop()||pr.root,isGit:pr.isGit},nodes:{done:nodes.filter(n=>n.status==='COMPLETED').length,total:nodes.length},
-   leader:p.leader?.provider?{provider:p.leader.provider,model:p.leader.model??null}:null,elapsedMs:Math.max(0,(terminal?t.updated_at:now)-t.created_at),calls:callsUsed(store,t.id),
+   leader:p.leader?.provider?{provider:p.leader.provider,model:p.leader.model??null}:null,elapsedMs:Math.max(0,(terminal?t.updated_at:now)-t.created_at),calls:callsUsed(store,t.id),callLimit:limitOf(p),
    security:prot.get(t.id)??{calls:0,sandbox:0,containmentOnly:0},code:o?.code??b?.reason??null,commit:typeof p.commit==='string'?p.commit.slice(0,12):null,commitWithheld:!!p.commitWithheld};});
  const sorted=sortKey?items:items.sort((a,b)=>(STATUS_ORDER[a.status]??5)-(STATUS_ORDER[b.status]??5)||b.createdAt-a.createdAt);
  return {total,items:sorted};

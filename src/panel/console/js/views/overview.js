@@ -24,7 +24,9 @@ export default {
     const st=ctx.state;const res=st.res;const now=ctx.serverNow();
     const sys=m.system.ok?m.system.data:null;const ov=m.overview.ok?m.overview.data:null;
     const workerH=(res&&res.worker)||(sys&&sys.worker.health)||null;const alive=workerH&&workerH.canProgress;
-    const calls=(res&&res.calls)||(m.worker.ok?m.worker.data.activity.calls:[]);
+    const rawCalls=(res&&res.calls)||(m.worker.ok?m.worker.data.activity.calls:[]);
+    // a worker that cannot progress has no runs in flight, whatever its last heartbeat said
+    const calls=alive||(workerH&&workerH.state==='stopping')?rawCalls:[];
     const protBy=new Map((m.runs.ok?m.runs.data.items:[]).map(r=>[r.callId,r]));
     const sch=sys&&sys.scheduler.worker;const cap=sch&&sch.capacity;
     return h('div',{class:'stack',style:{gap:'var(--gap)'}},
@@ -123,7 +125,7 @@ function resourcesBox(sys,m){
   const cpu=hist.map(x=>({t:x.t,v:x.cpu==null?null:x.cpu*100}));const ram=hist.map(x=>({t:x.t,v:x.ramUsedMb==null?null:x.ramUsedMb/x.ramTotalMb*100}));
   const c=sys.resources.ceilings;
   return section('Kaynaklar',h('div',{class:'stack'},
-    h('div',{class:'row nw'},h('span',{class:'muted',style:{width:'34px'}},'CPU'),spark(cpu,{w:150,h:26,min:0,max:100,ref:c.cpuRatio*100,label:'CPU kullanımı son 10 dk'}),h('b',{'data-live':'1'},cur&&cur.cpu!=null?fmtPct(cur.cpu*100):'ölçülemedi'),h('span',{class:'faint'},`tavan ${fmtPct(c.cpuRatio*100)}`)),
-    h('div',{class:'row nw'},h('span',{class:'muted',style:{width:'34px'}},'RAM'),spark(ram,{w:150,h:26,min:0,max:100,label:'RAM kullanımı son 10 dk'}),h('b',{'data-live':'1'},cur&&cur.ramUsedMb!=null?`${fmtMb(cur.ramUsedMb)} / ${fmtMb(cur.ramTotalMb)}`:'bilinmiyor'),h('span',{class:'faint'},`rezerv ${fmtMb(c.minFreeMemoryMb)}`)),
+    h('div',{class:'resrow'},h('span',{class:'muted'},'CPU'),spark(cpu,{w:120,h:28,min:0,max:100,ref:c.cpuRatio*100,label:'CPU kullanımı son 10 dk'}),h('div',{class:'stack',style:{gap:'0'}},h('b',{'data-live':'1'},cur&&cur.cpu!=null?fmtPct(cur.cpu*100):'ölçülemedi'),h('span',{class:'faint'},`tavan ${fmtPct(c.cpuRatio*100)}`))),
+    h('div',{class:'resrow'},h('span',{class:'muted'},'RAM'),spark(ram,{w:120,h:28,min:0,max:100,label:'RAM kullanımı son 10 dk'}),h('div',{class:'stack',style:{gap:'0'}},h('b',{'data-live':'1'},cur&&cur.ramUsedMb!=null?`${fmtMb(cur.ramUsedMb)} / ${fmtMb(cur.ramTotalMb)}`:'bilinmiyor'),h('span',{class:'faint'},`rezerv ${fmtMb(c.minFreeMemoryMb)}`))),
     h('div',{class:'faint'},'Son 10 dk, 5 sn aralıkla (panel süreci örnekler).')),{id:'resources',actions:btn('Sistem',{href:'#/system',cls:'sm ghost'})});
 }

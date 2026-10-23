@@ -1,11 +1,11 @@
 // Task detail tabs. Each is a pure render of API data; missing data is shown as unknown, never as zero.
 import {h} from '../core/dom.js';
-import {section,table,badge,toneBadge,runBadge,protectionBadge,cleanupBadge,kv,meter,mono,tick,fold,rawBlock,empty,errBox,btn,tag,statusBadge} from '../ui/components.js';
+import {section,table,badge,toneBadge,runBadge,protectionBadge,cleanupBadge,kv,meter,mono,tick,fold,rawBlock,empty,errBox,btn,tag,statusBadge,spark} from '../ui/components.js';
 import {icon} from '../ui/icons.js';
 import {dagSvg,dagLegend} from '../ui/dag.js';
 import {ganttSvg} from '../ui/gantt.js';
 import {criticalPath,listProtection} from '../core/logic.js';
-import {providerName,roleName,EFFECTIVE,EVENT_LABEL,stopInfo,WAIT_REASON,EVENT_CATEGORY,protection} from '../core/i18n.js';
+import {providerName,roleName,EFFECTIVE,EVENT_LABEL,stopInfo,WAIT_REASON,EVENT_CATEGORY,protection,CALL_OUTCOME,limitingInfo} from '../core/i18n.js';
 import {fmtDur,fmtClock,fmtDateTime,fmtTime,fmtNum,fmtCompact,fmtPct,shortId,firstLine} from '../core/format.js';
 import {link} from '../core/router.js';
 import {eventTable} from './event-list.js';
@@ -35,8 +35,9 @@ function overview({t,live,runs,m,route,now}){
     ['Planlama',pl?`${pl.attempts.length} deneme${pl.staged?' · aşamalı':''}${pl.breaker?' · devre kesici açıldı':''}`:'—'],['Plan kalitesi',q?`${q.before}→${q.after} düğüm · ${q.merged} birleştirme · ${q.findings.length} bulgu`:'kayıt yok'],
     ['DAG',t.nodes.length?`${t.nodes.length} düğüm (${t.nodes.filter(n=>n.status==='COMPLETED').length} tamam)`:'henüz üretilmedi'],['Dinamik genişleme',sc&&sc.dynamic.length?`${sc.dynamic.length} genişleme · ${dynN} düğüm eklendi`:'yok'],
     ['Kalan iş (korunan)',pl&&pl.remainingWork?firstLine(pl.remainingWork,160):'yok'],['Proje hafızası',t.memory?(t.memory.status==='failed'?'güncellenemedi':`kaydedildi (${t.memory.entries??0} kayıt)`):'—']]);
+  const attempts=pl&&pl.attempts.length?table({rows:pl.attempts,key:a=>String(a.n),caption:'Planlama denemeleri',cols:[{label:'#',num:true,render:a=>String(a.n)},{label:'Sağlayıcı / model / effort',render:a=>`${providerName(a.provider)} · ${a.model||'varsayılan'} · ${a.effort||'—'}`},{label:'Aşamalı',render:a=>a.staged?'evet':'hayır'},{label:'Sonuç',render:a=>CALL_OUTCOME[a.outcome]||a.outcome||'—'},{label:'Süre',num:true,render:a=>a.durationMs!=null?fmtDur(a.durationMs):'—'}]}):null;
   const recent=(t.timeline||[]).slice(-8).reverse();
-  return stack(section('Şu an',nowBox),section('Plan özeti',plan,{actions:btn('Plan & DAG',{href:link({route:'tasks',id:t.id,tab:'dag'}),cls:'sm ghost'})}),
+  return stack(section('Şu an',nowBox),section('Plan özeti',h('div',{class:'stack'},plan,attempts),{actions:btn('Plan & DAG',{href:link({route:'tasks',id:t.id,tab:'dag'}),cls:'sm ghost'})}),
     section('İstek',h('div',null,h('pre',{class:'raw',style:{maxHeight:'160px'}},t.prompt),h('div',{class:'row',style:{marginTop:'6px'}},btn('Kopyala',{act:'copy',arg:t.prompt,cls:'sm ghost',ic:'copy'})))),
     section('Son olaylar',table({rows:recent,key:e=>String(e.id),caption:'Son olaylar',empty:{title:'Olay yok'},cols:[{label:'Zaman',render:e=>h('span',{class:'mono'},fmtTime(e.at))},{label:'Olay',render:e=>h('span',{title:e.detail},EVENT_LABEL[e.type]||e.type)}]}),{flush:true,actions:btn('Tümü',{href:link({route:'tasks',id:t.id,tab:'events'}),cls:'sm ghost'})}));
 }
@@ -61,7 +62,7 @@ function dag({t,runs,m,route}){
         {label:'Kapsam',num:true,render:n=>String(n.scopes.length)},{label:'Sağlayıcı / model',render:n=>n.provider?`${providerName(n.provider)} · ${n.model||'varsayılan'}`:'—'},{label:'Süre',num:true,render:n=>n.durMs!=null?fmtDur(n.durMs):'—'},
         {label:'',render:n=>(n.dynamic?tag('dinamik'):null)}]}));
   const sc=t.scheduler;
-  return stack(section('Plan & bağımlılık grafiği',body,{id:'dagbox',sub:`${nodes.length} düğüm`}),
+  return stack(section('Plan & bağımlılık grafiği',body,{id:'dagbox',sub:`${nodes.length} düğüm`}),poolBox(sc),selectionBox(sc),qualityBox(sc),
     sc&&sc.dynamic.length?section('Dinamik eklenen alt görevler',table({rows:sc.dynamic,key:d=>String(d.at),caption:'Dinamik genişleme',cols:[{label:'Zaman',render:d=>h('span',{class:'mono'},fmtTime(d.at))},{label:'Genişleten',render:d=>d.parent?mono(d.parent):'—'},{label:'Eklenenler',render:d=>d.nodes.map(n=>n.key).join(', ')},{label:'Bütçe',render:d=>d.budget?'kayıtlı':'—'}]}),{flush:true,sub:sc.rejected.length?`${sc.rejected.length} öneri reddedildi`:null}):null);
 }
 // ---------------------------------------------------------------- Çalıştırmalar
@@ -70,13 +71,13 @@ function runsTab({t,runs,m,route,now}){
   const g=ganttSvg(runs,now,{hrefFor:r=>link({route:'tasks',id:t.id,tab:'runs',query:{...route.query,drawer:'run:'+r.callId}})});
   return stack(
     section('Zaman çizelgesi',g.svg?h('div',null,h('div',{class:'gantt-box'},g.svg),h('div',{class:'lg'},h('span',null,`En çok eşzamanlı: ${g.layout.peak}`),h('span',null,'taralı ön kısım: rezervasyondan başlangıca bekleme'),h('span',null,'S: sandbox kanıtlı'),h('span',null,'#n: deneme sayısı'),h('span',null,'Canlı çubuk “şimdi”ye kadar uzar')),g.layout.unplaced.length?h('div',{class:'faint'},`${g.layout.unplaced.length} çalıştırmanın zamanı kayıtlı değil (zaman çizelgesinde gösterilmedi).`):null):empty('Henüz çalıştırma kaydı yok','Bu görevde sağlayıcı çağrısı yapıldığında burada görünür.'),{id:'gantt'}),
-    section('Çalıştırmalar',runTable(runs,t.id,route),{flush:true,sub:m.runs.data.next?'ilk 200 gösteriliyor':null}));
+    section('Çalıştırmalar',runTable(runs,t.id,route),{flush:true,sub:m.runs.data.next?'ilk 200 gösteriliyor':null}),handoffsBox(t),errorsBox(t));
 }
 export function runTable(runs,taskId,route,{showTask=false,hrefFor=null}={}){
   return table({rows:runs,key:r=>r.callId,href:hrefFor||(r=>link({route:route.route,id:route.id,tab:route.tab,query:{...route.query,drawer:'run:'+r.callId}})),selected:r=>route.query.drawer==='run:'+r.callId,caption:'Çalıştırmalar',empty:{title:'Çalıştırma yok'},
     cols:[{label:'Durum',render:r=>runBadge(r.status)},showTask?{label:'Görev',render:r=>mono(shortId(r.taskId))}:null,{label:'Düğüm / rol',render:r=>r.role==='node'?(r.node||'—'):roleName(r.role)},{label:'Sağlayıcı / model',render:r=>`${providerName(r.provider)} · ${r.model||'varsayılan'}${r.effort?' · '+r.effort:''}`},
-      {label:'Deneme',num:true,render:r=>r.attempt==null?'—':'#'+r.attempt},{label:'Başlangıç',render:r=>h('span',{class:'mono'},fmtTime(r.startedAt))},{label:'Süre',num:true,render:r=>r.live&&r.startedAt?h('span',{'data-tick':'elapsed','data-ts':r.startedAt},fmtClock(Date.now()-r.startedAt)):fmtDur(r.durationMs)},
-      {label:'Bekleme',num:true,render:r=>r.queueWaitMs==null?'—':fmtDur(r.queueWaitMs)},{label:'Token (raporlu)',num:true,render:r=>r.usage.reported?`${fmtCompact(r.usage.reported.input)} / ${fmtCompact(r.usage.reported.output)}`:h('span',{class:'tone-unk'},'bilinmiyor')},
+      {label:'Deneme',num:true,hideM:true,render:r=>r.attempt==null?'—':'#'+r.attempt},{label:'Başlangıç',hideM:true,render:r=>h('span',{class:'mono'},fmtTime(r.startedAt))},{label:'Süre',num:true,render:r=>r.live&&r.startedAt?h('span',{'data-tick':'elapsed','data-ts':r.startedAt},fmtClock(Date.now()-r.startedAt)):fmtDur(r.durationMs)},
+      {label:'Bekleme',num:true,hideM:true,render:r=>r.queueWaitMs==null?'—':fmtDur(r.queueWaitMs)},{label:'Token',hideM:true,num:true,render:r=>r.usage.reported?`${fmtCompact(r.usage.reported.input)} / ${fmtCompact(r.usage.reported.output)}`:h('span',{class:'tone-unk'},'bilinmiyor')},
       {label:'Koruma',render:r=>protectionBadge(r.protection.level,{compact:true})}].filter(Boolean)});
 }
 // ---------------------------------------------------------------- Dosyalar & Git
@@ -90,7 +91,7 @@ function files({t}){
   const own=[];for(const n of t.nodes)for(const sp of n.scopes)own.push({scope:sp,node:n.key,ro:n.readOnly,status:n.status});
   return stack(section('Commit',commit,{id:'commit'}),
     section('Git güveni',trustBox,{id:'gittrust'}),
-    section('Değişen dosyalar',!f.available?h('div',{class:'muted'},'Dosya listesi belirlenemedi: '+(f.note||'bilinmiyor')+' (değişiklik olmadığı anlamına GELMEZ).'):f.files.length?h('div',null,h('div',{class:'faint'},'Kaynak: '+f.source+(f.ref?' '+String(f.ref).slice(0,12):'')),table({rows:f.files,key:x=>x.path,caption:'Değişen dosyalar',cols:[{label:'Durum',render:x=>tag(FSTAT[x.status]||x.status)},{label:'Yol',render:x=>mono(x.path)}]}),f.truncated?h('div',{class:'faint'},`İlk ${f.files.length} dosya (toplam ${f.total}).`):null):h('div',{class:'muted'},f.source==='commit'?'Commit dosya değişikliği içermiyor.':'Çalışma ağacında değişiklik yok.'),{flush:true,id:'changed'}),
+    section('Değişen dosyalar',!f.available?h('div',{class:'muted'},'Dosya listesi belirlenemedi: '+(f.note||'bilinmiyor')+' (değişiklik olmadığı anlamına GELMEZ).'):f.files.length?h('div',null,h('div',{class:'faint'},'Kaynak: '+f.source+(f.ref?' '+String(f.ref).slice(0,12):'')),table({rows:f.files,key:x=>x.path,caption:'Değişen dosyalar',cols:[{label:'Durum',render:x=>tag(FSTAT[x.status]||x.status)},{label:'Yol',render:x=>mono(x.path)}]}),f.truncated?h('div',{class:'faint'},`İlk ${f.files.length} dosya (toplam ${f.total}).`):null):h('div',{class:'muted'},f.source==='commit'?'Commit dosya değişikliği içermiyor.':'Çalışma ağacında değişiklik yok.'),{flush:f.available&&f.files.length>0,id:'changed'}),
     f.scopeViolation?section('Kapsam ihlali',h('div',{class:'stack'},h('div',{class:'tone-bad'},'Bir ajan izin verilmeyen dosyaya yazdı ('+fmtDateTime(f.scopeViolation.at)+'). Liste olay anındaki durumdur; güncel çalışma ağacından farklı olabilir.'),h('div',null,'İzinli kapsamlar: ',f.scopeViolation.allowedScopes.map(x=>mono(x)).flatMap(x=>[x,' '])),table({rows:f.scopeViolation.files,key:x=>x.path,caption:'İhlal edilen dosyalar',cols:[{label:'Değişiklik',render:x=>tag(({added:'eklendi',modified:'değişti',deleted:'silindi'})[x.change]||x.change)},{label:'Yol',render:x=>mono(x.path)}]})),{id:'violation'}):null,
     section('Dosya sahipliği (kapsam → düğüm)',own.length?table({rows:own,key:x=>x.node+'|'+x.scope,caption:'Kapsamlar',cols:[{label:'Kapsam',render:x=>mono(x.scope)},{label:'Düğüm',render:x=>mono(x.node)},{label:'Tür',render:x=>x.ro?toneBadge('info','Salt okunur','lock'):toneBadge('warn','Yazıcı','play')},{label:'Durum',render:x=>x.status==='COMPLETED'?'tamam':x.status==='RUNNING'?'çalışıyor':'sırada'}]}):h('div',{class:'muted'},'Kapsam kaydı yok.'),{flush:own.length>0,id:'ownership'}),
     t.rollback?section('Geri alma bilgisi',kv([['Git',String(t.rollback.git)],['Dosya anlık görüntüsü',String(t.rollback.files)]])):null);
@@ -163,4 +164,33 @@ function result({t}){
     section('Nihai çıktı',t.result?h('div',null,h('pre',{class:'raw',style:{maxHeight:'480px'}},t.result),h('div',{class:'row',style:{marginTop:'6px'}},btn('Kopyala',{act:'copy',arg:t.result,cls:'sm ghost',ic:'copy'}))):h('div',{class:'muted'},t.status==='COMPLETED'?'Çıktı boş.':'Görev henüz tamamlanmadı.'),{id:'final'}),
     rep?section('Düğüm durum raporu',table({rows:rep.nodes,key:n=>n.key,caption:'Düğüm durumları',cols:[{label:'Düğüm',render:n=>mono(n.key)},{label:'Durum',render:n=>({verified:toneBadge('ok','Doğrulandı','check'),implemented:toneBadge('warn','Yazıldı (doğrulanmadı)','alert'),partial:toneBadge('bad','Kısmi','alert'),blocked:toneBadge('bad','Engelli','x'),not_attempted:toneBadge('unk','Denenmedi','help')})[n.status]||n.status}]}),{flush:true,id:'rep'}):null,
     section('Düğüm sonuçları (ajan bildirimi — doğrulanmış sayılmaz)',t.nodes.length?h('div',null,t.nodes.map(n=>fold(h('span',null,mono(n.key),' ',n.status==='COMPLETED'?'tamam':n.status),n.result?h('pre',{class:'raw'},n.result):h('span',{class:'muted'},'Sonuç metni yok.'),{id:'nr'+n.key}))):h('div',{class:'muted'},'Düğüm yok.'),{flush:true,id:'nres'}));
+}
+
+// ---------------------------------------------------------------- Plan & DAG: pool, model selection, plan quality
+const WAIT_KEYS=[['files','files'],['resources','resources'],['quota','quota'],['capacity','capacity'],['starvationGuard','starvation-guard'],['dependencies','dependencies']];
+function poolBox(sc){
+  const p=sc&&sc.pool;if(!p)return null;const w=p.waiting||{};const hist=(p.history||[]).map(x=>({t:x[0],v:x[1]}));
+  return section('Havuz özeti',h('div',{class:'stack'},kv([['Aktif ajan',`${p.active.length} (en yüksek ${p.peakActive})`],['Hazır alt görev',String(p.ready)],['Tamamlanan',`${p.completed} / ${p.total}`],['Dinamik eklenen',String(p.dynamicNodes)],
+    ['Bekleyenler',h('span',{class:'row'},WAIT_KEYS.filter(([k])=>w[k]>0).map(([k,r])=>h('span',{class:'chip','data-k':k},(WAIT_REASON[r]||r)+': '+w[k])),WAIT_KEYS.every(([k])=>!(w[k]>0))?'bekleyen yok':null)],
+    ['Kapasite kararı',p.capacity?limitingInfo(p.capacity.limiting).label:'kayıt yok'],p.budgetStop?['Bütçe',h('span',{class:'tone-warn'},'bütçe nedeniyle durdu (ayrıntı Gelişmiş)')]:null]),
+    hist.length>1?h('div',{class:'row nw'},h('span',{class:'muted'},'Aktif ajan sayısı'),spark(hist,{w:220,h:30,min:0,label:'Aktif ajan sayısı zaman içinde'})):null,
+    p.waitingDetail&&p.waitingDetail.length?fold(`Bekleyen alt işlerin nedenleri (${p.waitingDetail.length}) (Gelişmiş)`,h('ul',{style:{margin:0,paddingLeft:'18px'}},p.waitingDetail.map(x=>h('li',{'data-k':x.key},mono(x.key),' — '+(WAIT_REASON[x.reason]||x.reason)+': '+x.detail)))):null),{id:'pool'});
+}
+function selectionBox(sc){
+  const sel=sc&&sc.selection;if(!sel||!sel.length)return null;const esc=sc.escalations||[];
+  return section('Model seçimi (yönlendirme kararları)',h('div',{class:'stack'},table({rows:sel,key:x=>x.node+':'+x.provider,caption:'Model seçimi',cols:[{label:'Düğüm',render:x=>mono(x.node||'—')},{label:'İş türü / karmaşıklık',render:x=>`${x.taskKind||'—'} / ${x.complexity??'—'}`},{label:'Gereken',render:x=>x.required?`${x.required.tier} · ${x.required.effort}`:'—'},{label:'Seçilen',render:x=>`${providerName(x.provider)} · ${x.model||'varsayılan'} (${x.tier||'?'}${x.effort?' · '+x.effort:''})`},{label:'Aday',num:true,render:x=>String(x.alternatives)}]}),
+    fold('Gerekçe metinleri (Gelişmiş)',h('ul',{style:{margin:0,paddingLeft:'18px'}},sel.map(x=>h('li',{'data-k':'r'+x.node},mono(x.node),' — ',h('span',{class:'wrap-any'},x.reason||'—'))))),
+    esc.length?fold(`Hata sınıfı ve yükseltmeler (${esc.length})`,h('ul',{style:{margin:0,paddingLeft:'18px'}},esc.map((e,i)=>h('li',{'data-k':'e'+i},mono(e.node||'doğrulama'),' — sınıf: '+(e.class||'?')+(e.boost?`; effort +${e.boost.effort}, seviye +${e.boost.tier}`:''))))):null),{flush:false,id:'selection',sub:'Her çağrının ayrıntılı gerekçesi: Çalıştırmalar → çalıştırma'});
+}
+function qualityBox(sc){
+  const q=sc&&sc.planQuality;if(!q)return null;
+  return section('Plan kalite kontrolü',h('div',{class:'stack'},kv([['Düğüm sayısı',`${q.before} → ${q.after}`],['Birleştirilen / tekrar',`${q.merged} / ${q.droppedDuplicates}`]]),
+    q.findings.length?fold(`Bulgular (${q.findings.length})`,h('ul',{style:{margin:0,paddingLeft:'18px'}},q.findings.map((f,i)=>h('li',{'data-k':'f'+i},tag(f.severity||'?'),' ',mono(f.code||'?'),f.fixed?' (düzeltildi)':'',h('div',{class:'faint wrap-any'},f.message||''))))):h('div',{class:'muted'},'Bulgu yok.')),{id:'quality'});
+}
+export function handoffsBox(t){
+  return section('Sağlayıcı değişimleri ve devirler',t.handoffs.length?table({rows:t.handoffs,key:x=>String(x.at),caption:'Devirler',cols:[{label:'Zaman',render:x=>h('span',{class:'mono'},fmtDateTime(x.at))},{label:'Kimden',render:x=>providerName(x.from)},{label:'Kime',render:x=>x.to?providerName(x.to):'beklemede'},{label:'Tamamlanan / kalan',render:x=>`${x.completed} / ${x.remaining}`},{label:'Neden (ham)',cls:'wrap',render:x=>h('span',{class:'faint wrap-any'},x.reason||'—')}]}):h('div',{class:'muted'},'Bu görevde sağlayıcı devri olmadı.'),{flush:t.handoffs.length>0,id:'handoffs'});
+}
+export function errorsBox(t){
+  const rows=(t.errors||[]).map((e,i)=>{let p={};try{p=JSON.parse(e.detail);}catch{/* raw text */}return {i,at:e.at,provider:p.provider||null,kind:p.kind||null,raw:p.error||e.detail};});
+  return section('Sağlayıcı hataları',rows.length?table({rows,key:r=>String(r.i),caption:'Sağlayıcı hataları',cols:[{label:'Zaman',render:r=>h('span',{class:'mono'},fmtDateTime(r.at))},{label:'Sağlayıcı',render:r=>r.provider?providerName(r.provider):'—'},{label:'Tür',render:r=>r.kind||'—'},{label:'Ham mesaj',cls:'wrap',render:r=>h('span',{class:'faint wrap-any'},String(r.raw).slice(0,240))}]}):h('div',{class:'muted'},'Kayıtlı sağlayıcı hatası yok.'),{flush:rows.length>0,id:'errors'});
 }

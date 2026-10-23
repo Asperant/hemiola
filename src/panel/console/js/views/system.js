@@ -31,7 +31,7 @@ export default {
   },
   render(m,route,ctx){
     if(!m.sys.ok)return section('Sistem',errBox(m.sys.error));
-    const s=m.sys.data;const now=ctx.serverNow();const sch=s.scheduler;const w=sch.worker;const cap=w&&w.capacity;const res=ctx.state.res&&ctx.state.res.worker||s.worker.health;
+    const s=m.sys.data;const now=ctx.serverNow();const sch=s.scheduler;const w=sch.worker;const cap=w&&w.capacity;const live=ctx.state.res&&ctx.state.res.worker;const res={...s.worker.health,...(live?{state:live.state}:{})};
     const [wt,wl]=wb[res.state]||['unk','bilinmiyor'];
     const status=section('Sistem durumu',h('div',{class:'two-col'},
       kv([['Worker',h('span',null,toneBadge(wt,wl),' ',h('span',{class:'muted'},res.pid?`PID ${res.pid}`:'')) ],['Nabız',res.heartbeatAgeMs!=null?`${Math.round(res.heartbeatAgeMs/1000)} sn önce`:'—'],['Çalışma süresi',s.worker.startedAt?fmtDur(now-s.worker.startedAt):'—'],

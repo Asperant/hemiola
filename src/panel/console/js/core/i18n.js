@@ -9,6 +9,7 @@ export const STATUS_ORDER=['RUNNING','RECOVERING','READY','WAITING_FOR_QUOTA','W
 export const PHASES=[['planning','Planlama'],['execution','Yürütme'],['verification','Doğrulama'],['final','Sonuç']];
 export const PROVIDER_NAME={claude:'Claude',codex:'Codex',antigravity:'Antigravity'};
 export const providerName=p=>PROVIDER_NAME[p]||p||'—';
+export const CALL_OUTCOME={completed:'tamam',timeout:'zaman aşımı',failed:'hata',stopped:'durduruldu',interrupted:'kesildi',aborted:'durduruldu'};
 export const ROLE={plan:'Planlama',node:'Ajan',final:'Nihai yanıt'};
 export const roleName=r=>ROLE[r]||r||'—';
 

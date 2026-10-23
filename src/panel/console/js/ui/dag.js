@@ -26,8 +26,8 @@ export function dagSvg(nodes,{crit=new Set(),selected=null,hrefFor=()=>null,comp
       s('text',{class:'rw',x:p.w-8,y:15,'text-anchor':'end'},(n.readOnly?'R':'W')+(n.kind==='verify'?' ✓':'')+(n.dynamic?' +':'')),
       s('text',{class:'st',x:p.w-8,y:p.h-6,'text-anchor':'end'},wait?'⏳ '+(WAIT_REASON[n.wait.reason]||n.wait.reason):stl));});
   const vp=s('g',{class:'dag-vp'},...edges,...els);
-  const sc0=nodes.length>=40?0.45:1;
-  const svg=s('svg',{class:'dag-svg','data-keep-attrs':'width height data-sc',viewBox:`0 0 ${W} ${H}`,width:Math.round(W*sc0),height:Math.round(H*sc0),role:'group','aria-label':`Bağımlılık grafiği, ${nodes.length} düğüm`,'data-vw':String(W),'data-vh':String(H),'data-sc':String(sc0)},
+  const sc0=1;
+  const svg=s('svg',{class:'dag-svg','data-keep-attrs':'width height data-sc data-fitted',viewBox:`0 0 ${W} ${H}`,width:Math.round(W*sc0),height:Math.round(H*sc0),role:'group','aria-label':`Bağımlılık grafiği, ${nodes.length} düğüm`,'data-vw':String(W),'data-vh':String(H),'data-sc':String(sc0)},
     s('defs',null,s('marker',{id:'arr',viewBox:'0 0 8 8',refX:7,refY:4,markerWidth:7,markerHeight:7,orient:'auto-start-reverse'},s('path',{d:'M0 0L8 4L0 8z',class:'dag-arrow'}))),vp);
   return svg;
 }
@@ -38,6 +38,8 @@ const resize=(svg,sc)=>{sc=Math.max(.2,Math.min(3,sc));svg.dataset.sc=String(sc)
 export function dagZoom(root,factor){const svg=root.querySelector('.dag-svg');if(svg)resize(svg,(+svg.dataset.sc||1)*factor);}
 export function dagFit(root){const svg=root.querySelector('.dag-svg'),box=root.querySelector('.dag-box');if(svg&&box)resize(svg,Math.min(1,(box.clientWidth-4)/(+svg.dataset.vw)));}
 export function dagActual(root){const svg=root.querySelector('.dag-svg');if(svg)resize(svg,1);}
+/** On first display, shrink a graph that is wider than its box so it fits horizontally (never above 1:1). Later zoom changes are the operator's and are preserved. */
+export function fitNewDags(root){for(const svg of root.querySelectorAll('.dag-svg:not([data-fitted])')){const box=svg.parentElement;if(!box||!box.clientWidth)continue;svg.setAttribute('data-fitted','1');const vw=+svg.dataset.vw;if(vw>box.clientWidth-4)resize(svg,(box.clientWidth-4)/vw);}}
 export function installDagInteractions(){
   let drag=null;
   document.addEventListener('pointerdown',e=>{const box=e.target.closest&&e.target.closest('.dag-box');if(!box||e.target.closest('.dag-node')||e.button!==0)return;drag={box,x:e.clientX,y:e.clientY,l:box.scrollLeft,t:box.scrollTop};box.classList.add('panning');});

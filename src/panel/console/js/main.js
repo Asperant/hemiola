@@ -13,7 +13,7 @@ import {openNewTask} from './ui/newtask.js';
 import {runTaskAction} from './ui/actions.js';
 import {toast} from './ui/toast.js';
 import {icon} from './ui/icons.js';
-import {installDagInteractions} from './ui/dag.js';
+import {installDagInteractions,fitNewDags} from './ui/dag.js';
 import {loadDrawer,renderRunDrawer,renderEventDrawer,renderProviderDrawer,renderNodeDrawer,renderAttentionDrawer} from './views/drawers.js';
 import overview from './views/overview.js';
 import {tasksList,taskDetail} from './views/tasks.js';
@@ -47,6 +47,7 @@ function paint(){
   try{node=page.model?page.view.render(page.model,page.route,ctx()):(page.view.skeleton?page.view.skeleton(page.route):skeleton(6));}
   catch(e){console.error(e);node=h('div',{class:'sec'},h('div',{class:'body'},errBox('Görünüm çizilemedi: '+(e&&e.message||e),false)));}
   patch(viewEl,h('div',{'data-k':'page'},node));
+  fitNewDags(viewEl);
   paintShell();
 }
 async function load(soft){

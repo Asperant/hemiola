@@ -57,3 +57,5 @@
 .covbar .seg-ok{--fg:var(--ok);--tint:var(--ok-bg)}.covbar .seg-warn{--fg:var(--warn);--tint:var(--warn-bg)}.covbar .seg-bad{--fg:var(--bad);--tint:var(--bad-bg)}.covbar .seg-unk{--fg:var(--unk);--tint:var(--unk-bg)}
 .meter:has(.lbl:empty){grid-template-columns:1fr auto}.meter .lbl:empty{display:none}
 .att .muted{overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+@media (max-width:767px){.hide-m{display:none!important}}
+.resrow{display:grid;grid-template-columns:34px 124px minmax(0,1fr);gap:var(--s-4);align-items:center}

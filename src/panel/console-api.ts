@@ -24,6 +24,8 @@ const SECURITY_KEYS=['sandboxMode','processContainment','verificationIsolation',
 export function createConsoleApi(d:ConsoleDeps){
  const liveOf=()=>{const h=d.workerH();return h.canProgress||h.state==='stopping'?liveCallsOf(d.heartbeat()):[] as LiveCall[];};
  const base=()=>baselineOf(d.heartbeat());
+ /** The heartbeat of a worker that cannot progress describes calls that are NOT in flight: providers must not report them as active. */
+ const hbLive=()=>{const hb=d.heartbeat();const w=d.workerH();return !hb||w.canProgress||w.state==='stopping'?hb:{...hb,activity:{...(hb.activity||{}),calls:[]}};};
  const effective=()=>{const hb=d.heartbeat();return hb?.effective&&typeof hb.effective==='object'?{source:'worker' as const,values:hb.effective}:{source:'panel_config_copy' as const,values:effectiveConfigView(d.config())};};
 
  function security(){
@@ -66,7 +68,7 @@ export function createConsoleApi(d:ConsoleDeps){
  }
 
  async function providers(){
-  const now=d.now();const caps=await d.caps();const deps={store:d.store,config:d.config(),policy:d.policy(),caps,hb:d.heartbeat(),now};
+  const now=d.now();const caps=await d.caps();const deps={store:d.store,config:d.config(),policy:d.policy(),caps,hb:hbLive(),now};
   return PROVIDERS.map(p=>providerSummary(deps,p));
  }
 
@@ -99,7 +101,7 @@ export function createConsoleApi(d:ConsoleDeps){
   if(path==='/api/attention')return {now,items:attentionNow()};
   if(path==='/api/providers')return {now,items:await providers()};
   const pm=/^\/api\/providers\/([a-z]+)$/.exec(path);if(pm){if(!isProvider(pm[1]!))throw new ControlError('Bilinmeyen sağlayıcı.',404);
-   return providerDetail({store:d.store,config:d.config(),policy:d.policy(),caps:await d.caps(),hb:d.heartbeat(),now},pm[1],now-DAY);}
+   return providerDetail({store:d.store,config:d.config(),policy:d.policy(),caps:await d.caps(),hb:hbLive(),now},pm[1],now-DAY);}
   if(path==='/api/quota/history'){const p=sp.get('provider')||'';const w=sp.get('window')||'';if(!isProvider(p)||!/^[A-Za-z0-9_:.-]{1,60}$/.test(w))throw new ControlError('provider ve window gerekli.',400);
    return quotaHistory(d.store,p,w,num(sp,'since')??now-DAY,bucketOf(num(sp,'bucket'),300_000),now);}
   if(path==='/api/quota/reservations'){const p=sp.get('provider')||undefined;return quotaReservations(d.store,p&&isProvider(p)?p:undefined);}

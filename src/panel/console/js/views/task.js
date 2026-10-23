@@ -72,7 +72,8 @@ function decisionBand(d,t){
       d.question?h('div',{class:'stack',style:{gap:'2px',marginTop:'4px'}},h('b',null,'Ajanın sorusu: '),h('span',{class:'wrap-any'},d.question.text),d.question.options.length?h('ul',{style:{margin:'2px 0',paddingLeft:'18px'}},d.question.options.map(o=>h('li',null,o))):null):null,
       d.action?h('div',null,h('b',null,'Sıradaki adım: '),d.action):null,
       d.facts.length?h('div',{class:'facts'},d.facts.map(f=>h('span',{'data-k':f.k},f.k+': ',h('b',{class:'tone-'+f.tone},f.v)))):null,
-      d.raw?fold('Kayıtlı ham neden (Gelişmiş)',h('pre',{class:'raw'},d.raw)):null),
+      d.raw?fold('Kayıtlı ham neden (Gelişmiş)',h('pre',{class:'raw'},d.raw)):null,
+      t.blocked?fold('Engel kanıtı (Gelişmiş)',kv([['Sağlayıcı',t.blocked.provider?providerName(t.blocked.provider):'—'],['Düğüm',t.blocked.node||'—'],['Kanıt (temizlenmiş)',(t.blocked.evidence||[]).join(' · ')||'—'],['Süreç sonlandırma',t.blocked.termination?`${t.blocked.termination.containment}${t.blocked.termination.treeTerminated===true?' · ağaç doğrulandı':t.blocked.termination.treeTerminated===false?' · ağaç DOĞRULANAMADI':' · bilinmiyor'}`:'bu çağrıyı orkestratör sonlandırmadı']])):null),
     h('span'));
 }
 function summaryRail(t,live,runs,now){
