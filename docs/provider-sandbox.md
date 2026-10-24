@@ -1,6 +1,6 @@
 # Provider (agent) filesystem sandbox — `sandboxMode: "enforce-agents"`
 
-Status: **implemented, tested with fake providers, OFF by default, NOT enabled in production.** Real-provider compatibility: Codex and Claude PASSED in a separate validation instance (see `ai-orchestrator-provider-sandbox-activation.md`); Antigravity needs its DEDICATED login (section 9), which is implemented and tested with fake providers; real Antigravity sign-in through it is validated separately.
+Status (2026-10-24): **implemented, OFF by default in the configuration schema, ENABLED in production** (`sandboxMode: "enforce-agents"` in the production configuration since 2026-10-23 01:25, commit `04f06a7` deployed) and **accepted by the owner as the production design**. Real-provider history: Codex and Claude PASSED and Antigravity FAILED in a separate validation instance on 2026-10-21 (local report `ai-orchestrator-provider-sandbox-activation.md`); after the dedicated Antigravity login (section 9) the production canary (Antigravity, task `30b431de…`) and a 4-call parallel run (Antigravity + Claude, task `c4688a5f…`) completed on 2026-10-23 (local report `ai-orchestrator-three-provider-deployment-final.md`). Codex has been validated in the separate instance only, not yet in the production sandbox. Sections 6 and 7 below are the original pre-activation design notes and are kept for traceability; section 10 is the current owner decision and the verified privilege/tool behaviour.
 Evidence labels: **MEASURED** (run on this host with real Bubblewrap and mock workers), **OBSERVED** (read from code / installed layout), **UNVERIFIED** (needs a real provider call).
 
 ## 1. What it is, and what it is not
@@ -61,7 +61,7 @@ Interaction with the current production settings: `providerContract`, `resultCon
 
 A refusal ends the node with `StopError` code **`security_refused`** (`payload.outcome.details`: `enforcement`, `refusal` code, `provider`, `role`, `node`, `workMayHaveStarted`) and a `security_refused` event; it is **not** retried, **not** failed over, **not** counted against provider health, and never `COMPLETED`; partial files are kept and the outcome says whether the work may have started. Codes: `provider-state` (required login directory missing/not a real directory/symlink), `provider-binary`, `provider-policy` (no reviewed policy for that provider), `exposes-hidden`, `data-dir`, `sensitive-path`, `git-symlink`, `scan-limit`, `reserved`, `rw-in-ro`, `writable-overlap`, `state-*`, `bin-*`, `path`, `trust`/`spawn`/`launch` (bwrap), `verify`, `hook`, `exit`, `channel`. `enforce-readonly`, `off` and containment-only keep their previous failure behaviour (tests AF3).
 
-## 6. Provider compatibility — UNVERIFIED
+## 6. Provider compatibility — pre-activation notes (HISTORICAL; see the status line above for what was verified later)
 
 `provider-policy.ts` is derived from the installed layout (**OBSERVED**: Claude is a single ELF under `~/.local/share/claude/versions/…`; Codex's standalone program lives **inside** `~/.codex/packages/…`; Antigravity `agy` is resolved through the managed `provider-cli` directory; Claude and Codex keep state in `~/.claude`, `~/.claude.json`, `~/.codex`). Nothing here was verified with a real CLI call. Known uncertainties:
 
@@ -73,7 +73,7 @@ A refusal ends the node with `StopError` code **`security_refused`** (`payload.o
 6. A project whose `.git` is a *file* pointing outside the repository (a linked worktree) has no usable `git` inside (the target is not mounted).
 7. User-namespace restrictions (Ubuntu 24.04 AppArmor) make every call fail closed; `orchestrator doctor` shows `agentSandbox`.
 
-## 7. Controlled real-provider compatibility test (NOT executed)
+## 7. Controlled real-provider compatibility test (HISTORICAL plan; executed 2026-10-21 and 2026-10-23, see the status line)
 
 Preconditions: operator approval, a throw-away project, `sandboxMode: "enforce-agents"` on a **separate** state directory and port, a small call ceiling, and an aggregate quota ceiling.
 1. `orchestrator doctor` → `sandbox.agentSandbox.available && enforced`.
@@ -105,4 +105,17 @@ Preconditions: operator approval, a throw-away project, `sandboxMode: "enforce-a
 
 **Security implications.** The dedicated login is readable by the sandboxed Antigravity agent and can be sent over the shared network (same class as codex `auth.json`). Use an identity whose exposure you accept; the quota monitor and capability checks still use the main (keyring) login, so the two logins should belong to the same Google account if the 5-hour/weekly pools must match. Nothing from the keyring is copied. A token refresh rewrites the file inside the mounted directory (a directory mount, so atomic replacement works; verified with a fake provider).
 
-**Not verified without an approved real login:** that the real CLI stores and refreshes its token in the file above and works with the directory mounted this way.
+**Verified 2026-10-23:** the real CLI stored its token in the file above and completed the production canary and the parallel run through this mount. **Not re-verified:** a token refresh after 2026-10-23 01:27 (no call since); if it fails the work blocks with `auth_required` until `node scripts/antigravity-login.mjs` is run again.
+
+## 10. Owner decision (2026-10-24), privileges and agent-side tools
+
+**Decision.** The `enforce-agents` production design is accepted and stays on.
+* **Host side (decision #11):** the orchestrator itself may perform the administrative operations it needs without approval (`/etc/sudoers.d/ai-orchestrator-full`, `orchestrator admin …`, coordinator-side tool installation, `doctor`). **Provider/agent processes inside the sandbox get no general sudo/root.**
+* **Working directory (decision #12):** tasks run in the real project `cwd`, without a Git worktree; provider/agent processes are isolated by Bubblewrap as described above.
+
+**Verified, deterministic, no model call** (mock worker, real Bubblewrap, exact `enforce-agents` profile, writer and read-only, claude/codex/antigravity; `tests/security-agent-sandbox.isolated.test.ts`):
+* **AS23** — inside the profile `NoNewPrivs` is `1`, `CapEff`/`CapPrm`/`CapBnd` are empty, `sudo -n true` and `su` do not succeed, `/etc` and `/usr` are read-only, `chown` to root fails. (A plain Bubblewrap user namespace gives the same result for `sudo -n true`: exit 1, "no new privileges" flag is set. `src/sandbox/contain.ts` documents the same consequence for PID-namespace containment.)
+* **AS24** — an agent can start a stdio JSON-RPC (MCP-style) server from its own task directory and complete `initialize`, `tools/list` and `tools/call`.
+* **AS25 (documented limitation)** — `orchestrator browser <url>` cannot work for an agent: it needs `<dataDir>/tools/playwright/…/playwright-mcp` (the data directory is deliberately not mounted) and a system Chrome (`/opt/google/chrome` is not mounted; HOME is an empty tmpfs, so there is no browser cache). The test pins this behaviour; lifting it needs a deliberate, reviewed mount or a host-side broker.
+
+**What these do not prove:** that a real provider CLI's own configured MCP servers or browser tools work under the profile (needs a real provider call), and that the planner prompt's sudo and `orchestrator browser` guidance matches what agents can actually do (it does not; see `docs/risk-registry.md`).

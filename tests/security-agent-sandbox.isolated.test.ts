@@ -408,3 +408,60 @@ live('AS22 SEPARATE GIT DIRECTORY inside the project (`.git` is a FILE pointing 
  for(const k of ['file','cfg','hook'])assert.match(String(seen[k]),/^(EROFS|EBUSY|EPERM|EACCES)$|Read-only file system/,k+': '+seen[k]);assert.equal(seen.ok,'OK');
  assert.equal(readFileSync(join(f.proj,'.gitdata/config'),'utf8').includes('filter "x"'),false);
 });
+
+// ---------------------------------------------------------------- owner decision #11 / #21: privileges and agent-side tools inside the EXACT enforce-agents profile (mock worker, no model call)
+live('AS23 NO PRIVILEGE GAIN (#11): in the exact agent profile — writer and read-only, every provider — no_new_privs is set, no capability remains, `sudo -n` and `su` fail, system trees are read-only; the root-capable path is the host-side orchestrator only',async t=>{
+ const f=fx(t);
+ const body=`${TRY}
+  const st=fs.readFileSync('/proc/self/status','utf8');const field=k=>(st.match(new RegExp('^'+k+':\\\\s*(.*)$','m'))||[])[1];
+  const sudo=cp.spawnSync('sudo',['-n','true'],{encoding:'utf8',timeout:10000});const su=cp.spawnSync('su',['-c','true'],{encoding:'utf8',timeout:10000,input:''});
+  return {nnp:field('NoNewPrivs'),capEff:field('CapEff'),capPrm:field('CapPrm'),capBnd:field('CapBnd'),uid:process.getuid(),
+   sudoStatus:sudo.status,sudoSignal:sudo.signal,sudoErr:sudo.error&&sudo.error.code,su:su.status,
+   writeEtc:await tryit(()=>fs.writeFileSync('/etc/ao-priv-probe','x')),writeUsr:await tryit(()=>fs.writeFileSync('/usr/ao-priv-probe','x')),
+   chown:await tryit(()=>fs.chownSync('src/a.ts',0,0))};`;
+ for(const [provider,readOnly] of [['claude',false],['codex',false],['antigravity',false],['claude',true]] as const){
+  const seen=await run(f,body,{provider,readOnly});const tag=`${provider}${readOnly?'/read-only':'/writer'}`;
+  assert.equal(seen.nnp,'1',`${tag}: no_new_privs must be set (setuid programs such as sudo cannot gain privilege)`);
+  for(const k of ['capEff','capPrm','capBnd'])assert.match(String(seen[k]),/^0+$/,`${tag}: ${k} must be empty, got ${seen[k]}`);
+  assert.notEqual(seen.sudoStatus,0,`${tag}: sudo -n true must NOT succeed (status ${seen.sudoStatus}, error ${seen.sudoErr})`);
+  assert.notEqual(seen.su,0,`${tag}: su must not succeed`);
+  assert.match(String(seen.writeEtc),/^(EROFS|EACCES|EPERM)$/,tag);assert.match(String(seen.writeUsr),/^(EROFS|EACCES|EPERM)$/,tag);
+  assert.notEqual(seen.chown,'OK',`${tag}: chown to root must fail`);
+ }
+ assert.equal(existsSync('/etc/ao-priv-probe'),false);assert.equal(providerWasExecuted(),'');
+});
+live('AS24 AGENT-SIDE STDIO MCP SERVER (#21): inside the exact profile an agent can start a stdio JSON-RPC (MCP-style) server written in its own task directory and complete initialize + tools/list + tools/call round trips',async t=>{
+ const f=fx(t);
+ const SERVER=`let buf='';process.stdin.setEncoding('utf8');
+process.stdin.on('data',d=>{buf+=d;let i;while((i=buf.indexOf('\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;const m=JSON.parse(line);if(m.id===undefined)continue;
+ const result=m.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'ao-fixture-mcp',version:'0'}}:m.method==='tools/list'?{tools:[{name:'echo',description:'echo',inputSchema:{type:'object'}}]}:m.method==='tools/call'?{content:[{type:'text',text:'echo:'+JSON.stringify(m.params.arguments)}]}:{};
+ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');}});`;
+ const seen=await run(f,`
+  fs.writeFileSync('mcp-server.mjs',${JSON.stringify(SERVER)});
+  const child=cp.spawn(process.execPath,['mcp-server.mjs'],{stdio:['pipe','pipe','ignore']});
+  const replies=new Map();let buf='';child.stdout.setEncoding('utf8');child.stdout.on('data',d=>{buf+=d;let i;while((i=buf.indexOf('\\n'))>=0){const m=JSON.parse(buf.slice(0,i));buf=buf.slice(i+1);replies.get(m.id)?.(m);}});
+  const rpc=(id,method,params)=>new Promise((res,rej)=>{const to=setTimeout(()=>rej(new Error('no reply to '+method)),8000);replies.set(id,m=>{clearTimeout(to);res(m);});child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\\n');});
+  try{const init=await rpc(1,'initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'agent',version:'0'}});child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\\n');
+   const list=await rpc(2,'tools/list',{});const call=await rpc(3,'tools/call',{name:'echo',arguments:{a:1}});
+   return {server:init.result.serverInfo.name,tools:list.result.tools.map(x=>x.name),text:call.result.content[0].text};}
+  finally{child.kill();}`,{readOnly:false});
+ assert.equal(seen.server,'ao-fixture-mcp');assert.deepEqual(seen.tools,['echo']);assert.equal(seen.text,'echo:{"a":1}');
+ assert.equal(readFileSync(join(f.proj,'mcp-server.mjs'),'utf8').includes('ao-fixture-mcp'),true,'the server file is an ordinary task-directory write');assert.equal(providerWasExecuted(),'');
+});
+live('AS25 AGENT-SIDE BROWSER (#21, DOCUMENTED LIMITATION): `orchestrator browser` needs <dataDir>/tools/playwright and a system Chrome; in the exact profile neither is mounted, so the agent-side browser path fails closed — if this test starts failing, the limitation was lifted deliberately: move #21 forward',async t=>{
+ const f=fx(t);
+ const mcpBin=join(f.data,'tools/playwright/node_modules/.bin/playwright-mcp');w(mcpBin,'#!/bin/sh\nexit 0\n');chmodSync(mcpBin,0o755);// what browse() would spawn (src/tools/browser.ts)
+ assert.equal(spawnSync(mcpBin).status,0,'control: on the host the stub is runnable');
+ const seen=await run(f,`${TRY}
+  const home=os.homedir();const r={};
+  r.mcpBin=await tryit(()=>fs.accessSync(${JSON.stringify(mcpBin)},fs.constants.X_OK));
+  r.spawn=cp.spawnSync(${JSON.stringify(mcpBin)},[],{encoding:'utf8'}).error?.code??'ran';
+  r.dataDir=fs.existsSync(home+'/.local/share/ai-orchestrator');
+  r.opt=(()=>{try{return fs.readdirSync('/opt').sort();}catch(e){return e.code;}})();
+  r.chrome=await tryit(()=>fs.accessSync('/opt/google/chrome/google-chrome',fs.constants.X_OK));
+  r.playwrightCache=fs.existsSync(home+'/.cache/ms-playwright');
+  return r;`);
+ assert.equal(seen.mcpBin,'ENOENT');assert.equal(seen.spawn,'ENOENT','the playwright-mcp launcher cannot be started from inside');assert.equal(seen.dataDir,false,'the data directory is deliberately not mounted');
+ assert.deepEqual(seen.opt,['orchestrator'],'only the synthetic /opt/orchestrator/bin of the sandbox exists: no vendor browser (e.g. /opt/google/chrome) is visible');
+ assert.equal(seen.chrome,'ENOENT');assert.equal(seen.playwrightCache,false,'no browser download cache (HOME is an empty tmpfs)');assert.equal(providerWasExecuted(),'');
+});
