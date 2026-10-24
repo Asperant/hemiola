@@ -118,12 +118,16 @@ test('SIBLING ATTRIBUTION: node a strays while sibling b is running — a\'s lef
  assert.equal(readFileSync(join(r.cwd,'tests/a.test.ts'),'utf8'),'a2\n');assert.equal(readFileSync(join(r.cwd,'src/b.ts'),'utf8'),'b2\n');
  assert.ok(quarantined(r,id).includes('src/utils.ts')&&quarantined(r,id).includes('dist-test-like/a.js'));
 });
-test('BOUNDED: a node that strays on every attempt is re-run at most scopeViolationNodeRetries times, then the task stops BLOCKED (no endless loop)',async t=>{
- const r=arig(t,{nodes:[node('s')],onNode:(g,cwd)=>{w(cwd,'s.txt','s\n');w(cwd,'stray.txt','always\n');}});
- const {id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(startsOf(r,'do s'),3,'1 attempt + 2 retries');assert.equal(r.events(id,'scope_violation').length,3);
- assert.match(r.payload(id).error,/already used its 2 scope-violation retries/);assert.equal(r.events(id,'node_retry').filter((e:any)=>e.class==='scope_violation').length,2);
- assert.equal(existsSync(join(r.cwd,'stray.txt')),true,'the last, unrecoverable violation is left exactly as it is for the operator');
+test('BOUNDED + NO BLIND RETRY: a node that strays with a DIFFERENT file each attempt is re-run at most scopeViolationNodeRetries times; the SAME file created again after its clean-up stops the task at once',async t=>{
+ const diff=arig(t,{nodes:[node('s')],onNode:(g,cwd)=>{w(cwd,'s.txt','s\n');w(cwd,'stray'+startsOf(diff,'do s')+'.txt','always\n');}});
+ const a=diff.run();await a.done;
+ assert.equal(diff.store.get(a.id)!.status,'BLOCKED');assert.equal(startsOf(diff,'do s'),3,'1 attempt + 2 retries');assert.equal(diff.events(a.id,'scope_violation').length,3);
+ assert.match(diff.payload(a.id).error,/already used its 2 scope-violation retries/);assert.equal(diff.events(a.id,'node_retry').filter((e:any)=>e.class==='scope_violation').length,2);
+ assert.equal(existsSync(join(diff.cwd,'stray3.txt')),true,'the last, unrecoverable violation is left exactly as it is for the operator');
+ const same=arig(t,{nodes:[node('s')],onNode:(g,cwd)=>{w(cwd,'s.txt','s\n');w(cwd,'stray.txt','always\n');}});
+ const b=same.run();await b.done;
+ assert.equal(same.store.get(b.id)!.status,'BLOCKED');assert.equal(startsOf(same,'do s'),2,'the second identical stray is not retried again');assert.match(same.payload(b.id).error,/was created again after it had been cleaned up/);
+ assert.equal(same.events(b.id,'node_retry').filter((e:any)=>e.class==='scope_violation').length,1);
 });
 test('BOUNDED: the whole task has its own budget (scopeViolationRecoveries) and 0 switches recovery off (old behaviour)',async t=>{
  const one=arig(t,{nodes:[node('s')],config:{scopeViolationRecoveries:1},onNode:(g,cwd)=>{w(cwd,'s.txt','s\n');w(cwd,'stray.txt','always\n');}});

@@ -17,6 +17,7 @@ import {repairPlanResponse} from '../plan-repair.js';
 import {scopeViolationRecord,safeRelativePath} from './violations.js';
 import {classifyGenerated,sensitiveGeneratedPath,MAX_GENERATED_PATHS} from './generated.js';
 import {quarantineAdded,MAX_CLEANUP_FILES,type CleanupItem} from './cleanup.js';
+import {companionScopes} from './companions.js';
 import {extractRepairRequest,repairGoal,type RepairRequest} from './repair.js';
 import {buildCapacityFactors,type CapacityFactors,type ProviderCapacityRow} from './capacity-report.js';
 import {IncompleteWork,BudgetExceeded,StopError} from '../errors.js';
@@ -29,7 +30,7 @@ export class NoCapacity extends Error{constructor(message:string,public rejected
 
 export {IncompleteWork,BudgetExceeded};
 
-export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** scope-violation retries already used by this node, and what the last rejected attempt did (told to the next attempt) */violationRetries?:number;violationNote?:{paths:string[];at:number};/** repair requests this node has made, and what the last one asked (told to its next run) */repairRounds?:number;repairNote?:{files:string[];problem:string;repairNode:string;round:number}};
+export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** scope-violation retries already used by this node, and what the last rejected attempt did (told to the next attempt) */violationRetries?:number;violationNote?:{paths:string[];at:number};/** repair requests this node has made, and what the last one asked (told to its next run) *//** companion scopes added by the deterministic scope closure (lockfile next to an owned manifest) */companions?:string[];repairRounds?:number;repairNote?:{files:string[];problem:string;repairNode:string;round:number}};
 
 export interface RunnerEnv{
  store:Store;config:Config;task:Task;/** orchestrator data directory: rejected nodes' files are quarantined below it (never destroyed) */dataDir?:string;
@@ -70,7 +71,19 @@ export class AdaptiveRunner{
  /** A read-only node without scopes reads whatever it needs: for SCHEDULING it takes a shared whole-project read claim (waits for writers, runs beside other readers). It grants no write access and adds nothing to the expansion envelope. */
  /** Marker-excluded directories found in each node's wildcard scopes by the last pre-dispatch inspection (node key -> scope -> directories). */
  private untracked=new Map<string,Map<string,string[]>>();private untrackedSeen=new Map<string,string>();
- private claimsOf=(n:Pick<RNode,'key'|'scopes'|'readOnly'>):Claim[]=>n.scopes.length===0&&n.readOnly?[canonicalClaim(this.env.root,'*',this.env.scopePrefix||'','read')]:n.scopes.map(s=>{const claim=canonicalClaim(this.env.root,s,this.env.scopePrefix||'',n.readOnly?'read':'write');const u=this.untracked.get(n.key)?.get(s);return u?.length?{...claim,untracked:u}:claim;});
+ /**
+  * Scope closure (companions.ts): a READY writer that owns a plain `package.json` also owns the `package-lock.json` beside it, decided before the node starts (so the claim, the lock, the
+  * ledger and the prompt all agree) and persisted. Idempotent; never widens anything but the table's companions.
+  */
+ private closeScopes(n:Pick<RNode,'key'|'scopes'|'readOnly'>){
+  const full=n as RNode;if(full.readOnly||full.status!=='READY'||!full.id)return;
+  const add=companionScopes(full.scopes);if(!add.length)return;
+  full.scopes=[...full.scopes,...add];full.companions=[...(full.companions??[]),...add];
+  this.env.store.saveNode(this.env.task.id,full);
+  this.env.store.event(this.env.task.id,'scope_closure',{node:full.key,added:add,scopes:full.scopes.slice(0,20),note:'a writer that owns a dependency manifest also owns its lockfile (the package manager writes it); other nodes that claim it are serialised by the ordinary conflict rules'});
+ }
+ private claimsOf=(n:Pick<RNode,'key'|'scopes'|'readOnly'>):Claim[]=>{this.closeScopes(n);return this.claimsOfClosed(n);};
+ private claimsOfClosed=(n:Pick<RNode,'key'|'scopes'|'readOnly'>):Claim[]=>n.scopes.length===0&&n.readOnly?[canonicalClaim(this.env.root,'*',this.env.scopePrefix||'','read')]:n.scopes.map(s=>{const claim=canonicalClaim(this.env.root,s,this.env.scopePrefix||'',n.readOnly?'read':'write');const u=this.untracked.get(n.key)?.get(s);return u?.length?{...claim,untracked:u}:claim;});
  private assertSafeScopes(n:Pick<RNode,'key'|'scopes'|'readOnly'>){
   if(n.scopes.length===0&&!n.readOnly)throw new IncompleteWork(`Node ${n.key} has no file scopes and is not read-only; automatic execution blocked; reconciliation required`);
   const found=new Map<string,string[]>();
@@ -191,7 +204,7 @@ export class AdaptiveRunner{
   return out;
  }
  // ---------------------------------------------------------------- scope-violation recovery (bounded, reversible, never destructive)
- private recovering=new Set<string>();private violationPaths:string[]=[];private quarantineSeq=0;
+ private recovering=new Set<string>();private violationPaths:string[]=[];private quarantineSeq=0;/** paths already cleaned up per node: the same file created again after a clean-up means a retry cannot help */private cleaned=new Map<string,Set<string>>();
  /** A fresh, empty quarantine directory name per clean-up (never reused, so an earlier copy is never overwritten or mistaken for a later one). */
  private quarantineDir(label:string):string|null{const e=this.env;if(!e.dataDir)return null;return join(e.dataDir,'scope-violations',e.task.id,`${e.now()}-${++this.quarantineSeq}-${label.replace(/[^A-Za-z0-9_.-]/g,'_').slice(0,40)}`);}
  private quarantineRel(dir:string){return dir.slice(this.env.dataDir!.length+1);}
@@ -201,6 +214,8 @@ export class AdaptiveRunner{
   if(c.scopeViolationRecoveries<=0)return {why:'automatic scope-violation recovery is switched off (scopeViolationRecoveries 0)'};
   const used=this.payload().adaptive?.violationRecoveries??0;
   if(used>=c.scopeViolationRecoveries)return {why:`the task already used its ${c.scopeViolationRecoveries} scope-violation recoveries`};
+  const again=fresh.find(v=>candidates.some(k=>this.cleaned.get(k)?.has(v.path)));
+  if(again)return {why:`${safeRelativePath(again.path)} was created again after it had been cleaned up for the same node: a blind retry would reproduce it (it is not a scope the plan can grant automatically)`};
   const bad=fresh.find(v=>v.change!=='added'||v.reason!=='outside_all_claims');
   if(bad)return {why:`${safeRelativePath(bad.path)} is a ${bad.reason.replace(/_/g,' ')} (${bad.change}); only new files outside every claim are reversible`};
   if(fresh.length>MAX_CLEANUP_FILES)return {why:`more than ${MAX_CLEANUP_FILES} files`};
@@ -287,7 +302,7 @@ export class AdaptiveRunner{
    if('items' in plan){
     const dest=this.quarantineDir('violation');const res=dest?quarantineAdded(e.root,dest,plan.items):{ok:false as const,reason:'no data directory for the quarantine'};
     if(res.ok){
-     cleaned=true;for(const k of candidates)this.recovering.add(k);this.violationPaths=res.moved.slice(0,20);
+     cleaned=true;for(const k of candidates){this.recovering.add(k);const set=this.cleaned.get(k)??new Set<string>();for(const m of res.moved)set.add(m);this.cleaned.set(k,set);}this.violationPaths=res.moved.slice(0,20);
      const p=this.payload();e.store.mergePayload(e.task.id,{adaptive:{...p.adaptive,violationRecoveries:(p.adaptive?.violationRecoveries??0)+1}});
      e.store.event(e.task.id,'scope_violation_cleanup',{node:n.key,candidates,files:res.moved.slice(0,20).map(safeRelativePath),total:res.moved.length,quarantine:this.quarantineRel(dest!),note:'new files outside every claim were moved out of the project (copy verified, nothing destroyed); every candidate node is rejected and re-run within its retry budget'});
     }else plan0.why=res.reason;
