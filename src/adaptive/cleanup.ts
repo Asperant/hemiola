@@ -1,0 +1,45 @@
+import {chmodSync,copyFileSync,constants,existsSync,lstatSync,mkdirSync,realpathSync,rmSync,unlinkSync} from 'node:fs';
+import {dirname,join,sep} from 'node:path';
+import {hashFileStreaming} from '../execution/checkpoints.js';
+import {sensitiveGeneratedPath} from './generated.js';
+import {safeRelativePath} from './violations.js';
+/**
+ * Deterministic clean-up of files that a rejected node ADDED. Nothing is ever destroyed: every file is first copied to a private quarantine directory (outside the project) and
+ * verified, then removed from the project. Only files that
+ *  - are listed as ADDED relative to the accepted baseline (they did not exist at the accepted state, so nothing previously accepted or owned by the user is touched),
+ *  - are regular files (never links), under a real directory inside the project, with a safe relative path that is not protected or credential-like,
+ *  - still have exactly the content+mode hash the ledger judged (a file changed since is not touched)
+ * are handled. If anything does not hold, NOTHING is moved (all-or-nothing; a failure half-way puts the already moved files back).
+ */
+export type CleanupItem={path:string;hash:string};
+export type CleanupResult={ok:true;moved:string[]}|{ok:false;reason:string};
+export const MAX_CLEANUP_FILES=200;
+export function quarantineAdded(root:string,destDir:string,items:readonly CleanupItem[]):CleanupResult{
+ if(items.length>MAX_CLEANUP_FILES)return {ok:false,reason:`more than ${MAX_CLEANUP_FILES} files to clean up`};
+ let realRoot:string;try{realRoot=realpathSync(root);}catch{return {ok:false,reason:'project root cannot be resolved'};}
+ const plan:{abs:string;dest:string;mode:number;path:string}[]=[];
+ for(const it of items){
+  if(safeRelativePath(it.path)!==it.path||sensitiveGeneratedPath(it.path))return {ok:false,reason:`${safeRelativePath(it.path)} is not a path that may be cleaned up automatically`};
+  const abs=join(realRoot,it.path);
+  try{
+   const parent=realpathSync(dirname(abs));if(parent!==realRoot&&!parent.startsWith(realRoot+sep))return {ok:false,reason:`${it.path} lies behind a link that leaves the project`};
+   const st=lstatSync(abs);if(!st.isFile()||st.isSymbolicLink())return {ok:false,reason:`${it.path} is not a regular file`};
+   if(hashFileStreaming(abs,st.mode).hash!==it.hash)return {ok:false,reason:`${it.path} changed after it was judged`};
+   plan.push({abs,dest:join(destDir,it.path),mode:st.mode,path:it.path});
+  }catch{return {ok:false,reason:`${it.path} cannot be inspected`};}
+ }
+ const moved:typeof plan=[];
+ try{
+  for(const p of plan){
+   mkdirSync(dirname(p.dest),{recursive:true,mode:0o700});
+   copyFileSync(p.abs,p.dest,constants.COPYFILE_EXCL);chmodSync(p.dest,0o600);
+   if(hashFileStreaming(p.dest,p.mode).hash!==items.find(i=>i.path===p.path)!.hash)throw new Error('copy differs');
+   unlinkSync(p.abs);moved.push(p);
+  }
+  return {ok:true,moved:moved.map(m=>m.path)};
+ }catch(err){
+  for(const m of moved)try{if(!existsSync(m.abs)){mkdirSync(dirname(m.abs),{recursive:true});copyFileSync(m.dest,m.abs,constants.COPYFILE_EXCL);chmodSync(m.abs,m.mode&0o777);}}catch{/* best effort: the quarantine copy remains */}
+  for(const p of plan)if(!moved.includes(p))try{rmSync(p.dest,{force:true});}catch{/* none */}
+  return {ok:false,reason:`clean-up failed (${(err as Error).message}); nothing was left half-done`};
+ }
+}

@@ -47,6 +47,7 @@ import {classifyFailure,nextBoost,isCapabilityEvidence,NO_BOOST,type Boost} from
 import {ProviderCapacity,classifyProviderFailure,explainPressure} from './adaptive/provider-capacity.js';
 import {parseScope,covers as scopeCovers,type Compiled} from './scope-pattern.js';
 import {canonicalClaim,patternSymlinkProblem,untrackedPath} from './adaptive/scopes.js';
+import {classifyGenerated} from './adaptive/generated.js';
 import {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord} from './adaptive/violations.js';
 export {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord};
 export class Deferred extends Error{}
@@ -294,6 +295,7 @@ export class Coordinator {
    +`\nProject memory:\n${this.memory.retrieve(task.cwd,task.prompt+' '+node.goal)}`
    +`\nHandoff context:\n${JSON.stringify(history||null)}`
    +(node.recovery?.state==='resumed'?resumeContext(node.recovery):'')
+   +(node.violationNote?.paths?.length?`\nA previous attempt of this subtask was rejected because it wrote outside the files assigned to it (${JSON.stringify(node.violationNote.paths.slice(0,10))}); those files and that attempt's new files were removed, so start this subtask again. Write ONLY inside your assigned scopes ${JSON.stringify(node.scopes??[])}; keep any helper code inside your own files instead of creating shared files elsewhere. Build or test output that the repository .gitignore ignores is fine.`:'')
    +`\nWork-size guidance (soft, not a limit): this subtask should take ${steps} tool steps. Write each file once in full, run the project's tests once, then fix only what fails.${toolNotes}`;
  }
  /** Adaptive mode: deterministic plan quality control (no model call). Safe repairs are applied and recorded; hazards that cannot be repaired block the plan. */
@@ -400,7 +402,7 @@ export class Coordinator {
   /** Adaptive execution phase: runs the event-driven agent pool. Returns true when the task must stop here (waiting / paused / cancelled). */
  private async runAdaptive(task:Task):Promise<boolean>{
   const root=projectRoot(task.cwd);
-  const runner=new AdaptiveRunner({store:this.store,config:this.config,task,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:()=>this.takeSnapshot(),pressureInfo:()=>this.pressureInfo(),providerLoads:()=>{const pol=this.policyOf(task);return this.providerLoads().map(l=>providerAllowed(pol,l.provider)?l:{...l,eligible:false,state:'excluded by task policy'});},manifest:()=>manifest(root,this.fpLimits),
+  const runner=new AdaptiveRunner({store:this.store,config:this.config,task,dataDir:this.data,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:()=>this.takeSnapshot(),pressureInfo:()=>this.pressureInfo(),providerLoads:()=>{const pol=this.policyOf(task);return this.providerLoads().map(l=>providerAllowed(pol,l.provider)?l:{...l,eligible:false,state:'excluded by task policy'});},manifest:()=>manifest(root,this.fpLimits),
    buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted,onReleased,checkEffects,beforeCall)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted,onReleased,checkEffects,beforeCall}),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
    checkpoint:(extra,m)=>this.store.checkpoint(task.id,{fingerprint:m?fingerprintOf(m):this.projectFingerprint(task.cwd),phase:'execution',...extra}),
    avgLatencyMs:()=>{const v=this.caps.map(c=>this.state(c.provider).avgLatencyMs).filter((x):x is number=>typeof x==='number'&&x>0);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;},
@@ -733,7 +735,8 @@ export class Coordinator {
      }));
      const afterBatch=manifest(projectRoot(task.cwd),this.fpLimits);const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const compiled:{c:Compiled|null;u:string[]|undefined}[]=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>{const c=parseScope(s,{prefix:scopePrefix});return {c:c.ok?c.scope:null,u:untracked.get(n.key+'\0'+s)};}));// literal or bounded-pattern scopes, shared with the adaptive ledger; an unparseable scope authorizes nothing; a wildcard scope does not cover its marker-excluded directories
      const allowed=compiled.map(({c})=>c?(c.segs.length?c.segs.map(g=>g.k==='any'?'**':g.t).join('/'):'*'):'[invalid scope]');
-     const outside=changed.filter(p=>!compiled.some(({c,u})=>c!==null&&scopeCovers(c,p)&&!untrackedPath(u,p)));
+     const generated=classifyGenerated(projectRoot(task.cwd),beforeBatch,afterBatch,changed.filter(p=>beforeBatch[p]===undefined&&afterBatch[p]!==undefined));// new files the accepted .gitignore ignores are build/test output, not a scope violation
+     const outside=changed.filter(p=>!generated.has(p)&&!compiled.some(({c,u})=>c!==null&&scopeCovers(c,p)&&!untrackedPath(u,p)));
      // Batch acceptance: only nodes whose provider call succeeded AND whose batch passed the scope check become COMPLETED (nodes of an earlier accepted batch are untouched).
      const answered=batch.filter((_,i)=>outcomes[i]?.status==='fulfilled');
      if(outside.length){

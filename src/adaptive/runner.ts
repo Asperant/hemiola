@@ -1,5 +1,6 @@
 import {realpathSync} from 'node:fs';
 import {join,sep} from 'node:path';
+import {lstatSync} from 'node:fs';
 import type {Config} from '../../config/schema.js';
 import type {Store,Task} from '../queue/task-store.js';
 import {ProviderAborted,type Reply} from '../claw/claw-client.js';
@@ -13,7 +14,9 @@ import {captureProvenance,canonicalClaim,patternSymlinkProblem,settlementClaims,
 import {classifyFailure,nextBoost,NO_BOOST,type Boost} from './escalation.js';
 import {extractExpansion,expansionSchema,validateExpansion,MAX_DEPTH,type ExistingNode} from './expansion.js';
 import {repairPlanResponse} from '../plan-repair.js';
-import {scopeViolationRecord} from './violations.js';
+import {scopeViolationRecord,safeRelativePath} from './violations.js';
+import {classifyGenerated,sensitiveGeneratedPath,MAX_GENERATED_PATHS} from './generated.js';
+import {quarantineAdded,MAX_CLEANUP_FILES,type CleanupItem} from './cleanup.js';
 import {buildCapacityFactors,type CapacityFactors,type ProviderCapacityRow} from './capacity-report.js';
 import {IncompleteWork,BudgetExceeded,StopError} from '../errors.js';
 import {assessResume,addCreated,failurePhase,MAX_RESUME_FILES,type FailureFacts,type NodeRecovery} from './recovery.js';
@@ -25,10 +28,10 @@ export class NoCapacity extends Error{constructor(message:string,public rejected
 
 export {IncompleteWork,BudgetExceeded};
 
-export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string};
+export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** scope-violation retries already used by this node, and what the last rejected attempt did (told to the next attempt) */violationRetries?:number;violationNote?:{paths:string[];at:number}};
 
 export interface RunnerEnv{
- store:Store;config:Config;task:Task;
+ store:Store;config:Config;task:Task;/** orchestrator data directory: rejected nodes' files are quarantined below it (never destroyed) */dataDir?:string;
  /** project root (Git top-level or cwd) and the cwd's position inside it, so node scopes (relative to cwd) map onto root-relative paths */
  root:string;scopePrefix:string;
  now():number;/** takes a NEW resource snapshot; providerLoads()/pressureInfo() called right after read that same snapshot */sampler():Resources;pressureInfo?():{factor:number;reason:string};providerLoads():ProviderLoad[];
@@ -99,6 +102,7 @@ export class AdaptiveRunner{
   const e=this.env;const p0=this.payload();
   if(!p0.adaptive?.startedAt)e.store.mergePayload(e.task.id,{adaptive:{...(p0.adaptive||{}),startedAt:e.now(),expansions:p0.adaptive?.expansions??0}});
   const initial=e.manifest();this.ledger=new Ledger(initial,captureProvenance(e.root,initial));
+  this.ledger.restoreGenerated(p0.adaptive?.generated??[]);// generated output tolerated before a restart stays tolerated
   for(;;){
    // Validate the whole unfinished phase before admitting even an independent safe sibling.
    for(const node of e.store.nodes(e.task.id) as RNode[])if(node.status!=='COMPLETED')this.assertSafeScopes(node);
@@ -185,10 +189,76 @@ export class AdaptiveRunner{
   for(const [p,h] of this.quarantine){if(out[p]!==h)continue;if(snap[p]===undefined)delete out[p];else out[p]=snap[p]!;}
   return out;
  }
+ // ---------------------------------------------------------------- scope-violation recovery (bounded, reversible, never destructive)
+ private recovering=new Set<string>();private violationPaths:string[]=[];private quarantineSeq=0;
+ /** A fresh, empty quarantine directory name per clean-up (never reused, so an earlier copy is never overwritten or mistaken for a later one). */
+ private quarantineDir(label:string):string|null{const e=this.env;if(!e.dataDir)return null;return join(e.dataDir,'scope-violations',e.task.id,`${e.now()}-${++this.quarantineSeq}-${label.replace(/[^A-Za-z0-9_.-]/g,'_').slice(0,40)}`);}
+ private quarantineRel(dir:string){return dir.slice(this.env.dataDir!.length+1);}
+ /** Is the violation reversible and affordable? `items` = what to move out; `why` = why not (the task then stops exactly as before). */
+ private planViolationRecovery(fresh:{path:string;change:string;reason:string}[],candidates:string[],current:Manifest,own:{path:string;change:string}[]):{items:CleanupItem[]}|{why:string}{
+  const e=this.env,c=e.config;
+  if(c.scopeViolationRecoveries<=0)return {why:'automatic scope-violation recovery is switched off (scopeViolationRecoveries 0)'};
+  const used=this.payload().adaptive?.violationRecoveries??0;
+  if(used>=c.scopeViolationRecoveries)return {why:`the task already used its ${c.scopeViolationRecoveries} scope-violation recoveries`};
+  const bad=fresh.find(v=>v.change!=='added'||v.reason!=='outside_all_claims');
+  if(bad)return {why:`${safeRelativePath(bad.path)} is a ${bad.reason.replace(/_/g,' ')} (${bad.change}); only new files outside every claim are reversible`};
+  if(fresh.length>MAX_CLEANUP_FILES)return {why:`more than ${MAX_CLEANUP_FILES} files`};
+  const irreversible=own.find(x=>x.change!=='added'||sensitiveGeneratedPath(x.path));
+  if(irreversible)return {why:`the settling node also changed ${safeRelativePath(irreversible.path)} (${irreversible.change}); only new files can be undone without content snapshots`};
+  const byKey=new Map((e.store.nodes(e.task.id) as RNode[]).map(x=>[x.key,x]));
+  const spent=candidates.find(k=>(byKey.get(k)?.violationRetries??0)>=c.scopeViolationNodeRetries);
+  if(spent)return {why:`node ${spent} already used its ${c.scopeViolationNodeRetries} scope-violation retries`};
+  const items:CleanupItem[]=[];
+  for(const v of fresh){
+   const hash=current[v.path];if(hash===undefined)return {why:`${safeRelativePath(v.path)} vanished`};
+   try{if(!lstatSync(join(e.root,v.path)).isFile())return {why:`${safeRelativePath(v.path)} is not a regular file`};}catch{return {why:`${safeRelativePath(v.path)} cannot be inspected`};}
+   if(sensitiveGeneratedPath(v.path))return {why:`${safeRelativePath(v.path)} is a protected or credential-like path`};
+   items.push({path:v.path,hash});
+  }
+  return {items};
+ }
+ /**
+  * A node whose result was rejected because of a recovered scope violation: its own NEW files are quarantined too (all-or-nothing; anything that existed before, i.e. a modified or deleted
+  * file, is not reversible without content snapshots and keeps the old fail-closed behaviour), so no leftover can be mistaken for a sibling's work, then the node is queued again with a note.
+  */
+ private retryRejected(n:RNode,report:SettleReport,current:Manifest):boolean{
+  const e=this.env,c=e.config;
+  if((n.violationRetries??0)>=c.scopeViolationNodeRetries)return false;
+  if(report.accepted.some(x=>x.change!=='added'||sensitiveGeneratedPath(x.path))||report.accepted.length>MAX_CLEANUP_FILES)return false;
+  const dest=this.quarantineDir('node-'+n.key);if(!dest)return false;
+  const res=quarantineAdded(e.root,dest,report.accepted.map(x=>({path:x.path,hash:current[x.path]!})));
+  if(!res.ok){e.store.event(e.task.id,'scope_violation_cleanup_failed',{node:n.key,reason:res.reason});return false;}
+  if(res.moved.length)e.store.event(e.task.id,'scope_violation_cleanup',{node:n.key,candidates:[n.key],files:res.moved.slice(0,20).map(safeRelativePath),total:res.moved.length,quarantine:this.quarantineRel(dest),note:'the rejected node\'s own new files were moved out of the project (copy verified, nothing destroyed)'});
+  n.status='READY';n.result=undefined;n.attempts=Math.max(0,(n.attempts??1)-1);n.violationRetries=(n.violationRetries??0)+1;
+  n.violationNote={paths:[...new Set([...this.violationPaths,...res.moved])].slice(0,20),at:e.now()};
+  e.store.saveNode(e.task.id,n);this.tainted.delete(n.key);this.recovering.delete(n.key);
+  e.store.event(e.task.id,'node_retry',{node:n.key,class:'scope_violation',attempt:n.violationRetries,limit:c.scopeViolationNodeRetries});
+  return true;
+ }
+
+ /**
+  * One settlement against the ledger. Generated output (new files that the accepted .gitignore ignores: compiler/test output, caches, reports) is classified first, absorbed into
+  * the accepted state so disk and baseline agree, and remembered (bounded, persisted) so later changes to it are tolerated too. Everything else is judged by the claims.
+  */
+ private settleLedger(current:Manifest,running:Active[],key:string,provenance:Provenance):SettleReport{
+  const e=this.env;const snap=this.ledger.snapshot;
+  const added=diffManifests(snap,current).filter(c=>c.change==='added'&&!this.ledger.generatedPaths.includes(c.path)).map(c=>c.path);
+  const ignored=classifyGenerated(e.root,snap,current,added,this.ledger.generatedPaths.length);
+  const report=this.ledger.settle(current,running,key,provenance,ignored);
+  if(report.generated.length){
+   const fresh=this.ledger.absorbGenerated(current,report.generated,provenance);
+   if(fresh.length){
+    const all=this.ledger.generatedPaths.slice(0,MAX_GENERATED_PATHS);
+    e.store.mergePayload(e.task.id,{adaptive:{...this.payload().adaptive,generated:all}});
+    e.store.event(e.task.id,'generated_output',{node:key,files:fresh.slice(0,20).map(safeRelativePath),total:fresh.length,note:'new files ignored by the repository .gitignore are build/test output: tolerated, owned by no node, never committed'});
+   }
+  }
+  return report;
+ }
  private checkFailedEffects(n:RNode){
   const e=this.env,current=this.visible(e.manifest());
   const running=(e.store.nodes(e.task.id) as RNode[]).filter(x=>x.status==='RUNNING').map(x=>({key:x.key,write:!x.readOnly,claims:this.claimsOf(x),startedAt:0}));
-  const report=this.ledger.settle(current,running,n.key,captureProvenance(e.root,current));
+  const report=this.settleLedger(current,running,n.key,captureProvenance(e.root,current));
   if(report.accepted.length||report.violations.length)throw new IncompleteWork(`Failed node ${n.key} has unverified file effects; reconciliation required. No automatic provider replay.`);
  }
  private settle(n:RNode,out:RunOutcome,running:Active[]):SettleDecision{
@@ -200,17 +270,32 @@ export class AdaptiveRunner{
   // Ownership uses the latest validated scope state: the claims the pool captured at start, narrowed by the marker-excluded directories the pre-dispatch inspection found since.
   const byKey=new Map((e.store.nodes(e.task.id) as RNode[]).map(x=>[x.key,x]));
   const settling=running.map(a=>({...a,claims:settlementClaims(a.claims,(a.key===n.key?n:byKey.get(a.key))?.scopes,this.untracked.get(a.key))}));// copies: the pool's entries (locking, conflict detection) are not modified
-  const raw=e.manifest();const current=this.visible(raw);const provenance=captureProvenance(e.root,current);const report=this.ledger.settle(current,settling,n.key,provenance);
+  const raw=e.manifest();const current=this.visible(raw);const provenance=captureProvenance(e.root,current);const report=this.settleLedger(current,settling,n.key,provenance);
   const fresh=report.violations.filter(v=>!this.reported.has(`${v.path}|${current[v.path]??'deleted'}`));
+  const plan0:{why?:string}={};
   let decision:SettleDecision={};
   if(fresh.length){
-   for(const v of fresh)this.reported.add(`${v.path}|${current[v.path]??'deleted'}`);
    const candidates=dedupe([n.key,...fresh.flatMap(v=>v.candidates)]);for(const k of candidates)this.tainted.add(k);
    const certain=candidates.length===1;
+   // Bounded, reversible recovery: only when every violation is a NEW regular file outside all claims (nothing that existed or was accepted is touched), the settling call itself succeeded and the budgets allow.
+   const plan=out.ok?this.planViolationRecovery(fresh,candidates,current,report.accepted):{why:'the settling agent call failed'};
    const base=scopeViolationRecord(e.task.id,candidates,dedupe(running.flatMap(a=>a.claims.map(c=>c.path))),fresh);
-   const record={...base,mode:'adaptive',attribution:certain?'certain':'ambiguous',candidates,reasons:Object.fromEntries(dedupe(fresh.map(v=>v.reason)).map(r=>[r,fresh.filter(v=>v.reason===r).length]))};
+   const record={...base,mode:'adaptive',attribution:certain?'certain':'ambiguous',candidates,reasons:Object.fromEntries(dedupe(fresh.map(v=>v.reason)).map(r=>[r,fresh.filter(v=>v.reason===r).length])),recovery:'items' in plan?'quarantine_and_retry':'blocked',...('why' in plan?{recoveryNotApplied:plan.why}:{})};
    e.store.event(e.task.id,'scope_violation',record);
-   decision={fatal:new IncompleteWork(`Provider wrote outside assigned file scopes; automatic commit blocked: ${base.total} path(s) outside the allowed scopes (${base.files.slice(0,5).map(f=>`${f.path} (${f.change})`).join(', ')}${base.total>5?', ...':''})${certain?'':`; the change could not be attributed to one agent (running: ${candidates.join(', ')}), so none of those agents' results were accepted`}; see the scope_violation event`)};
+   let cleaned=false;
+   if('items' in plan){
+    const dest=this.quarantineDir('violation');const res=dest?quarantineAdded(e.root,dest,plan.items):{ok:false as const,reason:'no data directory for the quarantine'};
+    if(res.ok){
+     cleaned=true;for(const k of candidates)this.recovering.add(k);this.violationPaths=res.moved.slice(0,20);
+     const p=this.payload();e.store.mergePayload(e.task.id,{adaptive:{...p.adaptive,violationRecoveries:(p.adaptive?.violationRecoveries??0)+1}});
+     e.store.event(e.task.id,'scope_violation_cleanup',{node:n.key,candidates,files:res.moved.slice(0,20).map(safeRelativePath),total:res.moved.length,quarantine:this.quarantineRel(dest!),note:'new files outside every claim were moved out of the project (copy verified, nothing destroyed); every candidate node is rejected and re-run within its retry budget'});
+    }else plan0.why=res.reason;
+   }
+   if(!cleaned){
+    for(const v of fresh)this.reported.add(`${v.path}|${current[v.path]??'deleted'}`);
+    const why=('why' in plan?plan.why:plan0.why);
+    decision={fatal:new IncompleteWork(`Provider wrote outside assigned file scopes; automatic commit blocked: ${base.total} path(s) outside the allowed scopes (${base.files.slice(0,5).map(f=>`${f.path} (${f.change})`).join(', ')}${base.total>5?', ...':''})${certain?'':`; the change could not be attributed to one agent (running: ${candidates.join(', ')}), so none of those agents' results were accepted`}${why?`; automatic clean-up and retry not applied: ${why}`:''}; see the scope_violation event`)};
+   }
   }
   if(!out.ok&&out.error instanceof ProviderAborted){
    // user STOP/CANCEL terminated this agent's provider call: not a failure, not an attempt, no escalation. File effects of a writer are never assumed harmless.
@@ -241,7 +326,9 @@ export class AdaptiveRunner{
   }
   if(out.ok){
    const reply=out.value as Reply;
-   if(this.tainted.has(n.key)){n.status='READY';n.result=undefined;save(n);return decision.fatal?decision:{fatal:new IncompleteWork(`Result of "${n.key}" not accepted: a scope violation was detected while it was running (see scope_violation)`)};}
+   if(this.tainted.has(n.key)){
+    if(!decision.fatal&&this.recovering.has(n.key)&&this.retryRejected(n,report,current))return {};// cleaned and queued again
+    n.status='READY';n.result=undefined;save(n);return decision.fatal?decision:{fatal:new IncompleteWork(`Result of "${n.key}" not accepted: a scope violation was detected while it was running (see scope_violation)`)};}
    const {text,expansion}=this.takeExpansion(reply.text);
    this.ledger.absorb(current,report.accepted,provenance);
    n.result=text;n.status='COMPLETED';

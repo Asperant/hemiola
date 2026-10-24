@@ -601,7 +601,7 @@ test('settlementClaims never widens authorization compared with either validated
   for(const o of ['src/pkgOne/x','docs/y','src/other/z'])assert.equal(claimsOverlap(merged,canonicalClaim(root,o)),claimsOverlap(withList(cap),canonicalClaim(root,o)),'overlap/locking decisions are identical: '+o);
  }
 });
-test('stale claims, actual adaptive execution: a marker that vanished between the inspections does not widen authorization (writes inside the exposed directory are BLOCKED)',async t=>{
+test('stale claims, actual adaptive execution: a marker that vanished between the inspections does not widen authorization (the write inside the exposed directory is a violation: rejected, cleaned up, and only accepted on a fresh dispatch)',async t=>{
  // task-start inspection: src/pkgOne/env is a marker directory in B's scope. Node A (explicit literal scope) removes its marker before B starts, so the dispatch-time inspection
  // no longer lists it. B's claims captured at start still do; settlement must keep the exclusion for this run (narrow only).
  const mk=(bBody:(cwd:string)=>void)=>{
@@ -611,8 +611,10 @@ test('stale claims, actual adaptive execution: a marker that vanished between th
  };
  const bad=mk(cwd=>w(cwd,'src/pkgOne/env/lib/new.py','written into the directory that was excluded when B was scheduled'));
  const b=bad.run();await b.done;
- assert.equal(bad.store.get(b.id)!.status,'BLOCKED',bad.payload(b.id).error);
- assert.deepEqual(bad.events(b.id,'scope_violation')[0].files.map((f:any)=>f.path),['src/pkgOne/env/lib/new.py']);
+ assert.deepEqual(bad.events(b.id,'scope_violation')[0].files.map((f:any)=>f.path),['src/pkgOne/env/lib/new.py'],'the first attempt is flagged, not accepted');
+ assert.equal(bad.events(b.id,'scope_violation')[0].recovery,'quarantine_and_retry');assert.equal(bad.events(b.id,'scope_violation_cleanup').length>=1,true,'its new file was moved out of the project');
+ // the retry is a FRESH dispatch: the marker is gone now, so the directory is an ordinary tracked directory of B's pattern and the same write is in scope
+ assert.equal(bad.store.get(b.id)!.status,'COMPLETED',bad.payload(b.id).error);
  const ok=mk(cwd=>w(cwd,'src/pkgOne/ok.py','v2'));const a=ok.run();await a.done;
  assert.equal(ok.store.get(a.id)!.status,'COMPLETED',ok.payload(a.id).error);
 });

@@ -226,7 +226,7 @@ export function captureProvenance(root:string,manifest:Manifest):Provenance{
 }
 export type Change={path:string;change:'added'|'modified'|'deleted'};
 export type Violation=Change&{/** nodes that could have produced the change; empty = no running node's claim covers it */candidates:string[];reason:'outside_all_claims'|'read_only_node'|'cross_scope_move'|'ambiguous_move'|'ambiguous_owner'};
-export type SettleReport={accepted:Change[];deferred:Change[];violations:Violation[];ambiguous:boolean};
+export type SettleReport={accepted:Change[];deferred:Change[];violations:Violation[];ambiguous:boolean;/** generated output (see generated.ts): tolerated, owned by nobody, never a violation */generated:Change[]};
 
 export const diffManifests=(a:Manifest,b:Manifest):Change[]=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]!==b[p]).sort().map(p=>({path:p,change:a[p]===undefined?'added' as const:b[p]===undefined?'deleted' as const:'modified' as const}));
 const covers=(c:Claim,path:string)=>{if(c.unsafe)return false;const sc=scopeOf(c);return !!sc&&scopeCovers(sc,path)&&!untrackedPath(c.untracked,path);};
@@ -243,10 +243,22 @@ const covers=(c:Claim,path:string)=>{if(c.unsafe)return false;const sc=scopeOf(c
 export class Ledger{
  constructor(private base:Manifest,private provenance:Provenance={}){}
  get snapshot():Manifest{return this.base;}
+ /** Paths this task's agents created as generated output (ignored by the repository's .gitignore). Later changes to them are tolerated too. Bounded by the caller. */
+ private generated=new Set<string>();
+ get generatedPaths():string[]{return [...this.generated];}
+ restoreGenerated(paths:readonly string[]){for(const p of paths)this.generated.add(p);}
+ /** Records tolerated generated output in the accepted state (so the state on disk and the baseline agree) and remembers the NEW paths. */
+ absorbGenerated(current:Manifest,generated:Change[],provenance:Provenance={}):string[]{
+  if(!generated.length)return [];
+  const fresh=generated.filter(c=>c.change==='added').map(c=>c.path);
+  this.absorb(current,generated,provenance);for(const p of fresh)this.generated.add(p);return fresh;
+ }
  /** `running` includes the node that is settling. `settling` = that node's key. */
- settle(current:Manifest,running:Active[],settling:string,provenance:Provenance={}):SettleReport{
-  const report:SettleReport={accepted:[],deferred:[],violations:[],ambiguous:false};
-  const changes=diffManifests(this.base,current);const writers=running.filter(a=>a.write);
+ settle(current:Manifest,running:Active[],settling:string,provenance:Provenance={},ignoredAdded:ReadonlySet<string>=new Set()):SettleReport{
+  const report:SettleReport={accepted:[],deferred:[],violations:[],ambiguous:false,generated:[]};
+  const all=diffManifests(this.base,current);const writers=running.filter(a=>a.write);
+  // generated output is nobody's work and nobody's violation: NEW files the caller proved ignored by the accepted .gitignore, and later changes to files already tolerated that way
+  const changes:Change[]=[];for(const ch of all){if(this.generated.has(ch.path)||(ch.change==='added'&&ignoredAdded.has(ch.path)))report.generated.push(ch);else changes.push(ch);}
   const owners=new Map<string,Active[]>();
   for(const ch of changes)owners.set(ch.path,writers.filter(w=>w.claims.some(c=>covers(c,ch.path))));
   const deleted=changes.filter(c=>c.change==='deleted'),added=changes.filter(c=>c.change==='added');

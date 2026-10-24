@@ -97,13 +97,16 @@ test('symlink üzerinden gelen çakışma: alias ve gerçek yol aynı kapsam say
  const {id,done}=r.run();await until(()=>r.running().length===1,'one of them');await sleep(30);assert.equal(r.running().length,1,'the two scopes reach the same file and are serialised');
  await drain(r,done);assert.equal(r.store.get(id)!.status,'COMPLETED');
 });
-test('kaynağı belirsiz değişiklik kabul edilmez: tüm kapsamların dışına yazılan dosya, çalışan ajanlar arasında kime ait olduğu belirlenemediği için ikisini de reddeder (BLOCKED)',async t=>{
+test('kaynağı belirsiz değişiklik kabul edilmez: tüm kapsamların dışına yazılan YENİ dosya, çalışan ajanlar arasında kime ait olduğu belirlenemediği için ikisinin de sonucunu reddeder; dosya silinmez, karantinaya taşınır ve ikisi sınırlı sayıda yeniden çalıştırılır',async t=>{
  const r=arig(t,{nodes:[node('a'),node('b')],manual:true});const {id,done}=r.run();await until(()=>r.running().length===2,'two agents');
- w(r.cwd,'stray.txt','who wrote me?\n');r.finish('do a');await sleep(20);r.finish('do b');await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED');const v=r.events(id,'scope_violation');assert.equal(v.length,1,'reported once');
- assert.equal(v[0].attribution,'ambiguous');assert.deepEqual(v[0].candidates.sort(),['a','b']);assert.deepEqual(v[0].files,[{path:'stray.txt',change:'added'}]);assert.equal(v[0].reasons.outside_all_claims,1);
- assert.deepEqual(r.statuses(id),{a:'READY',b:'READY'},'neither result was accepted');assert.match(r.payload(id).error,/could not be attributed/);assert.equal(r.payload(id).commit,undefined);
- assert.ok(existsSync(join(r.cwd,'stray.txt')),'nothing is deleted or rolled back silently');
+ w(r.cwd,'stray.txt','who wrote me?\n');r.finish('do a');await sleep(20);r.finish('do b');
+ let fin=false;void done.then(()=>{fin=true;});while(!fin){for(const g of r.running())try{r.finish(g);}catch{/* finished */}await sleep(4);}await done;
+ const v=r.events(id,'scope_violation');assert.equal(v.length,1,'reported once');
+ assert.equal(v[0].attribution,'ambiguous');assert.deepEqual(v[0].candidates.sort(),['a','b']);assert.deepEqual(v[0].files,[{path:'stray.txt',change:'added'}]);assert.equal(v[0].reasons.outside_all_claims,1);assert.equal(v[0].recovery,'quarantine_and_retry');
+ assert.equal(existsSync(join(r.cwd,'stray.txt')),false,'the stray file left the project…');
+ const q=r.events(id,'scope_violation_cleanup')[0];assert.deepEqual(q.files,['stray.txt']);assert.equal(readFileSync(join(r.data,q.quarantine,'stray.txt'),'utf8'),'who wrote me?\n','…but was copied, verified, not destroyed');
+ assert.deepEqual(r.events(id,'node_retry').filter((e:any)=>e.class==='scope_violation').map((e:any)=>e.node).sort(),['a','b'],'neither result was accepted: both candidates were re-run');
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.deepEqual(r.statuses(id),{a:'COMPLETED',b:'COMPLETED'});
 });
 test('tek ajan çalışırken kapsam dışı yazma kesin atfedilir ve yine engellenir; gerçek kaynak dosya değişikliği de engellenir',async t=>{
  const r=arig(t,{nodes:[node('only')],manual:true});const {id,done}=r.run();await until(()=>r.running().length===1,'agent');w(r.cwd,'input.txt','tampered\n');w(r.cwd,'evil.py','print(1)\n');r.finish('do only');await done;

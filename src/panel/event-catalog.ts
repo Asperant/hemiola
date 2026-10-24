@@ -41,7 +41,8 @@ add('git','info','file_snapshot_taken','rollback_result');
 add('git','warning','commit_withheld','git_untrusted','file_snapshot_unavailable','file_snapshot_incomplete','file_snapshot_after_incomplete','file_snapshot_after_failed');
 // security
 add('security','info','worker_sandbox','worker_containment');
-add('security','warning','scope_untracked_areas');
+add('security','warning','scope_untracked_areas','scope_violation_cleanup','scope_violation_cleanup_failed');
+add('git','info','generated_output');
 add('security','error','security_refused','scope_violation');
 add('system','info','tool_check');
 
