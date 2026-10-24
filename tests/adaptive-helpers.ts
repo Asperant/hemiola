@@ -25,7 +25,7 @@ export const node=(key:string,o:Record<string,unknown>={})=>({key,goal:`do ${key
 export function arig(t:any,o:{
  nodes?:any[];plan?:Record<string,unknown>;checks?:any[];config?:Record<string,unknown>;res?:Partial<Resources>;caps?:Capability[];quota?:()=>Snapshot[];
  git?:boolean;setup?:(cwd:string)=>void;manual?:boolean;delay?:number;results?:Record<string,string>;
- continuation?:(prompt:string)=>string;/** exact provider text returned for the planning call (instead of the generated JSON) */planText?:string;/** exact text for the n-th planning call (0-based); later calls reuse the last entry */planTexts?:string[];afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number,model?:string,effort?:string)=>Error|null;usage?:(provider:string,goal:string)=>any;/** hook for the planning call n (1-based); may hang until input.signal aborts, throw a timeout, etc. */planCall?:(n:number,input:any)=>Promise<void>;/** hook for node calls (receives the invocation) */nodeCall?:(goal:string,input:any)=>Promise<void>;
+ /** exact reply text of an agent per attempt (1-based); undefined = the usual `results`/'ok' */reply?:(goal:string,attempt:number,prompt:string)=>string|undefined;continuation?:(prompt:string)=>string;/** exact provider text returned for the planning call (instead of the generated JSON) */planText?:string;/** exact text for the n-th planning call (0-based); later calls reuse the last entry */planTexts?:string[];afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number,model?:string,effort?:string)=>Error|null;usage?:(provider:string,goal:string)=>any;/** hook for the planning call n (1-based); may hang until input.signal aborts, throw a timeout, etc. */planCall?:(n:number,input:any)=>Promise<void>;/** hook for node calls (receives the invocation) */nodeCall?:(goal:string,input:any)=>Promise<void>;
 }={}){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-adaptive-'));const cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'input.txt'),'data\n');
  if(o.git){for(const a of [['init','-q'],['config','user.name','Adaptive Test'],['config','user.email','adaptive-test@example.invalid']])execFileSync('git',a,{cwd});execFileSync('git',['add','-A'],{cwd});execFileSync('git',['commit','-q','-m','init'],{cwd});}
@@ -47,7 +47,7 @@ export function arig(t:any,o:{
   try{
    const failure=o.fail?.(goal,input.provider,attempt,input.model,input.effort);if(failure)throw failure;
    await o.onNode?.(goal,input.cwd,input.provider);
-   let text=o.results?.[goal]??'ok';
+   let text=o.reply?.(goal,attempt,input.prompt)??o.results?.[goal]??'ok';
    if(o.manual)text=await new Promise<string>((resolve,reject)=>{gates.set(goal,{resolve:(x)=>resolve(x??text),reject});input.signal?.addEventListener('abort',()=>reject(new ProviderAborted(true,'SIGTERM',3,null)),{once:true});});
    else await sleep(o.delay??5);
    finished.push(goal);return {text,sessionId:'s',usage:o.usage?o.usage(input.provider,goal):{input:1000,output:100,requests:1,source:'reported'}};

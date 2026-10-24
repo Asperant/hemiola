@@ -10,13 +10,14 @@ import {redact} from '../security.js';
 import {TaskBlocked} from '../providers/interaction.js';
 import {hasCycle} from './graph.js';
 import {AgentPool,type PoolHost,type PoolNode,type PoolSnapshot,type RunOutcome,type SettleDecision,type Capacity} from './pool.js';
-import {captureProvenance,canonicalClaim,patternSymlinkProblem,settlementClaims,diffManifests,Ledger,type Active,type Claim,type Manifest,type Provenance,type SettleReport} from './scopes.js';
+import {captureProvenance,canonicalClaim,claimsOverlap,patternSymlinkProblem,settlementClaims,diffManifests,Ledger,type Active,type Claim,type Manifest,type Provenance,type SettleReport} from './scopes.js';
 import {classifyFailure,nextBoost,NO_BOOST,type Boost} from './escalation.js';
 import {extractExpansion,expansionSchema,validateExpansion,MAX_DEPTH,type ExistingNode} from './expansion.js';
 import {repairPlanResponse} from '../plan-repair.js';
 import {scopeViolationRecord,safeRelativePath} from './violations.js';
 import {classifyGenerated,sensitiveGeneratedPath,MAX_GENERATED_PATHS} from './generated.js';
 import {quarantineAdded,MAX_CLEANUP_FILES,type CleanupItem} from './cleanup.js';
+import {extractRepairRequest,repairGoal,type RepairRequest} from './repair.js';
 import {buildCapacityFactors,type CapacityFactors,type ProviderCapacityRow} from './capacity-report.js';
 import {IncompleteWork,BudgetExceeded,StopError} from '../errors.js';
 import {assessResume,addCreated,failurePhase,MAX_RESUME_FILES,type FailureFacts,type NodeRecovery} from './recovery.js';
@@ -28,7 +29,7 @@ export class NoCapacity extends Error{constructor(message:string,public rejected
 
 export {IncompleteWork,BudgetExceeded};
 
-export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** scope-violation retries already used by this node, and what the last rejected attempt did (told to the next attempt) */violationRetries?:number;violationNote?:{paths:string[];at:number}};
+export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** scope-violation retries already used by this node, and what the last rejected attempt did (told to the next attempt) */violationRetries?:number;violationNote?:{paths:string[];at:number};/** repair requests this node has made, and what the last one asked (told to its next run) */repairRounds?:number;repairNote?:{files:string[];problem:string;repairNode:string;round:number}};
 
 export interface RunnerEnv{
  store:Store;config:Config;task:Task;/** orchestrator data directory: rejected nodes' files are quarantined below it (never destroyed) */dataDir?:string;
@@ -329,11 +330,23 @@ export class AdaptiveRunner{
    if(this.tainted.has(n.key)){
     if(!decision.fatal&&this.recovering.has(n.key)&&this.retryRejected(n,report,current))return {};// cleaned and queued again
     n.status='READY';n.result=undefined;save(n);return decision.fatal?decision:{fatal:new IncompleteWork(`Result of "${n.key}" not accepted: a scope violation was detected while it was running (see scope_violation)`)};}
-   const {text,expansion}=this.takeExpansion(reply.text);
+   const {text:answer,expansion}=this.takeExpansion(reply.text);
+   const rr=extractRepairRequest(answer);const text=rr.text;
    this.ledger.absorb(current,report.accepted,provenance);
-   n.result=text;n.status='COMPLETED';
+   // A repair request is not a result: the node's own files are accepted (they are valid and in its claims), but it is NOT completed — it waits for a narrow repair node and then runs again.
+   const queued=rr.found?(rr.request?this.queueRepair(n,rr.request,current):{ok:false as const,why:rr.error??'unreadable repair request'}):null;
+   n.result=rr.found?undefined:text;n.status=rr.found?'READY':'COMPLETED';
+   if(queued?.ok){n.attempts=Math.max(0,(n.attempts??1)-1);n.dependsOn=[...n.dependsOn,queued.node.key];n.repairRounds=(n.repairRounds??0)+1;n.repairNote={files:queued.node.scopes,problem:rr.request!.problem.replace(/\s+/g,' ').slice(0,600),repairNode:queued.node.key,round:n.repairRounds};}
    const created=addCreated(this.payload().adaptive?.created,report.accepted.filter(c=>c.change==='added').map(c=>c.path));
-   e.store.db.transaction(()=>{save(n);if(report.accepted.length)e.store.mergePayload(e.task.id,{adaptive:{...this.payload().adaptive,created:created.list,...(created.overflow?{createdOverflow:true}:{})}});e.checkpoint({node:n.key,sessionId:reply.sessionId,accepted:true},this.ledger.snapshot);})();
+   e.store.db.transaction(()=>{save(n);if(queued?.ok){e.store.saveNode(e.task.id,queued.node);}const pl=this.payload();if(report.accepted.length||queued?.ok)e.store.mergePayload(e.task.id,{adaptive:{...pl.adaptive,...(report.accepted.length?{created:created.list,...(created.overflow?{createdOverflow:true}:{})}:{}),...(queued?.ok?{repairRequests:(pl.adaptive?.repairRequests??0)+1}:{})}});e.checkpoint({node:n.key,sessionId:reply.sessionId,accepted:true},this.ledger.snapshot);})();
+   if(queued?.ok){
+    e.store.event(e.task.id,'node_repair_requested',{node:n.key,round:n.repairRounds,limit:e.config.nodeRepairRounds,repairNode:queued.node.key,files:queued.node.scopes,problem:redact(rr.request!.problem.replace(/\s+/g,' ')).slice(0,300),note:'the requester keeps its own accepted files, waits for the repair node and then runs again'});
+    return decision;
+   }
+   if(rr.found){
+    e.store.event(e.task.id,'node_repair_refused',{node:n.key,reason:queued&&!queued.ok?queued.why:'unreadable',note:'a node that reports a defect it cannot fix itself is never counted as completed'});
+    return {fatal:new IncompleteWork(`Node ${n.key} reported a defect in files it does not own, and the repair was not scheduled: ${queued&&!queued.ok?queued.why:'unreadable request'}; the node was not accepted; see node_repair_refused`)};
+   }
    e.store.event(e.task.id,'node_accepted',{node:n.key,provider:n.provider??null,model:n.model??null,changed:report.accepted.length});
    if(expansion)this.applyExpansion(n,expansion);
    return decision;
@@ -409,6 +422,36 @@ export class AdaptiveRunner{
  }
 
  // ---------------------------------------------------------------- dynamic graph
+ /**
+  * Validates a node's repair request and builds the repair node (nothing is saved here). Deterministic and fail-closed: the files must be existing, literal, non-protected project files that are
+  * NOT the requester's own and that some OTHER planned node owns (so the plan already granted write authority over them); the repair node gets exactly those files as its scope. Bounded per node and per task;
+  * a repair node can never ask for another repair.
+  */
+ private queueRepair(n:RNode,req:RepairRequest,current:Manifest):{ok:true;node:RNode}|{ok:false;why:string}{
+  const e=this.env,c=e.config;const no=(why:string)=>({ok:false as const,why});
+  if(c.nodeRepairRounds<=0||c.taskRepairRounds<=0)return no('automatic repair requests are switched off (nodeRepairRounds/taskRepairRounds 0)');
+  if(n.key.startsWith('repair-'))return no('a repair node cannot ask for another repair');
+  if((n.repairRounds??0)>=c.nodeRepairRounds)return no(`node ${n.key} already used its ${c.nodeRepairRounds} repair round(s) and still reports a defect`);
+  const used=this.payload().adaptive?.repairRequests??0;if(used>=c.taskRepairRounds)return no(`the task already used its ${c.taskRepairRounds} repair request(s)`);
+  const nodes=e.store.nodes(e.task.id) as RNode[];if(nodes.length+1>e.config.adaptiveMaxNodes)return no(`the task graph is at its node limit (${e.config.adaptiveMaxNodes})`);
+  const prefix=e.scopePrefix||'';const mine=this.claimsOf(n).filter(x=>!x.unsafe);
+  const files:string[]=[];
+  for(const raw of req.files){
+   const f=raw.replace(/^\.\//,'');
+   if(safeRelativePath(f)!==f||f.endsWith('/')||/[*?\[\]{}]/.test(f))return no(`${safeRelativePath(raw)} is not a plain relative file path`);
+   if(sensitiveGeneratedPath(prefix?prefix+'/'+f:f))return no(`${safeRelativePath(f)} is a protected or credential-like path`);
+   const claim=canonicalClaim(e.root,f,prefix,'write');
+   if(claim.unsafe||claim.scope?.pattern)return no(`${safeRelativePath(f)} cannot be a repair scope${claim.note?` (${claim.note})`:''}`);
+   if(current[prefix?prefix+'/'+f:f]===undefined)return no(`${safeRelativePath(f)} does not exist (a repair fixes existing files)`);
+   if(mine.some(x=>claimsOverlap(x,claim)))return no(`${safeRelativePath(f)} is inside the requester's own scopes: fix it there`);
+   const owner=nodes.find(o=>o.key!==n.key&&!o.readOnly&&!o.key.startsWith('repair-')&&this.claimsOf(o).some(x=>!x.unsafe&&claimsOverlap(x,claim)));
+   if(!owner)return no(`${safeRelativePath(f)} is not owned by any other planned node, so no plan granted write authority over it`);
+   if(!files.includes(f))files.push(f);
+  }
+  const round=(n.repairRounds??0)+1;let key=`repair-${n.key}-${round}`.replace(/[^A-Za-z0-9._-]/g,'_').slice(0,60);let i=2;while(nodes.some(o=>o.key===key))key=`${key.slice(0,56)}-${i++}`;
+  const node:RNode={key,id:e.task.id+':'+key,goal:repairGoal(n.key,files,req.problem),dependsOn:[],scopes:files,priority:Math.min(100,(n.priority??10)+50),kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0,dynamic:true,origin:{parent:n.key,depth:(n.origin?.depth??0)+1}};
+  return {ok:true,node};
+ }
  private takeExpansion(text:string):{text:string;expansion?:ReturnType<typeof extractExpansion>}{
   const x=extractExpansion(text);if(!x.marker)return {text};
   return {text:text.replace(/ORCHESTRATOR_EXPANSION[\s\S]*$/,'').trimEnd(),expansion:x};
