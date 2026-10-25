@@ -36,6 +36,7 @@ export const CATALOG=[
  E('providerWaitMs','providers','Sağlayıcı bekleme süresi','Sağlayıcı bulunamadığında bekleme süresi.','Görevin kota/sağlayıcı beklemesini etkiler.','file','ms','providerWaitMs'),
  E('adaptiveProviderCooldownMs','providers','Hata sonrası bekleme','Sağlayıcı hatasından sonra bekleme.','Geçici hatalarda sağlayıcıyı dinlendirir.','file','ms','adaptiveProviderCooldownMs'),
  E('adaptiveProviderRecoveryMs','providers','Kapasite toparlama süresi','Başarı sonrası eşzamanlılığı artırma aralığı.','Adaptif eşzamanlılığı belirler.','file','ms','adaptiveProviderRecoveryMs'),
+ E('planningTimeoutMs','providers','Planlama zaman aşımı','Planlama (ve plan devam) çağrıları için süre sınırı; çağrı zaman aşımı değerini aşamaz.','Aşılırsa çağrı sonlandırılır ve sıradaki uygun sağlayıcı denenir.','file','ms','planningTimeoutMs'),
  E('providerTimeoutMs','providers','Çağrı zaman aşımı','Bir sağlayıcı çağrısı için varsayılan süre sınırı.','Aşılırsa çağrı sonlandırılır.','file','ms','providerTimeoutMs'),
  E('providerInactivityMs','providers','Sağlayıcı sessizlik zaman aşımı','İlerleme bırakan sağlayıcıyı sonlandırır (sağlayıcı bazında).','Süreç kapsama “zorunlu” olmadan açılamaz.','file','map','providerInactivityMs.<p> (0 = kapalı, ≥10000)'),
  // quota

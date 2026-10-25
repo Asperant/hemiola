@@ -442,7 +442,11 @@ export class Coordinator {
   * a long node is a smaller node (sizing, plan refinement); a longer deadline is the explicit, bounded exception.
   */
  callTimeoutMs(task:Pick<Task,'id'|'payload'>,role:string,node?:{readOnly?:boolean}):number{
-  const c=this.config;if(role!=='node'||node?.readOnly)return c.providerTimeoutMs;
+  const c=this.config;
+  // Planning (and the leader's plan continuations) is the one phase where a silent provider blocks EVERYTHING, and a healthy planner answers in seconds: it gets its own, shorter deadline
+  // (never above the global one). After it expires the call is ended through the normal path and the next eligible provider is tried. Worker, read-only and final calls are untouched.
+  if(role==='plan')return Math.min(c.providerTimeoutMs,c.planningTimeoutMs);
+  if(role!=='node'||node?.readOnly)return c.providerTimeoutMs;
   const mine=this.policyOf(task).budget.nodeDeadlineMs;if(mine!==null)return mine;
   return c.writerNodeTimeoutMs>0?Math.min(c.nodeTimeoutCeilingMs,c.writerNodeTimeoutMs):c.providerTimeoutMs;
  }
