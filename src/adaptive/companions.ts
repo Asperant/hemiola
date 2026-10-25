@@ -12,6 +12,8 @@ export const COMPANIONS:readonly {manifest:string;companions:readonly string[]}[
  {manifest:'package.json',companions:['package-lock.json']},
 ];
 const PLAIN=/^(?:[A-Za-z0-9._@+-]+\/)*[A-Za-z0-9._@+-]+$/;
+/** Is this path one of the table's companion files (a package-manager by-product such as the lockfile)? */
+export const isCompanionFile=(path:string):boolean=>COMPANIONS.some(c=>c.companions.includes(path.slice(path.lastIndexOf('/')+1)));
 /** The companion scopes a node with these write scopes should also own (empty when none). */
 export function companionScopes(scopes:readonly string[]):string[]{
  const out:string[]=[];

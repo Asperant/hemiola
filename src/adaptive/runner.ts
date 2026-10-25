@@ -17,7 +17,7 @@ import {repairPlanResponse} from '../plan-repair.js';
 import {scopeViolationRecord,safeRelativePath} from './violations.js';
 import {classifyGenerated,sensitiveGeneratedPath,MAX_GENERATED_PATHS} from './generated.js';
 import {quarantineAdded,MAX_CLEANUP_FILES,type CleanupItem} from './cleanup.js';
-import {companionScopes} from './companions.js';
+import {companionScopes,isCompanionFile} from './companions.js';
 import {extractRepairRequest,repairGoal,type RepairRequest} from './repair.js';
 import {buildCapacityFactors,type CapacityFactors,type ProviderCapacityRow} from './capacity-report.js';
 import {IncompleteWork,BudgetExceeded,StopError} from '../errors.js';
@@ -30,7 +30,7 @@ export class NoCapacity extends Error{constructor(message:string,public rejected
 
 export {IncompleteWork,BudgetExceeded};
 
-export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** scope-violation retries already used by this node, and what the last rejected attempt did (told to the next attempt) */violationRetries?:number;violationNote?:{paths:string[];at:number};/** repair requests this node has made, and what the last one asked (told to its next run) *//** companion scopes added by the deterministic scope closure (lockfile next to an owned manifest) */companions?:string[];repairRounds?:number;repairNote?:{files:string[];problem:string;repairNode:string;round:number};/** repair nodes: the ORIGINAL requester whose wave they belong to, and their depth in it (1 = asked for by the requester itself) */repairRoot?:string;repairDepth?:number;/** the requester's repair round this node belongs to */repairRound?:number};
+export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** scope-violation retries already used by this node, and what the last rejected attempt did (told to the next attempt) */violationRetries?:number;violationNote?:{paths:string[];at:number;outputsMissing?:boolean};/** repair requests this node has made, and what the last one asked (told to its next run) *//** companion scopes added by the deterministic scope closure (lockfile next to an owned manifest) */companions?:string[];repairRounds?:number;repairNote?:{files:string[];problem:string;repairNode:string;round:number};/** repair nodes: the ORIGINAL requester whose wave they belong to, and their depth in it (1 = asked for by the requester itself) */repairRoot?:string;repairDepth?:number;/** the requester's repair round this node belongs to */repairRound?:number;/** files this node had produced that a scope-violation clean-up removed: the retry must produce them again (typed check, not the model's word) */requiredOutputs?:string[]};
 
 export interface RunnerEnv{
  store:Store;config:Config;task:Task;/** orchestrator data directory: rejected nodes' files are quarantined below it (never destroyed) */dataDir?:string;
@@ -245,10 +245,14 @@ export class AdaptiveRunner{
   const res=quarantineAdded(e.root,dest,report.accepted.map(x=>({path:x.path,hash:current[x.path]!})));
   if(!res.ok){e.store.event(e.task.id,'scope_violation_cleanup_failed',{node:n.key,reason:res.reason});return false;}
   if(res.moved.length)e.store.event(e.task.id,'scope_violation_cleanup',{node:n.key,candidates:[n.key],files:res.moved.slice(0,20).map(safeRelativePath),total:res.moved.length,quarantine:this.quarantineRel(dest),note:'the rejected node\'s own new files were moved out of the project (copy verified, nothing destroyed)'});
+  // FRESH SESSION: the provider session remembers the files that were just removed and would call the work done without writing anything (live RUN 5). The retry therefore starts a new session.
+  const hadSession=!!n.sessionId;n.sessionId=undefined;
+  // the node's own outputs that were removed must exist again when it finishes (package-manager by-products such as the lockfile are exempt)
+  n.requiredOutputs=[...new Set([...(n.requiredOutputs??[]),...res.moved.filter(x=>!isCompanionFile(x))])].slice(0,200);
   n.status='READY';n.result=undefined;n.attempts=Math.max(0,(n.attempts??1)-1);n.violationRetries=(n.violationRetries??0)+1;
   n.violationNote={paths:[...new Set([...this.violationPaths,...res.moved])].slice(0,20),at:e.now()};
   e.store.saveNode(e.task.id,n);this.tainted.delete(n.key);this.recovering.delete(n.key);
-  e.store.event(e.task.id,'node_retry',{node:n.key,class:'scope_violation',attempt:n.violationRetries,limit:c.scopeViolationNodeRetries});
+  e.store.event(e.task.id,'node_retry',{node:n.key,class:'scope_violation',attempt:n.violationRetries,limit:c.scopeViolationNodeRetries,freshSession:true,sessionDropped:hadSession,requiredOutputs:n.requiredOutputs.length});
   return true;
  }
 
@@ -345,6 +349,20 @@ export class AdaptiveRunner{
    if(this.tainted.has(n.key)){
     if(!decision.fatal&&this.recovering.has(n.key)&&this.retryRejected(n,report,current))return {};// cleaned and queued again
     n.status='READY';n.result=undefined;save(n);return decision.fatal?decision:{fatal:new IncompleteWork(`Result of "${n.key}" not accepted: a scope violation was detected while it was running (see scope_violation)`)};}
+   // POST-CLEANUP ACCEPTANCE GUARD: outputs that a clean-up removed must exist again; the model saying "done" is not evidence (live RUN 5: "completed", changed 0, files gone).
+   const missing=this.missingRequiredOutputs(n,current);
+   if(missing.length){
+    this.ledger.absorb(current,report.accepted,provenance);// whatever the attempt did produce is valid and inside its claims: keep it in the accepted state so no sibling mistakes it for a stray
+    const created0=addCreated(this.payload().adaptive?.created,report.accepted.filter(c=>c.change==='added').map(c=>c.path));
+    const retry=(n.violationRetries??0)<e.config.scopeViolationNodeRetries;
+    n.status='READY';n.result=undefined;
+    if(retry){const had=!!n.sessionId;n.sessionId=undefined;n.attempts=Math.max(0,(n.attempts??1)-1);n.violationRetries=(n.violationRetries??0)+1;n.violationNote={paths:missing.slice(0,20),at:e.now(),outputsMissing:true};}
+    e.store.db.transaction(()=>{save(n);if(report.accepted.length)e.store.mergePayload(e.task.id,{adaptive:{...this.payload().adaptive,created:created0.list,...(created0.overflow?{createdOverflow:true}:{})}});e.checkpoint({node:n.key,sessionId:reply.sessionId,accepted:false},this.ledger.snapshot);})();
+    e.store.event(e.task.id,'node_outputs_missing',{node:n.key,missing:missing.slice(0,20).map(safeRelativePath),total:missing.length,action:retry?'retry_fresh_session':'blocked',attempt:n.violationRetries??0,limit:e.config.scopeViolationNodeRetries,note:'files this node produced were removed by a scope-violation clean-up and the retry did not produce them again; the node is not accepted'});
+    if(retry){e.store.event(e.task.id,'node_retry',{node:n.key,class:'outputs_missing',attempt:n.violationRetries,limit:e.config.scopeViolationNodeRetries,freshSession:true});return decision;}
+    return {fatal:new IncompleteWork(`Node ${n.key}: expected outputs missing after recovery (${missing.slice(0,5).map(safeRelativePath).join(', ')}${missing.length>5?', ...':''}); the retry did not recreate files that a scope-violation clean-up removed, so the node was not accepted (see node_outputs_missing)`)};
+   }
+   n.requiredOutputs=undefined;
    const {text:answer,expansion}=this.takeExpansion(reply.text);
    const rr=extractRepairRequest(answer);const text=rr.text;
    this.ledger.absorb(current,report.accepted,provenance);
@@ -490,6 +508,8 @@ export class AdaptiveRunner{
   const rootUpdate=followUp?{...root!,dependsOn:[...root!.dependsOn,key],repairNote:root!.repairNote?{...root!.repairNote,files:[...root!.repairNote.files,...files],repairNode:`${root!.repairNote.repairNode}, ${key}`}:root!.repairNote}:undefined;
   return {ok:true,node,followUp,...(rootUpdate?{root:rootUpdate}:{})};
  }
+ /** Outputs a clean-up removed from this node that are still absent from the project. */
+ private missingRequiredOutputs(n:RNode,current:Manifest):string[]{return (n.requiredOutputs??[]).filter(x=>current[x]===undefined);}
  private takeExpansion(text:string):{text:string;expansion?:ReturnType<typeof extractExpansion>}{
   const x=extractExpansion(text);if(!x.marker)return {text};
   return {text:text.replace(/ORCHESTRATOR_EXPANSION[\s\S]*$/,'').trimEnd(),expansion:x};
