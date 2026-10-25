@@ -21,5 +21,5 @@ export function extractRepairRequest(text:string):{found:boolean;request?:Repair
 /** Goal text of the repair node (one line: it is shown as the subtask). */
 export function repairGoal(requester:string,files:string[],problem:string):string{
  const p=problem.replace(/\s+/g,' ').trim().slice(0,1200);
- return `Repair request from node "${requester}": fix the defect it found, changing ONLY these files: ${files.join(', ')}. Do not edit tests or any other file, and never weaken or delete a test to make it pass. Reported problem: ${p}`;
+ return `Repair request from node "${requester}": fix the defect it found, changing ONLY these files: ${files.join(', ')}. Do not edit tests or any other file, and never weaken or delete a test to make it pass. If this fix also needs a change in a DIFFERENT file you do not own, finish your own files and end with REPAIR_REQUEST naming only that file (you are not run again; a follow-up repair is scheduled and the original requester reruns after all repairs). Reported problem: ${p}`;
 }

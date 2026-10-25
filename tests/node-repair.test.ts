@@ -59,9 +59,9 @@ test('BOUNDED: the task-wide repair budget (taskRepairRounds) and the off switch
  const off=arig(t,{nodes:plan(),config:{nodeRepairRounds:0},reply:g=>g==='write the tests'?REQ(['src/analyze.ts']):undefined,onNode:(g,cwd)=>{base(g,cwd);if(g==='write the tests')w(cwd,'tests/a.test.ts','t\n');}});
  const b=off.run();await b.done;assert.equal(off.store.get(b.id)!.status,'BLOCKED');assert.equal(startsOf(off,isRepair),0);assert.match(off.payload(b.id).error,/switched off/);
 });
-test('a repair node cannot ask for another repair (no chains)',async t=>{
- const r=arig(t,{nodes:plan(),reply:(g,a)=>g==='write the tests'&&a===1?REQ(['src/analyze.ts']):isRepair(g)?REQ(['src/other.ts']):undefined,onNode:(g,cwd)=>{base(g,cwd);if(g==='write the tests')w(cwd,'tests/a.test.ts','t\n');if(isRepair(g))w(cwd,'src/analyze.ts','x\n');}});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.match(r.payload(id).error,/repair node cannot ask for another repair/);assert.equal(startsOf(r,isRepair),1);
+test('wave depth 1 keeps the old rule: a repair node cannot ask for another repair (repairWaveDepth)',async t=>{
+ const r=arig(t,{nodes:plan(),config:{repairWaveDepth:1},reply:(g,a)=>g==='write the tests'&&a===1?REQ(['src/analyze.ts']):isRepair(g)?REQ(['src/other.ts']):undefined,onNode:(g,cwd)=>{base(g,cwd);if(g==='write the tests')w(cwd,'tests/a.test.ts','t\n');if(isRepair(g))w(cwd,'src/analyze.ts','x\n');}});
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.match(r.payload(id).error,/would be 2 deep \(limit repairWaveDepth 1\)/);assert.equal(startsOf(r,isRepair),1);
 });
 test('invalid or unsafe repair requests are refused (fail closed, no repair node): unowned file, requester\'s own file, wildcard, missing file, credential-like, unreadable',async t=>{
  const cases:[string,string,RegExp][]=[

@@ -75,6 +75,7 @@ export const CATALOG=[
  E('maxTaskResumes','tasks','Görev devam hakkı','Yarım kalan işi otomatik sürdürme sayısı.','Tükenirse görev engellenir.','file','int','maxTaskResumes'),
  E('scopeViolationRecoveries','tasks','Kapsam ihlali kurtarma hakkı (görev)','Geri alınabilir kapsam ihlalinde (yalnızca yeni dosyalar) dosyaları karantinaya alıp düğümleri yeniden çalıştırma sayısı.','0 = kapalı; tükenirse görev engellenir.','file','int','scopeViolationRecoveries'),
  E('nodeRepairRounds','tasks','Onarım isteği hakkı (düğüm)','Bir düğümün, sahibi olmadığı dosyadaki hata için onarım düğümü isteyebileceği sayı.','0 = kapalı; tükenirse görev engellenir.','file','int','nodeRepairRounds'),
+ E('repairWaveDepth','tasks','Onarım dalgası derinliği','Bir onarım düğümünün başka dosya için ek onarım isteyebildiği zincirin en çok uzunluğu.','Aşılırsa görev engellenir.','file','int','repairWaveDepth'),
  E('taskRepairRounds','tasks','Onarım isteği hakkı (görev)','Görev boyunca toplam onarım isteği sayısı.','Tükenirse görev engellenir.','file','int','taskRepairRounds'),
  E('scopeViolationNodeRetries','tasks','Kapsam ihlali yeniden deneme (düğüm)','Bir düğümün kapsam ihlali yüzünden yeniden çalıştırılma sayısı.','Tükenirse görev engellenir.','file','int','scopeViolationNodeRetries'),
  E('maxNodeResumes','tasks','Düğüm devam hakkı','Düğüm başına otomatik sürdürme.','Tükenirse düğüm engellenir.','file','int','maxNodeResumes'),
