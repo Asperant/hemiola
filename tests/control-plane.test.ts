@@ -176,22 +176,27 @@ test('concurrent repository alias and subdirectory tasks share the canonical roo
  assert.equal(f.store.get(first)?.status,'COMPLETED');
 });
 
-test('leader selection can choose every available provider and incorporates historical consumption and latency',()=>{
+test('leader selection keeps Gemini-only Antigravity routing and incorporates historical consumption and latency',()=>{
  const light={kind:'mechanical' as const,complexity:1,reasons:[],source:'planner' as const};// a model without an effort control can only serve work that needs effort 'low'
- for(const capability of caps)assert.equal(chooseProvider([capability],[],()=>({blockedUntil:0}),{effort:'low',requireKnownQuota:false,overrides:OV,profile:light})?.provider,capability.provider);
- const selected=chooseProvider(caps,[],provider=>({blockedUntil:0,avgTokens:provider==='claude'?100000:1000,avgLatencyMs:provider==='claude'?60000:1000}),{requireKnownQuota:false,overrides:OV,profile:light});
+ for(const capability of caps.filter(capability=>capability.provider!=='antigravity'))assert.equal(chooseProvider([capability],[],()=>({blockedUntil:0}),{effort:'low',requireKnownQuota:false,overrides:OV,profile:light})?.provider,capability.provider);
+ const antigravity3p=caps.find(capability=>capability.provider==='antigravity')!;
+ assert.equal(chooseProvider([antigravity3p],[],()=>({blockedUntil:0}),{effort:'low',requireKnownQuota:false,overrides:OV,profile:light})?.provider,undefined);
+ const antigravityGemini={...antigravity3p,models:['gemini-3.8-flash-low']};
+ assert.equal(chooseProvider([antigravityGemini],[],()=>({blockedUntil:0}),{effort:'low',requireKnownQuota:false,overrides:OV,profile:light})?.provider,'antigravity');
+ const selected=chooseProvider([...caps.filter(capability=>capability.provider!=='antigravity'),antigravityGemini],[],provider=>({blockedUntil:0,avgTokens:provider==='claude'?100000:1000,avgLatencyMs:provider==='claude'?60000:1000}),{requireKnownQuota:false,overrides:OV,profile:light});
  assert.notEqual(selected?.provider,'claude');
 });
 
 test('5h remaining at or below stop threshold blocks new work; weekly and unknown windows do not; reset is awaited',()=>{
  const now=Date.now();const w=(provider:Provider,window:string,remaining:number|null,resetsAt:number|null=null):Snapshot=>({provider,window,remaining,resetsAt,fetchedAt:now,freshness:'fresh',source:'observed'});
  const quota=[w('claude','five_hour',5,now+9000),w('codex','five_hour',5.1),w('antigravity','seven_day',3)];
+ const antigravityGemini={...caps[2]!,models:['gemini-3.8-flash-low']};
  const selected=chooseProvider(caps,quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV});
  assert.notEqual(selected?.provider,'claude');
  assert.equal(chooseProvider([caps[0]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV}),null);
  assert.equal(chooseProvider([caps[1]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV}),null);// 5.1% minus the default 0.5% estimate would cross the 5% limit
  assert.equal(chooseProvider([caps[1]!],[w('codex','five_hour',5.6)],()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV})?.provider,'codex');
- assert.equal(chooseProvider([caps[2]!],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV,profile:{kind:'mechanical',complexity:1,reasons:[],source:'planner'}})?.provider,'antigravity');
+ assert.equal(chooseProvider([antigravityGemini],quota,()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV,profile:{kind:'mechanical',complexity:1,reasons:[],source:'planner'}})?.provider,'antigravity');
  assert.equal(chooseProvider([caps[0]!],[w('claude','five_hour',null)],()=>({blockedUntil:0}),{now,requireKnownQuota:false,overrides:OV})?.provider,'claude');
  assert.equal(chooseProvider([caps[0]!],[w('claude','five_hour',9)],()=>({blockedUntil:0}),{now,stopPercent:10,requireKnownQuota:false,overrides:OV}),null);
  assert.equal(nextQuotaCheck(quota,0,now),now+10000);
