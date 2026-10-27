@@ -19,7 +19,7 @@ export function overQualification(sel:Selection):number{
  * strong-complexity work. It is added AFTER every gate (availability, auth, cooldown, quota, capability/compatibility, task policy, concurrency), so it can only reorder providers
  * that are already eligible, and the convex over-qualification penalty still applies. Simple/economy node work earns nothing, so cheap parallel workers keep their advantage.
  */
-export const CLAUDE_PREFERENCE={leader:.30,reasoningKind:.15,strongComplexity:.10,hardNode:.06,cap:.40};
+export const CLAUDE_PREFERENCE={leader:.15,reasoningKind:.075,strongComplexity:.05,hardNode:.03,cap:.40};
 const REASONING_KINDS=new Set<string>(['architecture','debug','verify','research']);
 export function claudePreference(provider:string,role:RouteOptions['role'],sel:Selection,remaining:number=1):{bonus:number;why:string[]}|undefined{
  if(provider!=='claude'||!role)return undefined;

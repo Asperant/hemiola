@@ -20,6 +20,7 @@ const order=(r:ReturnType<typeof rank>)=>r.ranked.map(c=>c.provider);
 const score=(r:ReturnType<typeof rank>,p:string)=>r.ranked.find(c=>c.provider===p)?.score;
 
 test('W1 under identical conditions Claude scores higher for plan/final than before, and is a real candidate (not forced)',()=>{
+ assert.deepEqual({leader:CLAUDE_PREFERENCE.leader,reasoningKind:CLAUDE_PREFERENCE.reasoningKind,strongComplexity:CLAUDE_PREFERENCE.strongComplexity},{leader:.15,reasoningKind:.075,strongComplexity:.05});
  for(const role of ['plan','final'] as const){
   const prof=profile(role==='plan'?'plan':'summarize',2);
   const before=rank(prof),after=rank(prof,{role});
@@ -32,9 +33,11 @@ test('W1 under identical conditions Claude scores higher for plan/final than bef
  }
 });
 
-test('W2 for a plan call Claude overtakes an equally healthy Codex/Antigravity, but not by force: a clearly worse quota position still loses',()=>{
+test('W2 the reduced plan preference stays soft: healthy Codex remains economical, while Claude keeps a measurable advantage',()=>{
  const prof=profile('plan',2);
- assert.equal(order(rank(prof,{role:'plan'}))[0],'claude','healthy Claude leads plan');
+ const healthyPlan=rank(prof,{role:'plan'});
+ assert.equal(healthyPlan.ranked.find(c=>c.provider==='claude')!.preference!.bonus,CLAUDE_PREFERENCE.leader);
+ assert.equal(order(healthyPlan)[0],'codex','the smaller bonus does not make Claude dominate an equal healthy economical option');
  assert.notEqual(order(rank(prof))[0],'claude','without the weight it did not');
  // Claude nearly out of quota (but above the stop line): the observed-remaining term outweighs the bonus
  const low=rank(prof,{role:'plan'},ALL,healthy({claude:8}));assert.ok(low.ranked.find(c=>c.provider==='claude')!.preference!.bonus<CLAUDE_PREFERENCE.leader,'the preference fades with Claude quota');

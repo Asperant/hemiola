@@ -3,7 +3,7 @@ import {z} from 'zod';
  * Structured repair request. A node that finds, while running its own tests/checks, a defect in files it does NOT own must not edit them (any write outside its claims stops
  * the task). It finishes its own files and ends its answer with one line
  *     REPAIR_REQUEST: {"files":["src/analyze.ts"],"problem":"what fails, with the failing assertion"}
- * The orchestrator validates the request deterministically (see AdaptiveRunner.queueRepair), schedules a narrow repair node for exactly those files and runs the requester again.
+ * The orchestrator validates the request deterministically (see AdaptiveRunner.queueRepair), directs named files to their canonical planned owner when one exists, and reruns the requester only after that owner.
  */
 export const REPAIR_MAX_FILES=5;
 export const repairSchema=z.object({files:z.array(z.string().min(1).max(240)).min(1).max(REPAIR_MAX_FILES),problem:z.string().min(10).max(2000)});

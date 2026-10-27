@@ -45,6 +45,7 @@ add('security','info','worker_sandbox','worker_containment');
 add('security','warning','scope_untracked_areas','scope_violation_cleanup','scope_violation_cleanup_failed');
 add('git','info','generated_output');
 add('recovery','info','node_repair_requested');
+add('recovery','info','node_repair_redirected');
 add('scheduler','info','scope_closure');
 add('recovery','warning','node_outputs_missing');
 add('recovery','error','node_repair_refused');
