@@ -1,4 +1,4 @@
-import type {Capability} from './claw/capability-check.js';
+import {antigravityModelEligible,type Capability} from './claw/capability-check.js';
 /** Task-aware model/effort selection: classification -> requirements -> cheapest option whose capability is actually established. */
 export type Tier='economy'|'standard'|'strong';
 export type Effort='low'|'medium'|'high';
@@ -188,6 +188,7 @@ const describeOption=(o:Option)=>`${o.model} (${o.tier??'unknown tier'}${o.capab
  */
 export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Selections{
  const {escalation,...required}=requirementsDetail(profile,ctx.plannerEffort);
+ const models=cap.provider==='antigravity'?cap.models.filter(antigravityModelEligible):cap.models;
  const toSelection=(option:Option,all:Option[],manual?:Selection['manual'])=>{
   const reason=manual?.applied
    ?`manual model ${option.model} is configured: honoured exactly; ${option.effort?`effort ${option.effort}`:'no effort flag'} chosen for ${profile.kind}/c${profile.complexity} (needs ${required.tier}/${required.effort}), relative cost ${option.cost.toFixed(1)}${option.meetsRequirement?'':'; BELOW the verified requirement for this task'}`
@@ -197,7 +198,7 @@ export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Sel
  let manual:Selection['manual']|undefined;
  const pinnedBad=ctx.requestedModel?ctx.incompatible?.(cap.provider,ctx.requestedModel)??null:null;// a pinned model whose arguments the CLI rejects is never re-sent
  if(ctx.requestedModel){
-  if(cap.models.includes(ctx.requestedModel)&&!pinnedBad){
+  if(models.includes(ctx.requestedModel)&&!pinnedBad){
    const opts=buildOptions(cap,ctx.requestedModel,profile,required,ctx);
    const effortFit=opts.filter(o=>o.effort===null?required.effort==='low':EFFORT_RANK[o.effort]>=EFFORT_RANK[required.effort]).sort((a,b)=>a.cost-b.cost);
    const best=effortFit[0]??[...opts].sort((a,b)=>EFFORT_RANK[b.effort??'medium']-EFFORT_RANK[a.effort??'medium'])[0]!;
@@ -209,10 +210,11 @@ export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Sel
    manual={requested:ctx.requestedModel,applied:true,meetsRequirement:best.meetsRequirement,reason:'model fixed by configuration'};
    return {selections:[toSelection(best,opts,manual)],required,escalation,unmet:'',manual};
   }
-  manual={requested:ctx.requestedModel,applied:false,reason:pinnedBad?`configured model "${ctx.requestedModel}" is rejected by the ${cap.provider} CLI (${pinnedBad}); automatic selection used`:`configured model "${ctx.requestedModel}" is not offered by the ${cap.provider} CLI (${cap.models.length} discovered models); automatic selection used`};
+  manual={requested:ctx.requestedModel,applied:false,reason:pinnedBad?`configured model "${ctx.requestedModel}" is rejected by the ${cap.provider} CLI (${pinnedBad}); automatic selection used`:cap.provider==='antigravity'&&cap.models.includes(ctx.requestedModel)?`configured Antigravity model "${ctx.requestedModel}" is disabled: only Gemini models are eligible; automatic selection used`:`configured model "${ctx.requestedModel}" is not offered by the ${cap.provider} CLI (${models.length} eligible models); automatic selection used`};
  }
- const all=cap.models.flatMap(m=>buildOptions(cap,m,profile,required,ctx));
- if(!cap.models.length){
+ const all=models.flatMap(m=>buildOptions(cap,m,profile,required,ctx));
+ if(!models.length){
+  if(cap.provider==='antigravity'&&cap.models.length)return {selections:[],required,escalation,manual,unmet:'Antigravity has no eligible Gemini models; 3p catalog models are disabled for routing'};
   const detail=`${cap.provider} exposes no model list: provider-default model capability is unknown`;
   if(required.tier!=='economy')return {selections:[],required,escalation,unmet:`${detail}, but the task needs ${required.tier}`,manual};
   const option:Option={provider:cap.provider,model:'',capability:{provider:cap.provider,model:'',tier:{value:null,source:'provider default model',confidence:'unknown'},efforts:{values:[],control:'none',source:'unknown',confidence:'unknown'},cost:{tierCost:TIER_COST.standard,source:'assumed'}},tier:null,effort:null,sendEffort:undefined,cost:TIER_COST.standard,adjustedCost:TIER_COST.standard*UNCERTAINTY.unknown,meetsRequirement:true,history:null,uncertainty:[detail+'; used only because the task needs just the economy tier']};

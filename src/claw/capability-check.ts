@@ -6,9 +6,11 @@ import {command} from '../security.js';
 import type {Provider} from '../quota/cclimits-adapter.js';
 import {checkContract,type ContractResult} from '../providers/contract.js';
 /** Verified CLI-provided facts about one model (never guessed): description text, per-model reasoning levels, catalog priority. */
-export type ModelMeta={description?:string;efforts?:string[];priority?:number};
+export type ModelMeta={description?:string;efforts?:string[];priority?:number;/** Antigravity 3p catalog entries are retained for visibility but never routed. */routing?:'eligible'|'disabled'};
 export type Capability={provider:Provider;available:boolean;version:string;efforts:string[];models:string[];fullAccess:boolean;health:'healthy'|'unknown'|'unavailable';metadata?:Record<string,ModelMeta>;/** Result of the local non-interactive contract check (absent when not checked). */contract?:ContractResult;/** Why the provider is unavailable when that is a contract failure (`provider_contract: ...`). */reason?:string};
 export type ContractMode='off'|'warn'|'enforce';
+/** Antigravity routing is intentionally restricted to its Gemini family. */
+export const antigravityModelEligible=(model:string)=>/^gemini-/i.test(model);
 /** `opts.contract`: 'off' (default for programmatic callers) skips the check; 'warn' records it; 'enforce' marks a provider that definitely lacks what the orchestrator launches it with as unavailable. Only `--version`/`--help` are run: no model call, no credentials. */
 export async function discover(provider:Provider,overrideCommand?:string,opts:{contract?:ContractMode}={}):Promise<Capability>{
  const bin=overrideCommand||providerCommand(provider);const mode=opts.contract??'off';
@@ -21,7 +23,7 @@ export async function discover(provider:Provider,overrideCommand?:string,opts:{c
  if(provider==='claude'&&/['"]sonnet['"]/.test(help.stdout+help.stderr))models=['sonnet','opus'];
  if(provider==='codex'){try{const catalog=JSON.parse(readFileSync(join(process.env.CODEX_HOME||join(homedir(),'.codex'),'models_cache.json'),'utf8'));const age=Date.now()-Date.parse(catalog.fetched_at);if(Number.isFinite(age)&&age<86400000){const listed=catalog.models.filter((m:any)=>typeof m.slug==='string'&&m.visibility!=='hide').sort((a:any,b:any)=>(a.priority||0)-(b.priority||0));models=listed.map((m:any)=>m.slug);for(const m of listed){const levels=Array.isArray(m.supported_reasoning_levels)?m.supported_reasoning_levels.map((l:any)=>l?.effort).filter((e:any)=>['low','medium','high'].includes(e)):[];metadata[m.slug]={description:typeof m.description==='string'?m.description.slice(0,200):undefined,efforts:levels,priority:typeof m.priority==='number'?m.priority:undefined};}}}catch{}}
 
- if(provider==='antigravity'){const r=await command(bin,['models']);if(r.ok){models=[...r.stdout.matchAll(/\b(?:gemini|claude|gpt)-[a-z0-9.]+(?:-[a-z0-9.]+)*/g)].map(m=>m[0]);for(const line of r.stdout.split('\n')){const [id,label]=line.split('\t');if(id&&label&&models.includes(id.trim()))metadata[id.trim()]={description:label.trim().slice(0,120)};}health='healthy';}}
+ if(provider==='antigravity'){const r=await command(bin,['models']);if(r.ok){const discovered=[...new Set([...r.stdout.matchAll(/\b(?:gemini|claude|gpt)-[a-z0-9.]+(?:-[a-z0-9.]+)*/g)].map(m=>m[0]))];for(const line of r.stdout.split('\n')){const [id,label]=line.split('\t');if(id&&label&&discovered.includes(id.trim()))metadata[id.trim()]={description:label.trim().slice(0,120),routing:antigravityModelEligible(id.trim())?'eligible':'disabled'};}models=discovered.filter(antigravityModelEligible);health='healthy';}}
  // Runtime provider defaults are valid fallback; no guessed model id is sent.
  const helpText=help.stdout+help.stderr;const efforts=helpText.includes('--effort')?['low','medium','high']:provider==='codex'?['low','medium','high']:[];
  // The contract is judged ONLY on help text from a command that SUCCEEDED. For a failed, killed or timed-out command `stdout+stderr` is an error message (non-empty!), and "no flags in an error message" is not

@@ -189,7 +189,7 @@ test('capabilities: effort the CLI does not support is never sent or assumed',()
  const mid=selectOption(lowOnly,classifyTask('Implement pagination for the list endpoint'))!;assert.equal(mid.option.model,'gpt-6.1-sol');assert.equal(mid.option.sendEffort,'medium');
  assert.equal(selectOptions(lowOnly,classifyTask('Design the system architecture and trade-offs')).selections.length,0);// strong needs high; astra only offers low
  const a=selectOption(agy,classifyTask('Rename x'))!;assert.equal(a.option.sendEffort,undefined);assert.equal(selectOptions(agy,classifyTask('Design the system architecture and trade-offs')).selections.length,0,'strong models without a flagged/encoded/declared effort level cannot satisfy high');
- assert.equal(selectOption(agy,classifyTask('Implement pagination for the list endpoint'),{overrides:DECLARED})!.option.model,'gpt-oss-120b-medium','a level encoded in the model id counts (tier declared by the owner)');
+ assert.equal(selectOption(agy,classifyTask('Implement pagination for the list endpoint'),{overrides:DECLARED}),null,'Antigravity 3p models remain disabled even when their tier is declared');
  assert.equal(selectOption(agy,classifyTask('Implement pagination for the list endpoint')),null,'without a declaration the estimated tier does not qualify');
  const rejected=selectOption(codex,classifyTask('Rename x'),{noEffort:()=>true})!;assert.equal(rejected.option.sendEffort,undefined);assert.ok(rejected.uncertainty.some(u=>/rejected --effort/.test(u)));
 });
@@ -294,31 +294,27 @@ test('agy groups: the model\'s own group decides; another group\'s data can neit
  assert.equal(evaluateQuota('antigravity',aq({now}),POLICY,now,{scope:unverified}).allowed,true);
 });
 
-test('agy groups: the router uses an allowed group\'s model and records the quota scope; reservations are per group',()=>{
+test('agy groups: the router does not escape an exhausted Gemini group to 3p; reservations remain scoped',()=>{
  const now=Date.now();const snaps=aq({now,g5:3,p5:90});const guard=new QuotaGuard(POLICY);
  const r=rankProviders([agy],snaps,st,{now,quotaGuard:guard,profile:classifyTask('Rename the variable foo to bar')});
- assert.equal(r.ranked.length,1);const c=r.ranked[0]!;assert.equal(c.scope.group,'3p');assert.equal(c.scope.verified,true);assert.ok(['claude-sonnet-4-6','claude-opus-4-6-thinking','gpt-oss-120b-medium'].includes(c.model!),'gemini group is exhausted: only 3p models may be chosen, got '+c.model);
- assert.equal(c.verdict.windows.five_hour.remaining,90);
+ assert.equal(r.ranked.length,0);assert.equal(r.rejected[0]!.state,'blocked','healthy 3p quota cannot unlock Antigravity after Gemini is exhausted');
  const both=aq({now,g5:3,p5:2});const none=rankProviders([agy],both,st,{now,quotaGuard:guard,profile:classifyTask('Rename x')});assert.equal(none.ranked.length,0);assert.equal(none.rejected[0]!.state,'blocked');
  // group-scoped reservations: tight gemini group fills up without affecting 3p
  const g=new QuotaGuard(POLICY);const tight=aq({now,g5:6,p5:90});const G:QuotaScope={key:'gemini',group:'gemini',verified:true,reason:''},P:QuotaScope={key:'3p',group:'3p',verified:true,reason:''};
  assert.equal([0,1,2].map(()=>g.reserve('antigravity',tight,now,1,G).id).filter(x=>x!==null).length,2);assert.notEqual(g.reserve('antigravity',tight,now,1,P).id,null);
 });
 
-test('agy groups: an unverified model keeps the conservative behaviour and the decision reports it',async t=>{
+test('agy groups: a non-Gemini model is disabled before quota routing',async t=>{
  const odd:Capability={...agy,models:['mystery-model'],metadata:{'mystery-model':{description:'Totally Different Label'}}};
  const h=harness(t,{caps:[odd],quota:()=>aq(),config:{modelCapabilities:{'mystery-model':{tier:'strong',efforts:['low','medium','high']}}}});
- const id=h.store.submit('Inspect the project',h.cwd);await h.coordinator.tick();assert.equal(h.store.get(id)!.status,'COMPLETED');
- const d=decisionsOf(h,id)[0];assert.equal(d.quota.scope.verified,false);assert.equal(d.quota.scope.key,'*');assert.match(d.quota.scope.reason,/matches no quota group/);
- let low=true;const blocked=harness(t,{caps:[odd],quota:()=>aq({g5:low?3:90}),config:{modelCapabilities:{'mystery-model':{tier:'strong',efforts:['low','medium','high']}}}});
- const i2=blocked.store.submit('Inspect',blocked.cwd);await blocked.coordinator.tick();assert.equal(blocked.calls.length,0);assert.equal(blocked.store.get(i2)!.status,'WAITING_FOR_QUOTA');void low;
+ const id=h.store.submit('Inspect the project',h.cwd);await h.coordinator.tick();assert.notEqual(h.store.get(id)!.status,'COMPLETED');assert.equal(h.calls.length,0);
+ const text=JSON.stringify(ev(h,id,'routing_unavailable'));assert.match(text,/no eligible Gemini models/);
 });
 
-test('agy groups end to end: with the gemini group exhausted the real call goes to a 3p model and the record shows the verified group',async t=>{
+test('agy groups end to end: exhausted Gemini keeps Antigravity waiting and never calls 3p',async t=>{
  const h=harness(t,{caps:[agy],quota:()=>aq({g5:3,p5:90}),nodes:[{key:'r',goal:'Rename x in a.txt',scopes:['a.txt'],readOnly:false}]});
- const id=h.store.submit('Do it',h.cwd);await h.coordinator.tick();assert.equal(h.store.get(id)!.status,'COMPLETED');
- assert.ok(h.calls.length>=2);assert.ok(h.calls.every(c=>!c.model!.startsWith('gemini')),'no call may use the exhausted gemini group');
- for(const d of decisionsOf(h,id)){assert.equal(d.quota.scope.group,'3p');assert.equal(d.quota.scope.verified,true);}
+ const id=h.store.submit('Do it',h.cwd);await h.coordinator.tick();assert.equal(h.store.get(id)!.status,'WAITING_FOR_QUOTA');
+ assert.equal(h.calls.length,0);
 });
 
 // ======================= web panel consistency =======================

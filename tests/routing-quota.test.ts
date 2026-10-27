@@ -26,6 +26,7 @@ const healthy=(now=Date.now())=>[...q('claude',80,{now}),...q('codex',80,{now}),
 const POLICY:QuotaPolicy={stopPercent:5,staleMs:120000,requireKnown:true,defaultEstimate:0.5};
 const st=()=>({blockedUntil:0});
 const DECLARED={sonnet:{tier:'standard' as const},opus:{tier:'strong' as const},'gemini-3.8-flash-low':{tier:'economy' as const},'gemini-3.8-flash-medium':{tier:'economy' as const},'gemini-3.8-flash-high':{tier:'economy' as const},'claude-sonnet-4-6':{tier:'standard' as const},'claude-opus-4-6-thinking':{tier:'strong' as const}};
+const agyGroups=(now:number,gemini:number|null,thirdParty:number|null):Snapshot[]=>['gemini','3p'].flatMap((group):Snapshot[]=>['five_hour','seven_day'].map(window=>({provider:'antigravity',window:`${group}:${window}`,remaining:group==='gemini'?gemini:thirdParty,resetsAt:now+3600000,fetchedAt:now-1000,freshness:(group==='gemini'?gemini:thirdParty)===null?'unknown':'fresh',source:'observed' as const,groupFamilies:group==='gemini'?['Gemini Flash']:['Claude Opus','GPT-OSS']})));
 
 // ---------- model / effort / provider selection ----------
 test('task classification: mechanical, summarization, classification stay cheap; architecture and hard debugging escalate',()=>{
@@ -67,9 +68,17 @@ test('selection picks the cheapest sufficient supported model/effort and explain
  // Antigravity's opus has no effort flag: its effort level is unknown, so it can NOT be shown to meet 'high'...
  assert.equal(selectOption(agy,classifyTask('Design the system architecture and trade-offs')),null);
  // ...unless the owner declares the level; the declaration and the name-based tier estimate are both flagged
- const h=selectOption(agy,classifyTask('Design the system architecture and trade-offs'),{overrides:{'claude-opus-4-6-thinking':{tier:'strong',efforts:['high']}}})!;assert.equal(h.option.model,'claude-opus-4-6-thinking');assert.equal(h.option.sendEffort,undefined);assert.equal(h.option.capability.tier.confidence,'configured');assert.ok(h.uncertainty.some(u=>/declared by configuration/.test(u)));
+ assert.equal(selectOption(agy,classifyTask('Design the system architecture and trade-offs'),{overrides:{'claude-opus-4-6-thinking':{tier:'strong',efforts:['high']}}}),null,'Antigravity 3p models stay disabled even when configuration declares a capability');
  // a name-derived (estimated) tier alone does not qualify a model for strong work, even with a declared effort
  assert.equal(selectOption(agy,classifyTask('Design the system architecture and trade-offs'),{overrides:{'claude-opus-4-6-thinking':{efforts:['high']}}}),null);
+});
+
+test('Antigravity routes only Gemini and evaluates only Gemini quota for its selected model',()=>{
+ const now=Date.now();const raw:Capability={...agy,metadata:{'gemini-3.8-flash-low':{description:'Gemini Flash'},'claude-opus-4-6-thinking':{description:'Claude Opus',routing:'disabled'}}};
+ const profile=classifyTask('Rename x');const healthyGemini=agyGroups(now,80,null);
+ const usable=rankProviders([raw],healthyGemini,st,{now,profile,overrides:DECLARED});assert.equal(usable.ranked.length,1);assert.match(usable.ranked[0]!.model!,/^gemini-/);assert.equal(usable.ranked[0]!.scope.group,'gemini');assert.ok(usable.ranked[0]!.eligible.every(x=>x.model.startsWith('gemini-')),'3p models are not eligible');
+ const pinned=rankProviders([raw],healthyGemini,st,{now,profile,overrides:DECLARED,model:'claude-opus-4-6-thinking'});assert.match(pinned.ranked[0]!.model!,/^gemini-/,'a disabled 3p pin falls back only to Gemini');
+ const blocked=rankProviders([raw],agyGroups(now,4,80),st,{now,profile,overrides:DECLARED});assert.equal(blocked.ranked.length,0,'Gemini at the stop limit remains fail-closed even with healthy 3p quota');assert.equal(blocked.rejected[0]!.state,'blocked');
 });
 
 test('unsupported model/effort are never assumed: requested model ignored with a recorded reason, effort limited to what the CLI supports',()=>{
