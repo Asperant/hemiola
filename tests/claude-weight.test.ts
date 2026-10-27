@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {rankProviders,claudePreference,CLAUDE_PREFERENCE} from '../src/router.js';
+import {rankProviders,claudePreference,CLAUDE_PREFERENCE,codexPreference,CODEX_PREFERENCE} from '../src/router.js';
 import {selectOption,type TaskProfile} from '../src/selection.js';
 import {providerAllowed,type EffectivePolicy} from '../src/policy.js';
 import {claude,codex,agy,DECLARED,pq} from './hardening-helpers.js';
@@ -20,7 +20,7 @@ const order=(r:ReturnType<typeof rank>)=>r.ranked.map(c=>c.provider);
 const score=(r:ReturnType<typeof rank>,p:string)=>r.ranked.find(c=>c.provider===p)?.score;
 
 test('W1 under identical conditions Claude scores higher for plan/final than before, and is a real candidate (not forced)',()=>{
- assert.deepEqual({leader:CLAUDE_PREFERENCE.leader,reasoningKind:CLAUDE_PREFERENCE.reasoningKind,strongComplexity:CLAUDE_PREFERENCE.strongComplexity},{leader:.15,reasoningKind:.075,strongComplexity:.05});
+ assert.deepEqual({leader:CLAUDE_PREFERENCE.leader,reasoningKind:CLAUDE_PREFERENCE.reasoningKind,strongComplexity:CLAUDE_PREFERENCE.strongComplexity},{leader:.12,reasoningKind:.05,strongComplexity:.03});
  for(const role of ['plan','final'] as const){
   const prof=profile(role==='plan'?'plan':'summarize',2);
   const before=rank(prof),after=rank(prof,{role});
@@ -70,6 +70,34 @@ test('W4 simple / economy worker nodes get no Claude preference: Codex/Antigravi
  // an ordinary standard-tier coding node (no evidence) is not preferred either
  assert.equal(claudePreference('claude','node',selectOption(claude,profile('code',3),{overrides:DECLARED})!),undefined);
  assert.equal(score(rank(profile('code',3),{role:'node'}),'claude'),score(rank(profile('code',3)),'claude'),'unchanged');
+});
+
+test('W4b implementation/debug/verify worker nodes give eligible Codex a small soft preference, while economy Gemini routing is unchanged',()=>{
+ for(const prof of [profile('code',3),profile('debug',3),profile('verify',3)]){
+  const r=rank(prof,{role:'node'}),c=r.ranked.find(x=>x.provider==='codex')!;
+  assert.equal(c.preference!.bonus,prof.kind==='code'?CODEX_PREFERENCE.implementation:CODEX_PREFERENCE.debugVerify,prof.kind);
+  assert.ok(order(r).includes('codex'),prof.kind+': Codex remains an eligible candidate');
+ }
+ const economyBefore=rank(profile('code',2)),economy=rank(profile('code',2),{role:'node'});
+ assert.equal(economy.ranked.find(x=>x.provider==='codex')!.preference,undefined,'economy work gets no Codex nudge');
+ assert.equal(economy.ranked[0]!.selection.option.tier,'economy');
+ assert.deepEqual(order(economy),order(economyBefore),'economy provider ordering remains unchanged');
+});
+
+test('W4c Codex wins close coding/debug/verify choices, but Claude remains preferred/selectable for synthesis and reasoning-heavy work',()=>{
+ for(const prof of [profile('code',3),profile('debug',3),profile('verify',3)])assert.equal(order(rank(prof,{role:'node'}))[0],'codex',prof.kind);
+ const plan=rank(profile('plan',3),{role:'plan'});
+ assert.ok(plan.ranked.some(x=>x.provider==='claude'),'Claude remains selectable for plan work');
+ assert.equal(plan.ranked.find(x=>x.provider==='claude')!.preference!.bonus,CLAUDE_PREFERENCE.leader);
+ const arch=rank(profile('architecture',4,2),{role:'node'});
+ assert.ok(arch.ranked.some(x=>x.provider==='claude'),'Claude remains selectable for reasoning-heavy work');
+ assert.ok(score(arch,'claude')!>score(arch,'codex')!,'Claude keeps the strong architecture preference');
+});
+
+test('W4d when Codex is unavailable, Claude is the normal fallback for a coding worker',()=>{
+ const r=rank(profile('code',3),{role:'node'},[{...codex,available:false},claude,agy]);
+ assert.equal(order(r)[0],'claude');
+ assert.ok(r.rejected.some(x=>x.provider==='codex'));
 });
 
 test('W5 the preference does not change which model a provider uses: Claude never goes above the cheapest capable option because of it',()=>{
@@ -123,7 +151,9 @@ test('W7 Codex and Antigravity stay selectable for plan/final and hard work (no 
 test('W8 deterministic: identical inputs give identical ranking, scores and preference records',()=>{
  const run=()=>JSON.stringify(rank(profile('plan',3),{role:'plan'}).ranked.map(c=>({p:c.provider,s:c.score,m:c.model,e:c.effort,pref:c.preference})));
  const a=run();for(let i=0;i<20;i++)assert.equal(run(),a);
- // the bonus only exists with an explicit role (callers without one are unchanged) and only for Claude
+ // bonuses only exist with an explicit role (callers without one are unchanged)
  assert.equal(claudePreference('claude',undefined,selectOption(claude,profile('plan',3),{overrides:DECLARED})!),undefined);
  assert.equal(claudePreference('codex','plan',selectOption(codex,profile('plan',3),{overrides:DECLARED})!),undefined);
+ assert.equal(codexPreference('codex','plan',selectOption(codex,profile('code',3),{overrides:DECLARED})!),undefined);
+ assert.equal(codexPreference('codex','node',selectOption(codex,profile('code',2),{overrides:DECLARED})!),undefined);
 });

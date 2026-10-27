@@ -44,6 +44,7 @@ test('PL3 the planning prompt has an explicit instruction priority: the request 
  assert.match(after,/Your reply now: ONLY the JSON plan object/);assert.ok(p.trimEnd().endsWith('says about its answer.'),'the last sentence of the prompt is the JSON-only instruction (recency)');
  // the same frame in the adaptive, staged and constrained variants
  for(const args of [[true,false],[true,true]] as const)assert.match(planningPrompt(PROMPT,'m',args[0],args[1],'USER CONSTRAINTS: x. '),/Your reply now: ONLY the JSON plan object/);
+ assert.match(p,/project mount may be intentionally read-only/);assert.match(p,/EROFS or a failed write is expected sandbox enforcement/);
 });
 test('PL4 repair prompt carries the precise diagnostic and the bounded non-plan reply, never more',()=>{
  const problems=describePlanProblems((()=>{try{parsePlanDetailed('OK');}catch(e){return e;}})());

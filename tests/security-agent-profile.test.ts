@@ -98,8 +98,9 @@ const fakeHome=(t:any)=>{
 test('AP5 derivation from a fake HOME: reviewed state only, program link, .git overlay for writers, nothing sensitive else',t=>{
  const f=fakeHome(t);const p=deriveAgentProfile({cwd:f.proj,entry:f.worker,provider:'claude',readOnly:false},f.settings);
  assert.equal(p.access,'write');assert.deepEqual(p.state.map(s=>s.path),[join(f.home,'.claude')]);assert.deepEqual(p.overlays,[join(f.proj,'.git')]);assert.deepEqual(p.bins,[{name:'claude',target:f.bin}]);
+ const writerMounts=planAgentMounts(p);assert.equal(writerMounts.find(m=>m.path===f.proj)?.mode,'rw','task workspace stays writable for a writer');assert.equal(writerMounts.find(m=>m.path===join(f.proj,'.git'))?.mode,'ro','.git stays protected');
  const mounts=planAgentMounts(p).map(m=>m.path);for(const hidden of [join(f.home,'.ssh'),join(f.home,'.codex'),f.data,f.home])assert.ok(!mounts.includes(hidden),'not mounted: '+hidden);
- const r=deriveAgentProfile({cwd:f.proj,entry:f.worker,provider:'claude',readOnly:true},f.settings);assert.equal(r.access,'read');assert.deepEqual(r.overlays,[],'no overlay needed when everything is read-only');
+ const r=deriveAgentProfile({cwd:f.proj,entry:f.worker,provider:'claude',readOnly:true},f.settings);assert.equal(r.access,'read');assert.deepEqual(r.overlays,[],'no overlay needed when everything is read-only');assert.equal(planAgentMounts(r).find(m=>m.path===f.proj)?.mode,'ro','planner workspace remains protected read-only');
  // env: allow-list only, PATH confined
  const env=agentSandboxEnv({PATH:'/home/x/.local/bin:/usr/bin',ANTHROPIC_API_KEY:'k',SSH_AUTH_SOCK:'/s',DISPLAY:':0',LANG:'C.UTF-8',GITHUB_TOKEN:'t'},p);
  assert.deepEqual(Object.keys(env).sort(),['HOME','LANG','PATH','TMPDIR']);assert.equal(env.HOME,f.home);assert.ok(env.PATH!.startsWith(AGENT_BIN_DIR+':'));assert.ok(!env.PATH!.includes('.local/bin'));
