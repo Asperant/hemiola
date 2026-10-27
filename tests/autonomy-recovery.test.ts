@@ -70,6 +70,8 @@ test('R5 timeout after partial writes with verified cleanup: the work is kept, t
  assert.equal(readFileSync(join(r.cwd,'pkg/a.py'),'utf8'),'partial 1\n','the partial files were never deleted or overwritten by the orchestrator');assert.ok(existsSync(join(r.cwd,'pkg/c.py')));
  assert.equal(r.payload(id).recovery.resumes,1);assert.deepEqual(r.payload(id).adaptive.created.sort().filter((p:string)=>p.startsWith('pkg/')),['pkg/a.py','pkg/b.py','pkg/c.py']);
  assert.equal(r.events(id,'scope_violation').length,0);
+ assert.equal(r.events(id,'failed_call_diff_inspected').length,1);assert.equal(r.events(id,'recovery_safe').length,1);assert.equal(r.events(id,'fresh_retry').length,1);
+ assert.equal(r.calls.filter(c=>c.role==='node'&&c.prompt.includes('Subtask:\nBuild the package pkg\n'))[1]!.sessionId,undefined,'a timeout recovery never resumes the old provider session');
 });
 test('R6 a continuation that completes the work is accepted ONCE (no double attribution) and its node is COMPLETED only after settlement',async t=>{
  const r=arig(t,{nodes:[node('core',{scopes:['pkg'],goal:'Build the package pkg'})],nodeCall:crashing('Build the package pkg',['pkg/a.py'],()=>timeout(),1),onNode:(g,cwd)=>{w(cwd,'pkg/a.py','final\n');w(cwd,'pkg/b.py');}});
@@ -124,10 +126,21 @@ test('R14 sibling work is preserved: a completed node stays COMPLETED with its f
  const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');
  const o=r.payload(id).outcome;assert.deepEqual(o.completedNodes,['good']);assert.deepEqual(o.partialNodes,['bad']);assert.ok(existsSync(join(r.cwd,'good/ok.py')));assert.ok(existsSync(join(r.cwd,'bad/half.py')));
 });
-test('R15 a scope violation by the stopped writer makes the situation ambiguous: not continued',async t=>{
- const r=arig(t,{nodes:[node('core',{scopes:['pkg'],goal:'Build the package pkg'})],nodeCall:crashing('Build the package pkg',['pkg/a.py','outside.txt'],()=>timeout())});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.notEqual(r.payload(id).outcome.code,'node_failed');
- assert.equal(nodePrompts(r,'Build the package pkg').length,1);assert.ok(existsSync(join(r.cwd,'outside.txt')),'nothing was deleted');
+test('R15 a timeout with a new stray file is inspected, quarantined, then retried in a fresh session',async t=>{
+ let first=true;const r=arig(t,{nodes:[node('core',{scopes:['pkg'],goal:'Build the package pkg'})],nodeCall:async(_g,input)=>{if(first){first=false;w(input.cwd,'pkg/a.py','partial\n');w(input.cwd,'outside.txt','stray\n');throw timeout();}w(input.cwd,'pkg/b.py','done\n');}});
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
+ assert.equal(nodePrompts(r,'Build the package pkg').length,2);assert.equal(existsSync(join(r.cwd,'outside.txt')),false);
+ assert.equal(r.events(id,'failed_call_diff_inspected').length,1);assert.equal(r.events(id,'recovery_quarantine').length,1);assert.equal(r.events(id,'fresh_retry').length,1);assert.equal(r.events(id,'node_partial_unrecoverable').length,0);
+});
+test('R21 an existing out-of-scope modification without a complete pre-call snapshot stays BLOCKED',async t=>{
+ const r=arig(t,{nodes:[node('core',{scopes:['pkg'],goal:'Build the package pkg'})],setup:cwd=>{for(let i=0;i<201;i++)w(cwd,`aa${String(i).padStart(3,'0')}.txt`,'baseline\n');w(cwd,'src/parser.ts','original\n');},nodeCall:async(_g,input)=>{w(input.cwd,'src/parser.ts','changed by writer\n');throw timeout();}});
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(nodePrompts(r,'Build the package pkg').length,1);assert.equal(readFileSync(join(r.cwd,'src/parser.ts'),'utf8'),'changed by writer\n');
+ assert.equal(r.events(id,'failed_call_diff_inspected').length,1);assert.equal(r.events(id,'recovery_unsafe').length,1);assert.equal(r.events(id,'recovery_restore').length,0);assert.equal(r.events(id,'node_partial_unrecoverable').length,1);assert.equal(r.events(id,'node_accepted').length,0);
+});
+test('R22 an existing out-of-scope modification is restored only with pre-call hash/content and single-writer proof',async t=>{
+ let first=true;const r=arig(t,{nodes:[node('core',{scopes:['pkg'],goal:'Build the package pkg'})],setup:cwd=>w(cwd,'src/parser.ts','original\n'),nodeCall:async(_g,input)=>{if(first){first=false;w(input.cwd,'src/parser.ts','changed by writer\n');w(input.cwd,'pkg/a.py','partial\n');throw timeout();}w(input.cwd,'pkg/b.py','done\n');}});
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(readFileSync(join(r.cwd,'src/parser.ts'),'utf8'),'original\n');assert.equal(nodePrompts(r,'Build the package pkg').length,2);
+ assert.equal(r.events(id,'recovery_restore').length,1);assert.equal(r.events(id,'recovery_safe').some((e:any)=>e.mode==='restore'),true);assert.equal(r.events(id,'fresh_retry').length,1);assert.equal(r.events(id,'node_partial_unrecoverable').length,0);
 });
 test('R16 worker interrupted while agents were running: BLOCKED with a typed outcome naming the running nodes; completed work preserved; nothing replayed; manual retry cannot replay either',async t=>{
  const r=arig(t,{nodes:[node('a'),node('b'),node('c')]});const id=r.store.submit('Resume after crash',r.cwd);

@@ -1,6 +1,5 @@
-import {realpathSync} from 'node:fs';
+import {realpathSync,readFileSync,lstatSync} from 'node:fs';
 import {join,sep} from 'node:path';
-import {lstatSync} from 'node:fs';
 import type {Config} from '../../config/schema.js';
 import type {Store,Task} from '../queue/task-store.js';
 import {ProviderAborted,type Reply} from '../claw/claw-client.js';
@@ -10,13 +9,13 @@ import {redact} from '../security.js';
 import {TaskBlocked} from '../providers/interaction.js';
 import {hasCycle} from './graph.js';
 import {AgentPool,type PoolHost,type PoolNode,type PoolSnapshot,type RunOutcome,type SettleDecision,type Capacity} from './pool.js';
-import {captureProvenance,canonicalClaim,claimsOverlap,patternSymlinkProblem,settlementClaims,diffManifests,Ledger,type Active,type Claim,type Manifest,type Provenance,type SettleReport} from './scopes.js';
+import {captureProvenance,canonicalClaim,claimCovers,claimsOverlap,patternSymlinkProblem,settlementClaims,diffManifests,Ledger,type Active,type Claim,type Manifest,type Provenance,type SettleReport} from './scopes.js';
 import {classifyFailure,nextBoost,NO_BOOST,type Boost} from './escalation.js';
 import {extractExpansion,expansionSchema,validateExpansion,MAX_DEPTH,type ExistingNode} from './expansion.js';
 import {repairPlanResponse} from '../plan-repair.js';
 import {scopeViolationRecord,safeRelativePath} from './violations.js';
 import {classifyGenerated,sensitiveGeneratedPath,MAX_GENERATED_PATHS} from './generated.js';
-import {quarantineAdded,MAX_CLEANUP_FILES,type CleanupItem} from './cleanup.js';
+import {quarantineAdded,restoreExisting,MAX_CLEANUP_FILES,type CleanupItem,type RestoreItem} from './cleanup.js';
 import {companionScopes,isCompanionFile} from './companions.js';
 import {extractRepairRequest,repairGoal,type RepairRequest} from './repair.js';
 import {buildCapacityFactors,type CapacityFactors,type ProviderCapacityRow} from './capacity-report.js';
@@ -65,6 +64,8 @@ export class AdaptiveRunner{
  private lastPlan:ReturnType<typeof adaptiveCapacity>|null=null;private lastPublished='';private history:[number,number][]=[];private peak=0;private gate=new Map<string,string>();
  private unrouted=new Set<string>();
  private budgetStop:string|null=null;private budgetDetails:Record<string,unknown>={};private budgetKind:'calls'|'duration'|'tokens'|'unknown'='unknown';private lastDecision='';private lastAgentDecision='';private lastFactors:CapacityFactors|null=null;
+ private preCall=new Map<string,{complete:boolean;files:Map<string,{hash:string;mode:number;content:Buffer}>;concurrentWriters:number}>();
+ private static readonly PRECALL_MAX_FILES=200;private static readonly PRECALL_MAX_BYTES=10*1024*1024;
  constructor(private env:RunnerEnv){}
 
  private payload(){return JSON.parse(this.env.store.get(this.env.task.id)!.payload);}
@@ -186,8 +187,23 @@ export class AdaptiveRunner{
   const toolNotes=await e.prepareTools(n);
   const prompt=e.buildPrompt(n,e.store.nodes(e.task.id) as RNode[],toolNotes);
   this.assertSafeScopes(n);
+  this.capturePreCall(n);
   return await e.invoke(prompt,n,()=>{this.unrouted.delete(n.key);this.republish();},()=>this.unrouted.add(n.key),()=>this.checkFailedEffects(n),()=>this.assertSafeScopes(n));
   }finally{this.unrouted.add(n.key);}// reserve until pool settlement releases the node
+ }
+
+ /** Capture bounded pre-call state for existing files outside this node's claims. It is evidence for restore, never an implicit rollback permission. */
+ private capturePreCall(n:RNode){
+  if(n.readOnly){this.preCall.delete(n.key);return;}
+  const e=this.env,manifest=e.manifest(),claims=this.claimsOf(n);const files=new Map<string,{hash:string;mode:number;content:Buffer}>();let bytes=0,complete=true;
+  const concurrentWriters=(e.store.nodes(e.task.id) as RNode[]).filter(x=>x.status==='RUNNING'&&x.key!==n.key&&!x.readOnly).length;
+  for(const path of Object.keys(manifest).sort()){
+   if(claims.some(c=>claimCovers(c,path)))continue;
+   if(files.size>=AdaptiveRunner.PRECALL_MAX_FILES){complete=false;break;}
+   try{const st=lstatSync(join(e.root,path));if(!st.isFile()||st.isSymbolicLink())continue;const content=readFileSync(join(e.root,path));bytes+=content.length;if(bytes>AdaptiveRunner.PRECALL_MAX_BYTES){complete=false;break;}if(manifest[path]!==undefined)files.set(path,{hash:manifest[path]!,mode:st.mode&0o7777,content});}
+   catch{complete=false;break;}
+  }
+  this.preCall.set(n.key,{complete,files,concurrentWriters});
  }
 
  /** Provider fallback is safe only after the failed call's effects have been checked against the accepted ledger. */
@@ -281,6 +297,17 @@ export class AdaptiveRunner{
   const report=this.settleLedger(current,running,n.key,captureProvenance(e.root,current));
   if(report.accepted.length||report.violations.length)throw new IncompleteWork(`Failed node ${n.key} has unverified file effects; reconciliation required. No automatic provider replay.`);
  }
+ private restoreFailedExisting(n:RNode,fresh:SettleReport['violations'],current:Manifest,running:Active[]):{current:Manifest;report:SettleReport;restored:string[]}|{why:string}{
+  const e=this.env,pre=this.preCall.get(n.key);if(!pre?.complete)return {why:'complete pre-call state for out-of-scope files was not captured'};
+  if(pre.concurrentWriters>0||running.some(a=>a.key!==n.key))return {why:'another writer was active, so ownership of the existing-file change is ambiguous'};
+  const candidates=fresh.filter(v=>v.change==='modified'&&v.reason==='outside_all_claims');if(!candidates.length)return {why:'only new files are automatically quarantineable; this change is not a proven existing-file restore candidate'};
+  if(candidates.some(v=>v.candidates.length!==1||v.candidates[0]!==n.key))return {why:'the existing-file change has no unique failed-writer ownership proof'};
+  const items:RestoreItem[]=[];
+  for(const v of candidates){const p=pre.files.get(v.path);if(!p)return {why:`no complete pre-call content snapshot exists for ${safeRelativePath(v.path)}`};if(this.ledger.snapshot[v.path]!==p.hash)return {why:`the pre-call hash for ${safeRelativePath(v.path)} does not match the accepted baseline`};if(current[v.path]===undefined)return {why:`${safeRelativePath(v.path)} disappeared before restore`};items.push({path:v.path,hash:p.hash,currentHash:current[v.path]!,mode:p.mode,content:p.content});}
+  const restored=restoreExisting(e.root,items);if(!restored.ok)return {why:restored.reason};
+  const next=e.manifest();const settling=running.map(a=>({...a,claims:settlementClaims(a.claims,(a.key===n.key?n:(e.store.nodes(e.task.id) as RNode[]).find(x=>x.key===a.key))?.scopes,this.untracked.get(a.key))}));
+  return {current:next,report:this.settleLedger(next,settling,n.key,captureProvenance(e.root,next)),restored:restored.restored};
+ }
  private settle(n:RNode,out:RunOutcome,running:Active[]):SettleDecision{
   const e=this.env;
   const save=(node:RNode)=>e.store.saveNode(e.task.id,node);
@@ -290,15 +317,31 @@ export class AdaptiveRunner{
   // Ownership uses the latest validated scope state: the claims the pool captured at start, narrowed by the marker-excluded directories the pre-dispatch inspection found since.
   const byKey=new Map((e.store.nodes(e.task.id) as RNode[]).map(x=>[x.key,x]));
   const settling=running.map(a=>({...a,claims:settlementClaims(a.claims,(a.key===n.key?n:byKey.get(a.key))?.scopes,this.untracked.get(a.key))}));// copies: the pool's entries (locking, conflict detection) are not modified
-  const raw=e.manifest();const current=this.visible(raw);const provenance=captureProvenance(e.root,current);const report=this.settleLedger(current,settling,n.key,provenance);
-  const fresh=report.violations.filter(v=>!this.reported.has(`${v.path}|${current[v.path]??'deleted'}`));
+  const raw=e.manifest();let current=this.visible(raw);let provenance=captureProvenance(e.root,current);let report=this.settleLedger(current,settling,n.key,provenance);
+  let fresh=report.violations.filter(v=>!this.reported.has(`${v.path}|${current[v.path]??'deleted'}`));
+  let failedCallCleaned=false;
+  const failureFacts=((out as {error?:unknown}).error as {failure?:FailureFacts}|undefined)?.failure;
+  const providerFailed=!!failureFacts?.kind&&!!failureFacts.callId&&e.store.events(e.task.id).some((row:any)=>{if(row.type!=='model_call')return false;try{const p=JSON.parse(row.payload);return p.callId===failureFacts.callId&&p.outcome==='failed';}catch{return false;}});
+  if(!out.ok&&!providerFailed&&out.error instanceof IncompleteWork)return {fatal:out.error};
+  if(!out.ok&&providerFailed){
+   const failure=failureFacts;
+   e.store.event(e.task.id,'failed_call_diff_inspected',{node:n.key,callId:failure?.callId??null,failure:failure?.kind??null,accepted:report.accepted.length,violations:report.violations.length,files:[...report.accepted,...report.violations].slice(0,50).map(x=>({path:x.path,change:x.change})) ,note:'the failed provider call was settled against a fresh post-call filesystem manifest before retry or fallback decisions'});
+   if(fresh.some(v=>v.change==='modified')){
+    const restored=this.restoreFailedExisting(n,fresh,current,running);
+    if('restored' in restored){
+     e.store.event(e.task.id,'recovery_safe',{node:n.key,mode:'restore',files:restored.restored.map(safeRelativePath),proof:'pre-call hash/content, unique ownership, and no concurrent writer'});
+     e.store.event(e.task.id,'recovery_restore',{node:n.key,files:restored.restored.map(safeRelativePath),note:'existing out-of-scope files were restored only from a verified pre-call snapshot'});
+     current=this.visible(restored.current);provenance=captureProvenance(e.root,current);report=restored.report;fresh=report.violations.filter(v=>!this.reported.has(`${v.path}|${current[v.path]??'deleted'}`));
+    }else e.store.event(e.task.id,'recovery_unsafe',{node:n.key,mode:'restore',reason:restored.why});
+   }
+  }
   const plan0:{why?:string}={};
   let decision:SettleDecision={};
   if(fresh.length){
    const candidates=dedupe([n.key,...fresh.flatMap(v=>v.candidates)]);for(const k of candidates)this.tainted.add(k);
    const certain=candidates.length===1;
-   // Bounded, reversible recovery: only when every violation is a NEW regular file outside all claims (nothing that existed or was accepted is touched), the settling call itself succeeded and the budgets allow.
-   const plan=out.ok?this.planViolationRecovery(fresh,candidates,current,report.accepted):{why:'the settling agent call failed'};
+   // Bounded, reversible recovery: failed calls may quarantine only NEW regular stray files; existing files are handled by the explicit restore proof above.
+   const plan=this.planViolationRecovery(fresh,candidates,current,report.accepted);
    const base=scopeViolationRecord(e.task.id,candidates,dedupe(running.flatMap(a=>a.claims.map(c=>c.path))),fresh);
    const record={...base,mode:'adaptive',attribution:certain?'certain':'ambiguous',candidates,reasons:Object.fromEntries(dedupe(fresh.map(v=>v.reason)).map(r=>[r,fresh.filter(v=>v.reason===r).length])),recovery:'items' in plan?'quarantine_and_retry':'blocked',...('why' in plan?{recoveryNotApplied:plan.why}:{})};
    e.store.event(e.task.id,'scope_violation',record);
@@ -309,6 +352,10 @@ export class AdaptiveRunner{
      cleaned=true;for(const k of candidates){this.recovering.add(k);const set=this.cleaned.get(k)??new Set<string>();for(const m of res.moved)set.add(m);this.cleaned.set(k,set);}this.violationPaths=res.moved.slice(0,20);
      const p=this.payload();e.store.mergePayload(e.task.id,{adaptive:{...p.adaptive,violationRecoveries:(p.adaptive?.violationRecoveries??0)+1}});
      e.store.event(e.task.id,'scope_violation_cleanup',{node:n.key,candidates,files:res.moved.slice(0,20).map(safeRelativePath),total:res.moved.length,quarantine:this.quarantineRel(dest!),note:'new files outside every claim were moved out of the project (copy verified, nothing destroyed); every candidate node is rejected and re-run within its retry budget'});
+     if(!out.ok)e.store.event(e.task.id,'recovery_quarantine',{node:n.key,files:res.moved.map(safeRelativePath),quarantine:this.quarantineRel(dest!),note:'failed-call stray files were quarantined before a fresh bounded retry'});
+     const moved=new Set(res.moved);const remaining=fresh.filter(v=>!moved.has(v.path));
+     if(!remaining.length&& !out.ok){report={...report,violations:report.violations.filter(v=>!moved.has(v.path))};fresh=[];failedCallCleaned=true;for(const k of candidates)this.tainted.delete(k);e.store.event(e.task.id,'recovery_safe',{node:n.key,mode:'quarantine',files:res.moved.map(safeRelativePath),proof:'new regular files only; hash verified; no existing file rollback'});}
+     else if(remaining.length){plan0.why=`${remaining.length} failed-call effect(s) remained outside the safe quarantine set`;cleaned=false;}
     }else plan0.why=res.reason;
    }
    if(!cleaned){
@@ -393,8 +440,13 @@ export class AdaptiveRunner{
   // "insufficient model" and escalate), never retried and never replayed on another provider.
   if(out.error instanceof TaskBlocked){const tb=out.error;if(report.accepted.length)tb.info.effects=true;e.store.event(e.task.id,'node_blocked',{node:n.key,reason:tb.info.reason,effects:!!tb.info.effects});return {fatal:decision.fatal??tb};}
   // A typed stop raised BEFORE the call (resume baseline changed, unsafe scope, budget) is final as it is: it is not a provider failure to be re-interpreted by the reconciliation.
-  if(out.error instanceof StopError&&!(out.error as {failure?:unknown}).failure)return {fatal:decision.fatal??out.error};
-  if(report.accepted.length)return this.reconcileFailedWriter(n,out,report,decision,current,provenance);
+  if(out.error instanceof StopError&&!providerFailed)return {fatal:decision.fatal??out.error};
+  if(out.error instanceof IncompleteWork&&!providerFailed)return {fatal:decision.fatal??out.error};
+  if(failedCallCleaned&&!report.accepted.length&&!report.violations.length&&!decision.fatal){
+   const limit=e.config.scopeViolationNodeRetries;if((n.violationRetries??0)>=limit)return {fatal:new IncompleteWork(`Node ${n.key} failed after a safe stray-file quarantine, but its fresh retry budget (${limit}) is exhausted`)};
+   const hadSession=!!n.sessionId;n.sessionId=undefined;n.status='READY';n.result=undefined;n.attempts=Math.max(0,(n.attempts??1)-1);n.violationRetries=(n.violationRetries??0)+1;e.store.saveNode(e.task.id,n);e.store.event(e.task.id,'fresh_retry',{node:n.key,reason:'failed_call_stray_quarantine',freshSession:true,sessionDropped:hadSession,attempt:n.violationRetries,limit});e.store.event(e.task.id,'node_retry',{node:n.key,class:'failed_call_scope',attempt:n.violationRetries,limit,freshSession:true,sessionDropped:hadSession});return {};
+  }
+  if(report.accepted.length||report.violations.length)return this.reconcileFailedWriter(n,out,report,decision,current,provenance);
   const message=redact(String((out.error as any)?.message??out.error));
   if(out.error instanceof IncompleteWork)return {fatal:out.error};
   const cls=classifyFailure({error:message});
@@ -428,9 +480,12 @@ export class AdaptiveRunner{
   if(verdict.action==='resume'){
    this.ledger.absorb(current,report.accepted,provenance);
    const cr=addCreated(p.adaptive?.created,report.accepted.filter(c=>c.change==='added').map(c=>c.path));
+   const hadSession=!!n.sessionId;n.sessionId=undefined;
    n.recovery={state:'resumed',count:nodeResumes+1,reason:`${failure!.kind}: ${failure!.message}`.slice(0,200),at,files,total,complete,callId:failure!.callId,kind:failure!.kind};n.status='READY';n.attempts=Math.max(0,(n.attempts??1)-1);
    e.store.db.transaction(()=>{save(n);e.store.mergePayload(e.task.id,{adaptive:{...p.adaptive,created:cr.list,...(cr.overflow?{createdOverflow:true}:{})},recovery:{...rec,resumes:(rec.resumes??0)+1,history:[...(rec.history??[]),{node:n.key,at,decision:'resume',failure:failure!.kind,files:total}].slice(-20)}});e.checkpoint({node:n.key,resumed:true},this.ledger.snapshot);})();
-   e.store.event(e.task.id,'node_partial_recovered',{node:n.key,phase,failure:failure!.kind,cleanupVerified:true,files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),total,continuation:n.recovery.count,nodeLimit:e.config.maxNodeResumes,taskResumes:(rec.resumes??0)+1,taskLimit:e.policy().budget.resumes,note:'the original prompt is NOT replayed: the continuation is told which files already exist'});
+   e.store.event(e.task.id,'recovery_safe',{node:n.key,mode:'fresh_retry',files:files.slice(0,50).map(f=>f.path),proof:'partial files are inside the node claim and the provider termination is verified'});
+   e.store.event(e.task.id,'node_partial_recovered',{node:n.key,phase,failure:failure!.kind,cleanupVerified:true,files:files.slice(0,50).map(f=>({path:f.path,change:f.change})),total,continuation:n.recovery.count,freshSession:true,sessionDropped:hadSession,nodeLimit:e.config.maxNodeResumes,taskResumes:(rec.resumes??0)+1,taskLimit:e.policy().budget.resumes,note:'the original prompt is NOT replayed: the continuation starts in a fresh provider session and is told which files already exist'});
+   e.store.event(e.task.id,'fresh_retry',{node:n.key,reason:'failed_call_partial_recovery',freshSession:true,sessionDropped:hadSession,attempt:n.recovery.count});
    return {};
   }
   for(const c of report.accepted)this.quarantine.set(c.path,current[c.path]);

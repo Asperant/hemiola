@@ -33,7 +33,8 @@ add('verification','info','verification');
 add('verification','warning','verification_failure_typed');
 add('verification','error','verification_refused');
 // recovery
-add('recovery','info','node_partial_recovered');
+add('recovery','info','node_partial_recovered','failed_call_diff_inspected','recovery_safe','recovery_quarantine','recovery_restore','fresh_retry');
+add('recovery','warning','recovery_unsafe');
 add('recovery','warning','recovery_paused','node_interrupted');
 add('recovery','error','recovery_blocked','node_partial_unrecoverable');
 // git / files

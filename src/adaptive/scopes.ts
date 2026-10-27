@@ -230,6 +230,8 @@ export type SettleReport={accepted:Change[];deferred:Change[];violations:Violati
 
 export const diffManifests=(a:Manifest,b:Manifest):Change[]=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]!==b[p]).sort().map(p=>({path:p,change:a[p]===undefined?'added' as const:b[p]===undefined?'deleted' as const:'modified' as const}));
 const covers=(c:Claim,path:string)=>{if(c.unsafe)return false;const sc=scopeOf(c);return !!sc&&scopeCovers(sc,path)&&!untrackedPath(c.untracked,path);};
+/** Public ownership predicate for bounded pre-call recovery snapshots. */
+export const claimCovers=(c:Claim,path:string)=>covers(c,path);
 
 /**
  * Accepted project state shared by concurrently running nodes. A global before/after comparison cannot tell WHICH node (or which
