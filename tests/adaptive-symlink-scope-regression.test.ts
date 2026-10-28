@@ -38,10 +38,10 @@ test('exclusive scheduling claims never grant unrelated write authority',()=>{
  assert.equal(claimsOverlap(own,other),true,'exclusive still serialises claims');
  const report=new Ledger({'unrelated.txt':'old'}).settle({'owned/new.txt':'own','unrelated.txt':'tampered'},[{key:'writer',write:true,claims:[own],startedAt:0}],'writer');
  assert.deepEqual(report.accepted,[{path:'owned/new.txt',change:'added'}]);
- assert.deepEqual(report.violations.map(v=>[v.path,v.reason]),[['unrelated.txt','outside_all_claims']]);
+ assert.deepEqual(report.advisory.map(v=>v.path),['unrelated.txt']);assert.equal(report.violations.length,0);
  for(const claim of [{path:'*',exclusive:true,unsafe:true},{path:'owned',exclusive:true,unsafe:true}] satisfies Claim[]){
   const denied=new Ledger({}).settle({'owned/new.txt':'own','unrelated.txt':'tampered'},[{key:'unsafe',write:true,claims:[claim],startedAt:0}],'unsafe');
-  assert.deepEqual(denied.accepted,[]);assert.equal(denied.violations.length,2,'unsafe claims authorize no paths');
+   assert.deepEqual(denied.accepted,[]);assert.equal(denied.advisory.length,2,'unsafe claims authorize no paths; safe effects remain audit-only');
  }
 });
 
@@ -80,13 +80,13 @@ test('internal alias writers serialize on the same file while an independent fil
 });
 
 // H: valid alias scopes still cannot authorize unrelated project files.
-test('out-of-scope writes from an internal alias are BLOCKED and never automatically committed',async t=>{
+test('out-of-scope writes from an internal alias are audited and remain visible to final diff review',async t=>{
  const r=arig(t,{git:true,nodes:[node('writer',{scopes:['alias/f.txt']})],setup:cwd=>{mkdirSync(join(cwd,'real'));symlinkSync('real',join(cwd,'alias'));},
   onNode:(_goal,cwd)=>{writeFileSync(join(cwd,'alias','f.txt'),'allowed');writeFileSync(join(cwd,'input.txt'),'not allowed');}});
  const before=head(r.cwd),{id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(head(r.cwd),before);assert.equal(r.payload(id).commit,undefined);
- assert.deepEqual(r.events(id,'scope_violation')[0].files,[{path:'input.txt',change:'modified'}]);
- assert.equal(r.calls.filter(c=>c.role==='final').length,0);assert.equal(r.statuses(id).writer,'READY');
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(head(r.cwd),before);assert.equal(r.payload(id).commit,null);
+ assert.deepEqual(r.events(id,'scope_audit')[0].files,[{path:'input.txt',change:'modified'}]);
+ assert.equal(r.calls.filter(c=>c.role==='final').length,1);assert.equal(r.statuses(id).writer,'COMPLETED');
 });
 
 test('symlink retargeted while preparing tools is rejected before agent dispatch',async t=>{

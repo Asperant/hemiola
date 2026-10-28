@@ -276,12 +276,16 @@ export class AdaptiveRunner{
   * One settlement against the ledger. Generated output (new files that the accepted .gitignore ignores: compiler/test output, caches, reports) is classified first, absorbed into
   * the accepted state so disk and baseline agree, and remembered (bounded, persisted) so later changes to it are tolerated too. Everything else is judged by the claims.
   */
- private settleLedger(current:Manifest,running:Active[],key:string,provenance:Provenance):SettleReport{
+ private settleLedger(current:Manifest,running:Active[],key:string,provenance:Provenance,recordEffects=true):SettleReport{
   const e=this.env;const snap=this.ledger.snapshot;
   const added=diffManifests(snap,current).filter(c=>c.change==='added'&&!this.ledger.generatedPaths.includes(c.path)).map(c=>c.path);
   const ignored=classifyGenerated(e.root,snap,current,added,this.ledger.generatedPaths.length);
   const report=this.ledger.settle(current,running,key,provenance,ignored);
-  if(report.generated.length){
+  if(recordEffects&&report.advisory.length){
+   this.ledger.absorb(current,report.advisory,provenance);
+   e.store.event(e.task.id,'scope_audit',{node:key,files:report.advisory.slice(0,50).map(x=>({path:safeRelativePath(x.path),change:x.change})),total:report.advisory.length,note:'shared-repository mode records safe out-of-scope source/tool changes for final Git diff review; scope claims remain ownership and scheduling metadata'});
+  }
+  if(recordEffects&&report.generated.length){
    const fresh=this.ledger.absorbGenerated(current,report.generated,provenance);
    if(fresh.length){
     const all=this.ledger.generatedPaths.slice(0,MAX_GENERATED_PATHS);
@@ -294,8 +298,11 @@ export class AdaptiveRunner{
  private checkFailedEffects(n:RNode){
   const e=this.env,current=this.visible(e.manifest());
   const running=(e.store.nodes(e.task.id) as RNode[]).filter(x=>x.status==='RUNNING').map(x=>({key:x.key,write:!x.readOnly,claims:this.claimsOf(x),startedAt:0}));
-  const report=this.settleLedger(current,running,n.key,captureProvenance(e.root,current));
-  if(report.accepted.length||report.violations.length)throw new IncompleteWork(`Failed node ${n.key} has unverified file effects; reconciliation required. No automatic provider replay.`);
+  // This is a pre-settlement inspection invoked by the provider error path. Do not absorb or
+  // baseline the effects here: the pool's post-call settlement must see the same diff and emit
+  // the authoritative audit/recovery event exactly once.
+  const report=this.settleLedger(current,running,n.key,captureProvenance(e.root,current),false);
+  if(report.accepted.length||report.violations.length||report.advisory.length)throw new IncompleteWork(`Failed node ${n.key} has unverified file effects; reconciliation required. No automatic provider replay.`);
  }
  private restoreFailedExisting(n:RNode,fresh:SettleReport['violations'],current:Manifest,running:Active[]):{current:Manifest;report:SettleReport;restored:string[]}|{why:string}{
   const e=this.env,pre=this.preCall.get(n.key);if(!pre?.complete)return {why:'complete pre-call state for out-of-scope files was not captured'};
@@ -317,7 +324,10 @@ export class AdaptiveRunner{
   // Ownership uses the latest validated scope state: the claims the pool captured at start, narrowed by the marker-excluded directories the pre-dispatch inspection found since.
   const byKey=new Map((e.store.nodes(e.task.id) as RNode[]).map(x=>[x.key,x]));
   const settling=running.map(a=>({...a,claims:settlementClaims(a.claims,(a.key===n.key?n:byKey.get(a.key))?.scopes,this.untracked.get(a.key))}));// copies: the pool's entries (locking, conflict detection) are not modified
-  const raw=e.manifest();let current=this.visible(raw);let provenance=captureProvenance(e.root,current);let report=this.settleLedger(current,settling,n.key,provenance);
+  const raw=e.manifest();let current=this.visible(raw);let provenance=captureProvenance(e.root,current);
+  // Keep the accepted pre-call baseline intact until a failed-call recovery decision
+  // proves its effects safe; otherwise restore proof would compare against a mutated hash.
+  let report=this.settleLedger(current,settling,n.key,provenance,out.ok);
   let fresh=report.violations.filter(v=>!this.reported.has(`${v.path}|${current[v.path]??'deleted'}`));
   let failedCallCleaned=false;
   const failureFacts=((out as {error?:unknown}).error as {failure?:FailureFacts}|undefined)?.failure;
@@ -326,6 +336,24 @@ export class AdaptiveRunner{
   if(!out.ok&&providerFailed){
    const failure=failureFacts;
    e.store.event(e.task.id,'failed_call_diff_inspected',{node:n.key,callId:failure?.callId??null,failure:failure?.kind??null,accepted:report.accepted.length,violations:report.violations.length,files:[...report.accepted,...report.violations].slice(0,50).map(x=>({path:x.path,change:x.change})) ,note:'the failed provider call was settled against a fresh post-call filesystem manifest before retry or fallback decisions'});
+   if(report.advisory.length){
+    // A modified pre-existing file may be restored only with the bounded pre-call proof
+    // captured for this writer. New safe files (or any residual advisory after restore)
+    // remain fail-closed: shared-repo mode never guesses ownership or rolls them back.
+    const existing=report.advisory.filter(v=>v.change==='modified');
+    if(existing.length){
+     const restored=this.restoreFailedExisting(n,existing,current,running);
+     if('restored' in restored){
+      e.store.event(e.task.id,'recovery_safe',{node:n.key,mode:'restore',files:restored.restored.map(safeRelativePath),proof:'pre-call hash/content, unique ownership, and no concurrent writer'});
+      e.store.event(e.task.id,'recovery_restore',{node:n.key,files:restored.restored.map(safeRelativePath),note:'existing out-of-scope files were restored only from a verified pre-call snapshot'});
+      current=this.visible(restored.current);provenance=captureProvenance(e.root,current);report=restored.report;
+     }else e.store.event(e.task.id,'recovery_unsafe',{node:n.key,mode:'restore',reason:restored.why});
+    }
+    if(report.advisory.length){
+     e.store.event(e.task.id,'recovery_unsafe',{node:n.key,mode:'shared_repo_failed_call',reason:'the failed call changed safe out-of-scope files; ownership is not proven and no rollback is attempted'});
+     return {fatal:new IncompleteWork(`Failed node ${n.key} changed files outside its claims; shared-repository ownership is ambiguous, so the task remains blocked without rollback`)};
+    }
+   }
    if(fresh.some(v=>v.change==='modified')){
     const restored=this.restoreFailedExisting(n,fresh,current,running);
     if('restored' in restored){

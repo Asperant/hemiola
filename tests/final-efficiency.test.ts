@@ -34,7 +34,7 @@ test('D1 batch istemi DEĞİŞMEDİ (geriye dönük uyumluluk)',async t=>{
  const {harness}=await import('./hardening-helpers.js');
  const h=harness(t,{});const id=h.store.submit('Inspect a',h.cwd);const task=h.store.get(id)!;
  const p=h.coordinator.nodePrompt(task,{key:'a',goal:'Inspect a',scopes:['a'],readOnly:true,dependsOn:[]},[],'',false);
- assert.ok(p.startsWith('Work in the actual cwd '));assert.match(p,/Original user request:\nInspect a\nSubtask:\nInspect a\nCompleted prerequisite results:/);assert.doesNotMatch(p,/Efficiency rules/);
+ assert.ok(p.startsWith('Work in the actual canonical cwd '));assert.match(p,/Original user request:\nInspect a\nSubtask:\nInspect a\nCompleted prerequisite results:/);assert.doesNotMatch(p,/Efficiency rules/);
 });
 
 // ── D2: verification output in the final prompt ───────────────────────────────────────────────────────────

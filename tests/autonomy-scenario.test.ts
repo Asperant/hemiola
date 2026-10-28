@@ -152,7 +152,7 @@ test('SC8 interrupted worker: agents were running when the process died — BLOC
  await r.coordinator.tick();assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
  const goals=r.calls.filter(c=>c.role==='node').map(c=>tagOf(c.prompt.split('Subtask:\n')[1]?.split('\n')[0]??''));assert.ok(!goals.includes('core_io')&&!goals.includes('core_checks'),'completed nodes were not re-run: '+goals.join(','));assert.ok(goals.includes('core_report'));
 });
-test('SC9 concurrent overlapping-scope writers are serialised (never together); a writer that strays into another node’s files is caught — BLOCKED, no commit, files untouched by the orchestrator',async t=>{
+test('SC9 concurrent overlapping-scope writers are serialised; a safe stray is audited for final diff review',async t=>{
  const overlap=[planNode('core_io',['sensor_audit']),planNode('core_checks',['sensor_audit/checks.py','sensor_audit/stats.py']),planNode('docs',['README.md','docs'])];
  let running=0,overlapSeen=false;
  const r=base(t,{nodes:overlap,planTexts:[plan(overlap)],manual:false,delay:40,nodeCall:async(g)=>{const tag=tagOf(g);if(tag==='core_io'||tag==='core_checks'){running++;if(running>1)overlapSeen=true;await sleep(5);running--;}}});
@@ -161,7 +161,7 @@ test('SC9 concurrent overlapping-scope writers are serialised (never together); 
  const stray=[planNode('core_checks',['sensor_audit/checks.py','sensor_audit/stats.py']),planNode('docs',['README.md','docs'])];
  const s=base(t,{nodes:stray,planTexts:[plan(stray,{checks:[]})],delay:30,onNode:(g,cwd)=>{const tag=tagOf(g);writeNode(tag,cwd);if(tag==='docs')w(cwd,'sensor_audit/debug_dump.py','# not mine\n');}});
  const head=git(s.cwd,'rev-parse','HEAD');const sr=s.run('Build');await sr.done;
- assert.equal(s.store.get(sr.id)!.status,'BLOCKED',s.payload(sr.id).error);assert.ok(s.events(sr.id,'scope_violation').length>=1);assert.equal(git(s.cwd,'rev-parse','HEAD'),head);assert.equal(calls(s,'final'),0);assert.ok(existsSync(join(s.cwd,'sensor_audit/debug_dump.py')),'never deleted by the orchestrator');void id;
+ assert.equal(s.store.get(sr.id)!.status,'COMPLETED',s.payload(sr.id).error);assert.equal(s.events(sr.id,'scope_violation').length,0);assert.ok(s.events(sr.id,'scope_audit').length>=1);assert.equal(git(s.cwd,'rev-parse','HEAD'),head,'safe side effects remain for final diff review when no validated commit is available');assert.ok(existsSync(join(s.cwd,'sensor_audit/debug_dump.py')),'never deleted by the orchestrator');void id;
 });
 test('SC10 the whole scenario under a hard call budget: the exact minimum for six nodes completes; one call less stops BEFORE the last dispatch with finished work preserved',async t=>{
  const need=1+6+1;// plan + six nodes + final report

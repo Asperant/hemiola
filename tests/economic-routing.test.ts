@@ -248,7 +248,7 @@ test('M4 STOP during an economically routed planning call still terminates it, r
 test('M5 scope protection is intact and a scope violation is classified "scope": it never buys a stronger model',async t=>{
  const r=arig(t,{caps:[codex],nodes:[node('a',{complexity:2,scopes:['a.txt']})],onNode:(_goal,cwd)=>{writeFileSync(join(cwd,'outside.txt'),'x');}});
  const {id,done}=r.run('Implement the module');await done;
- assert.notEqual(r.store.get(id)!.status,'COMPLETED');assert.equal(r.events(id,'escalation').length,0,'no escalation event');
- assert.ok(r.store.events(id).some((e:any)=>e.type==='scope_violation'),'the violation is recorded');
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.events(id,'escalation').length,0,'no escalation event');
+ assert.ok(r.store.events(id).some((e:any)=>e.type==='scope_audit'),'the safe side effect is recorded for final diff review');
  assert.ok(r.started.every(s=>s.model!=='gpt-6-astra'),'no call used the strongest model: '+r.started.map(s=>s.model).join());
 });

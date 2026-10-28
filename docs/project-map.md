@@ -4,7 +4,7 @@ Personal Linux CLI/service orchestration using pinned Claw 7.12.0 sessions, Clau
 
 ## Active flow
 
-`src/cli.ts` submits the prompt and canonical cwd to `src/queue/task-store.ts`. `src/service.ts` owns the durable worker loop. `src/coordinator.ts` creates one private task workspace, plans a DAG, selects providers, obtains project locks, schedules independent nodes, checkpoints results, runs verification inside that workspace, merges only the validated claim-authorized diff into the canonical repo, commits locally and produces the requested final response. Unknown quota remains distinct from exhausted quota. Waiting tasks remain durable.
+`src/cli.ts` submits the prompt and actual cwd to `src/queue/task-store.ts`. `src/service.ts` owns the durable worker loop. `src/coordinator.ts` plans a DAG, selects providers, obtains project locks, schedules independent nodes, checkpoints results, runs verification, commits eligible task changes locally and produces the requested final response. Unknown quota remains distinct from exhausted quota. Waiting tasks remain durable.
 
 | Area | Files | Responsibility |
 | --- | --- | --- |
@@ -32,4 +32,4 @@ Provider permission/session changes require real CLI/source verification and a h
 
 Project-specific architecture, risks and scenarios belong in these `docs/` files. A reusable lesson worth proposing to project memory is to keep fault-injection evidence separate from real provider evidence and distinguish unknown quota from exhaustion. No project memory files were modified.
 
-Stable boot: the systemd unit runs `~/.local/lib/ai-orchestrator/launcher.mjs` from that stable directory; standalone `boot-recovery.mjs` restores a missing source before loading the app. Default configPath is included in update backups. Real `model-capabilities.json` verifies discovered model/effort routing for all three providers. Batch-union manifest checks reject out-of-scope writes; individual agent ownership remains cooperative.
+Stable boot: the systemd unit runs `~/.local/lib/ai-orchestrator/launcher.mjs` from that stable directory; standalone `boot-recovery.mjs` restores a missing source before loading the app. Default configPath is included in update backups. Real `model-capabilities.json` verifies discovered model/effort routing for all three providers. Shared-repository manifests audit safe out-of-scope writes for final Git diff review; claims remain cooperative ownership/scheduling metadata. Protected paths, credentials, traversal and `.git` control files remain fail-closed.

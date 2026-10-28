@@ -8,9 +8,9 @@ const w=(cwd:string,file:string,text='x\n')=>{mkdirSync(join(cwd,file,'..'),{rec
 const req=(files:string[],problem='verification found a cross-artifact defect in an existing owned file')=>`done\nREPAIR_REQUEST: ${JSON.stringify({files,problem})}`;
 const starts=(r:ReturnType<typeof arig>,goal:string)=>r.started.filter(x=>x.goal===goal).length;
 
-test('existing out-of-scope modification remains fail-closed and is never rolled back',async t=>{
+test('existing out-of-scope modification is audited and is never rolled back',async t=>{
  const r=arig(t,{setup:cwd=>w(cwd,'src/analyze.ts','BUG\n'),nodes:[node('impl',{goal:'implement analyze',scopes:['src/analyze.ts']}),node('tests',{goal:'write the tests',scopes:['tests'],dependsOn:['impl']})],onNode:(g,cwd)=>{if(g==='implement analyze')w(cwd,'src/analyze.ts','BUG\n');if(g==='write the tests'){w(cwd,'tests/a.test.ts');w(cwd,'src/analyze.ts','changed outside ownership\n');}}});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.events(id,'scope_violation')[0].recovery,'blocked');assert.equal(readFileSync(join(r.cwd,'src/analyze.ts'),'utf8'),'changed outside ownership\n');
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.events(id,'scope_violation').length,0);assert.equal(r.events(id,'scope_audit').length>=1,true);assert.equal(readFileSync(join(r.cwd,'src/analyze.ts'),'utf8'),'changed outside ownership\n');
 });
 
 test('completed canonical owner is reopened once, requester waits, and no repair node overlaps the owner scope',async t=>{

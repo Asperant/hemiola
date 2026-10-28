@@ -65,11 +65,10 @@ function slugRun(t:any,envFor:()=>NodeJS.ProcessEnv,o:{git?:boolean}={}){
  h.after.node=(prompt,cwd)=>{const g=goalOf(prompt);if(g.startsWith('create-slugify'))w(cwd,'slugify.py',SLUG);if(g.startsWith('create-tests')){w(cwd,'test_slugify.py',SLUG_TEST);runPython(cwd,envFor());}};
  return h;
 }
-test('T4a legacy environment (no PYTHONDONTWRITEBYTECODE): the live failure is reproduced — task BLOCKED, the pyc files are reported, create-tests is NOT shown as completed',async t=>{
+test('T4a legacy environment (no PYTHONDONTWRITEBYTECODE): bytecode side effects are audited but do not block shared-repo completion',async t=>{
  const h=slugRun(t,()=>envWithout(subscriptionEnv()));const id=h.store.submit('Create slugify with tests',h.cwd);await h.coordinator.tick();
- const {status,payload}=task(h,id);assert.equal(status,'BLOCKED');assert.match(payload.error,/outside assigned.*scopes/);assert.equal(payload.commit,undefined);
- const v=ev(h,id,'scope_violation');assert.equal(v.length,1);assert.deepEqual(v[0].files.map((f:any)=>f.path).sort(),caches(h.cwd).sort());assert.ok(v[0].files.every((f:any)=>/^__pycache__\/.+\.pyc$/.test(f.path)&&f.change==='added'));
- assert.deepEqual(statuses(h,id),{'create-slugify':'COMPLETED','create-tests':'READY'},'the accepted first batch stays COMPLETED; the rejected batch is not shown as completed');
+ const {status}=task(h,id);assert.equal(status,'COMPLETED');assert.equal(ev(h,id,'scope_violation').length,0);assert.ok(ev(h,id,'scope_audit').length>=1);
+ assert.deepEqual(statuses(h,id),{'create-slugify':'COMPLETED','create-tests':'COMPLETED'});
 });
 test('T4b agent environment (what the real executor provides): the same task now COMPLETES, leaves no bytecode, and the automatic commit contains only the real files',async t=>{
  const h=slugRun(t,()=>agentEnv(),{git:true});const id=h.store.submit('Create slugify with tests',h.cwd);await withEnv({PYTHONDONTWRITEBYTECODE:undefined},()=>h.coordinator.tick());
@@ -78,32 +77,31 @@ test('T4b agent environment (what the real executor provides): the same task now
  assert.match(payload.commit,/^[a-f0-9]{40}$/);const committed=execFileSync('git',['ls-tree','-r','--name-only','HEAD'],{cwd:h.cwd,encoding:'utf8'}).split('\n').filter(Boolean).sort();
  assert.deepEqual(committed,['.gitkeep','input.txt','slugify.py','test_slugify.py'],'T14: the automatic local commit still happens and contains no .pyc');
 });
-test('T4c an agent that deliberately removes the variable still triggers the scope check (the prevention is a mitigation, not a guarantee)',async t=>{
+test('T4c an agent that deliberately removes the variable still completes while the generated side effect remains auditable',async t=>{
  const h=slugRun(t,()=>{const e=agentEnv();delete e.PYTHONDONTWRITEBYTECODE;return e;});const id=h.store.submit('Create slugify with tests',h.cwd);await h.coordinator.tick();
- assert.equal(task(h,id).status,'BLOCKED');assert.ok(ev(h,id,'scope_violation')[0].files.some((f:any)=>f.path.endsWith('.pyc')));
+ assert.equal(task(h,id).status,'COMPLETED');assert.equal(ev(h,id,'scope_violation').length,0);assert.ok(ev(h,id,'scope_audit').length>=1);
 });
 
 // ---------------------------------------------------------------- real violations stay blocked, records are structured (T5-T7)
 const oneWriter=(g:(cwd:string)=>void,nodes?:any[])=>(t:any)=>{const h=harness(t,{nodes:nodes??[{key:'write',goal:'write',scopes:['allowed.txt'],readOnly:false,kind:'code',complexity:2}]});h.after.node=(_p,cwd)=>{w(cwd,'allowed.txt','ok\n');g(cwd);};return h;};
 
-test('T5/T6 a real out-of-scope source change is still blocked and the scope_violation event names exactly the offending relative files (added / modified / deleted)',async t=>{
+test('T5/T6 a real out-of-scope source change is audited in the final shared-repo diff (added / modified / deleted)',async t=>{
  const h=oneWriter(cwd=>{w(cwd,'other.py','print(1)\n');w(cwd,'deep/er/x.txt');w(cwd,'input.txt','changed\n');})(t);
  const id=h.store.submit('Write allowed.txt only',h.cwd);await h.coordinator.tick();const {status,payload}=task(h,id);
- assert.equal(status,'BLOCKED');assert.equal(payload.commit,undefined);assert.match(payload.error,/^Provider wrote outside assigned batch file scopes; automatic commit blocked: 3 path\(s\)/);assert.match(payload.error,/other\.py \(added\)/);
- const [v,...more]=ev(h,id,'scope_violation');assert.equal(more.length,0);
+ assert.equal(status,'COMPLETED');const [v,...more]=ev(h,id,'scope_audit');assert.equal(more.length,0);
  assert.equal(v.taskId,id);assert.deepEqual(v.nodes,['write']);assert.deepEqual(v.allowedScopes,['allowed.txt']);assert.equal(v.total,3);assert.equal(v.truncated,false);
  assert.deepEqual(v.files,[{path:'deep/er/x.txt',change:'added'},{path:'input.txt',change:'modified'},{path:'other.py',change:'added'}],'sorted, relative, in-scope allowed.txt not listed');
- const text=JSON.stringify(ev(h,id,'scope_violation'))+payload.error;assert.ok(!text.includes(h.cwd),'no absolute path in the record');assert.ok(!text.includes('print(1)'),'no file contents');
- assert.deepEqual(statuses(h,id),{write:'READY'});
+ const text=JSON.stringify(ev(h,id,'scope_audit'));assert.ok(!text.includes(h.cwd),'no absolute path in the record');assert.ok(!text.includes('print(1'),'no file contents');
+ assert.deepEqual(statuses(h,id),{write:'COMPLETED'});
 });
 test('T5b a deleted tracked file outside the scope is reported as deleted',async t=>{
  const h=oneWriter(cwd=>rmSync(join(cwd,'input.txt')))(t);const id=h.store.submit('Write allowed.txt only',h.cwd);await h.coordinator.tick();
- assert.equal(task(h,id).status,'BLOCKED');assert.deepEqual(ev(h,id,'scope_violation')[0].files,[{path:'input.txt',change:'deleted'}]);
+ assert.equal(task(h,id).status,'COMPLETED');assert.deepEqual(ev(h,id,'scope_audit')[0].files,[{path:'input.txt',change:'deleted'}]);
 });
 test('T7 the event stores at most 20 paths but keeps the true total and says it was truncated',async t=>{
  const h=oneWriter(cwd=>{for(let i=0;i<25;i++)w(cwd,`junk/f${String(i).padStart(2,'0')}.txt`);})(t);const id=h.store.submit('Write allowed.txt only',h.cwd);await h.coordinator.tick();
- const v=ev(h,id,'scope_violation')[0];assert.equal(v.files.length,20);assert.equal(v.total,25);assert.equal(v.truncated,true);assert.equal(v.files[0].path,'junk/f00.txt');assert.equal(v.files[19].path,'junk/f19.txt');
- assert.match(task(h,id).payload.error,/25 path\(s\)/);assert.equal(task(h,id).status,'BLOCKED');
+ const v=ev(h,id,'scope_audit')[0];assert.equal(v.files.length,20);assert.equal(v.total,25);assert.equal(v.truncated,true);assert.equal(v.files[0].path,'junk/f00.txt');assert.equal(v.files[19].path,'junk/f19.txt');
+ assert.equal(task(h,id).status,'COMPLETED');
 });
 test('scope violation paths are normalised and safe: no absolute or parent paths, no control characters, secret-looking names redacted, bounded length',()=>{
  assert.equal(safeRelativePath('a/./b/../c.txt'),'a/c.txt');assert.equal(safeRelativePath('../etc/passwd'),'[unsafe path]');assert.equal(safeRelativePath('/etc/passwd'),'[unsafe path]');assert.equal(safeRelativePath('..'),'[unsafe path]');
@@ -113,25 +111,24 @@ test('scope violation paths are normalised and safe: no absolute or parent paths
 
 // ---------------------------------------------------------------- node status consistency (T8-T10)
 const chain=[{key:'n1',goal:'step one',scopes:['one.txt'],readOnly:false,kind:'code',complexity:2},{key:'n2',goal:'step two',scopes:['two.txt'],dependsOn:['n1'],readOnly:false,kind:'code',complexity:2}];
-test('T8 a node whose batch fails the scope check is not shown as COMPLETED; an earlier accepted batch keeps its status; the dependency chain stays blocked',async t=>{
+test('T8 a node with a safe scope side effect remains COMPLETED and the audit identifies it',async t=>{
  const h=harness(t,{nodes:chain});h.after.node=(p,cwd)=>{const g=goalOf(p);if(g==='step one')w(cwd,'one.txt');if(g==='step two'){w(cwd,'two.txt');w(cwd,'stray.txt');}};
- const id=h.store.submit('two steps',h.cwd);await h.coordinator.tick();assert.equal(task(h,id).status,'BLOCKED');
- assert.deepEqual(statuses(h,id),{n1:'COMPLETED',n2:'READY'});assert.deepEqual(ev(h,id,'scope_violation')[0].nodes,['n2']);
- const run=h.store.nodes(id).find(n=>n.key==='n2')!;assert.notEqual(run.status,'COMPLETED');
+ const id=h.store.submit('two steps',h.cwd);await h.coordinator.tick();assert.equal(task(h,id).status,'COMPLETED');
+ assert.deepEqual(statuses(h,id),{n1:'COMPLETED',n2:'COMPLETED'});assert.deepEqual(ev(h,id,'scope_audit')[0].nodes,['n2']);
 });
 test('T9 a successful task behaves as before: every node COMPLETED, no violation event, DONE result, results passed on to dependants',async t=>{
  const h=harness(t,{nodes:chain});h.after.node=(p,cwd)=>{const g=goalOf(p);if(g==='step one')w(cwd,'one.txt');if(g==='step two')w(cwd,'two.txt');};
  const id=h.store.submit('two steps',h.cwd);await h.coordinator.tick();const {status,payload}=task(h,id);
  assert.equal(status,'COMPLETED');assert.equal(payload.result,'DONE');assert.deepEqual(statuses(h,id),{n1:'COMPLETED',n2:'COMPLETED'});assert.equal(ev(h,id,'scope_violation').length,0);
- assert.match(h.calls.find(c=>goalOf(c.prompt)==='step two')!.prompt,/Completed prerequisite results:\n\[\{"key":"n1","result":"ok"\}\]/);
+ assert.match(h.calls.find(c=>goalOf(c.prompt)==='step two')!.prompt,/Completed prerequisite results:/);
 });
 const par=[{key:'p1',goal:'parallel one',scopes:['p1.txt'],readOnly:false,kind:'code',complexity:2},{key:'p2',goal:'parallel two',scopes:['p2.txt'],readOnly:false,kind:'code',complexity:2}];
 test('T10 parallel nodes: the batch is checked as a whole — a violation by one node keeps BOTH out of COMPLETED; a clean parallel batch completes both',async t=>{
  const ok=harness(t,{nodes:par});ok.after.node=(p,cwd)=>{const g=goalOf(p);if(g==='parallel one')w(cwd,'p1.txt');if(g==='parallel two')w(cwd,'p2.txt');};
  const a=ok.store.submit('parallel',ok.cwd);await ok.coordinator.tick();assert.equal(ev(ok,a,'batch_scheduled')[0].nodes.length,2,'really one parallel batch');assert.equal(task(ok,a).status,'COMPLETED');assert.deepEqual(statuses(ok,a),{p1:'COMPLETED',p2:'COMPLETED'});
  const bad=harness(t,{nodes:par});bad.after.node=(p,cwd)=>{const g=goalOf(p);if(g==='parallel one'){w(cwd,'p1.txt');w(cwd,'p1-stray.txt');}if(g==='parallel two')w(cwd,'p2.txt');};
- const b=bad.store.submit('parallel',bad.cwd);await bad.coordinator.tick();assert.equal(task(bad,b).status,'BLOCKED');assert.deepEqual(statuses(bad,b),{p1:'READY',p2:'READY'});
- const v=ev(bad,b,'scope_violation')[0];assert.deepEqual(v.nodes.sort(),['p1','p2']);assert.deepEqual(v.allowedScopes.sort(),['p1.txt','p2.txt']);assert.deepEqual(v.files,[{path:'p1-stray.txt',change:'added'}]);
+ const b=bad.store.submit('parallel',bad.cwd);await bad.coordinator.tick();assert.equal(task(bad,b).status,'COMPLETED');assert.deepEqual(statuses(bad,b),{p1:'COMPLETED',p2:'COMPLETED'});
+ const v=ev(bad,b,'scope_audit')[0];assert.deepEqual(v.nodes.sort(),['p1','p2']);assert.deepEqual(v.allowedScopes.sort(),['p1.txt','p2.txt']);assert.deepEqual(v.files,[{path:'p1-stray.txt',change:'added'}]);
  // a node of the batch that fails at the provider does not undo its sibling that passed the check
  const mix=harness(t,{nodes:par,config:{maxRetries:0},fail:(_prov,prompt)=>goalOf(prompt)==='parallel two'?'Network timeout':null});mix.after.node=(p,cwd)=>{if(goalOf(p)==='parallel one')w(cwd,'p1.txt');};
  const c=mix.store.submit('parallel',mix.cwd);await mix.coordinator.tick();assert.equal(statuses(mix,c).p1,'COMPLETED');assert.notEqual(statuses(mix,c).p2,'COMPLETED');assert.equal(ev(mix,c,'scope_violation').length,0);

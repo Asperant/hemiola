@@ -128,11 +128,11 @@ test('RS6 injection: unsafe scopes stay rejected — traversal, absolute, protec
   assert.equal(log.length,0,'no node ran: '+bad);assert.equal(head(r.cwd),before);assert.equal(existsSync(join(r.cwd,'telemetry_audit')),false);
  }
 });
-test('RS7 the canonicalized scope is exactly the directory: it does not authorise a sibling directory or a parent',async t=>{
+test('RS7 the canonicalized scope remains scheduling metadata; a safe sibling artifact is audited',async t=>{
  const log:string[]=[],writes=new Map<string,number>();
  const stray=agents(log,writes,{firstOutcome:'ok'});
  const r=mk(t,{planTexts:[plan(['telemetry_audit/**']),plan(['telemetry_audit/**'])],checks:[],nodeCall:async(g,input)=>{await stray.nodeCall(g,input);if(/Implement the standard-library/.test(g)){mkdirSync(join(input.cwd,'telemetry_audit_extra'),{recursive:true});writeFileSync(join(input.cwd,'telemetry_audit_extra/x.py'),'# sibling dir with the same prefix\n');}}});
  const run=r.run(PROMPT);await run.done;const id=run.id;
- assert.equal(r.store.get(id)!.status,'BLOCKED',r.payload(id).error);assert.ok(r.events(id,'scope_violation').length>=1,'a write outside the directory is a violation');assert.ok(existsSync(join(r.cwd,'telemetry_audit_extra/x.py')),'never deleted by the orchestrator');
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.ok(r.events(id,'scope_audit').length>=1,'a safe write outside the directory is audited');assert.equal(r.events(id,'scope_violation').length,0);assert.ok(existsSync(join(r.cwd,'telemetry_audit_extra/x.py')),'never deleted by the orchestrator');
 });
 void lstatSync;void node;

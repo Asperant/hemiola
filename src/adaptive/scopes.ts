@@ -226,7 +226,7 @@ export function captureProvenance(root:string,manifest:Manifest):Provenance{
 }
 export type Change={path:string;change:'added'|'modified'|'deleted'};
 export type Violation=Change&{/** nodes that could have produced the change; empty = no running node's claim covers it */candidates:string[];reason:'outside_all_claims'|'read_only_node'|'cross_scope_move'|'ambiguous_move'|'ambiguous_owner'};
-export type SettleReport={accepted:Change[];deferred:Change[];violations:Violation[];ambiguous:boolean;/** generated output (see generated.ts): tolerated, owned by nobody, never a violation */generated:Change[]};
+export type SettleReport={accepted:Change[];deferred:Change[];violations:Violation[];/** Safe out-of-scope changes are recorded for audit and final diff review, but do not act as a filesystem allowlist failure. */advisory:Violation[];ambiguous:boolean;/** generated output (see generated.ts): tolerated, owned by nobody, never a violation */generated:Change[]};
 
 export const diffManifests=(a:Manifest,b:Manifest):Change[]=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]!==b[p]).sort().map(p=>({path:p,change:a[p]===undefined?'added' as const:b[p]===undefined?'deleted' as const:'modified' as const}));
 const covers=(c:Claim,path:string)=>{if(c.unsafe)return false;const sc=scopeOf(c);return !!sc&&scopeCovers(sc,path)&&!untrackedPath(c.untracked,path);};
@@ -257,7 +257,7 @@ export class Ledger{
  }
  /** `running` includes the node that is settling. `settling` = that node's key. */
  settle(current:Manifest,running:Active[],settling:string,provenance:Provenance={},ignoredAdded:ReadonlySet<string>=new Set()):SettleReport{
-  const report:SettleReport={accepted:[],deferred:[],violations:[],ambiguous:false,generated:[]};
+  const report:SettleReport={accepted:[],deferred:[],violations:[],advisory:[],ambiguous:false,generated:[]};
   const all=diffManifests(this.base,current);const writers=running.filter(a=>a.write);
   // generated output is nobody's work and nobody's violation: NEW files the caller proved ignored by the accepted .gitignore, and later changes to files already tolerated that way
   const changes:Change[]=[];for(const ch of all){if(this.generated.has(ch.path)||(ch.change==='added'&&ignoredAdded.has(ch.path)))report.generated.push(ch);else changes.push(ch);}
@@ -274,11 +274,16 @@ export class Ledger{
    if(this.base[d.path]!==current[a.path])continue;
    mark(d.path,'ambiguous_move');mark(a.path,'ambiguous_move');
   }
+  const issue=(ch:Change,candidates:string[],reason:Violation['reason'])=>{
+   // A shared repository deliberately does not treat every harmless source/tool side effect as an OS-level write violation.
+   // Protected paths, cross-scope moves and actual writer overlap remain fail-closed.
+   if(reason==='outside_all_claims'&&!hardProtectedPath(ch.path))report.advisory.push({...ch,candidates,reason});else report.violations.push({...ch,candidates,reason});
+  };
   for(const ch of changes){
    const o=owners.get(ch.path)!;const candidates=writers.map(w=>w.key);
-   const moveReason=moveReasons.get(ch.path);if(moveReason){report.violations.push({...ch,candidates:[...new Set([...o.map(x=>x.key),settling])],reason:moveReason});continue;}
-   if(o.length===0){const readers=running.filter(a=>!a.write&&a.claims.some(c=>covers(c,ch.path))).map(a=>a.key);report.violations.push({...ch,candidates:readers.length?readers:candidates,reason:readers.length?'read_only_node':'outside_all_claims'});continue;}
-   if(o.length>1){report.violations.push({...ch,candidates:o.map(x=>x.key),reason:'ambiguous_owner'});continue;}
+   const moveReason=moveReasons.get(ch.path);if(moveReason){issue(ch,[...new Set([...o.map(x=>x.key),settling])],moveReason);continue;}
+   if(o.length===0){const readers=running.filter(a=>!a.write&&a.claims.some(c=>covers(c,ch.path))).map(a=>a.key);issue(ch,readers.length?readers:candidates,readers.length?'read_only_node':'outside_all_claims');continue;}
+   if(o.length>1){issue(ch,o.map(x=>x.key),'ambiguous_owner');continue;}
    if(o[0]!.key===settling)report.accepted.push(ch);else report.deferred.push(ch);
   }
   report.ambiguous=report.violations.some(v=>v.reason!=='read_only_node'||v.candidates.length!==1)&&running.length>1;
@@ -288,5 +293,14 @@ export class Ledger{
  absorb(current:Manifest,accepted:Change[],provenance:Provenance={}){const next={...this.base},identities={...this.provenance};for(const c of accepted){delete identities[c.path];if(c.change==='deleted')delete next[c.path];else{next[c.path]=current[c.path]!;if(provenance[c.path])identities[c.path]=provenance[c.path]!;}}this.base=next;this.provenance=identities;}
  /** Re-bases onto a verified-clean state (e.g. after the user resolved a violation). */
  reset(m:Manifest,provenance:Provenance={}){this.base={...m};this.provenance={...provenance};}
+}
+
+/** Paths that remain hard boundaries even in the shared-repository model. */
+export function hardProtectedPath(path:string):boolean{
+ const parts=path.split('/').filter(Boolean);
+ if(!parts.length||parts.some(p=>p==='.'||p==='..')||parts.includes('.git'))return true;
+ const protectedDirs=new Set(['.ssh','.gnupg','.aws','.gemini','.codex','.claude','credentials','secrets']);
+ if(parts.slice(0,-1).some(p=>protectedDirs.has(p.toLowerCase())))return true;
+ return /^(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|.*\.(?:pem|key|p12|pfx|kdbx|jks|keystore|gpg|asc))$/i.test(parts.at(-1)!);
 }
 export const listTree=(root:string):string[]=>{const out:string[]=[];const walk=(d:string,rel:string)=>{for(const e of readdirSync(d,{withFileTypes:true})){const r=rel?rel+'/'+e.name:e.name;if(e.isDirectory())walk(join(d,e.name),r);else out.push(r);}};walk(root,'');return out;};

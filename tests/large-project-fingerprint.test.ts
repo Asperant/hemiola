@@ -125,11 +125,11 @@ test('L10 okunamayan korunan dosya → BLOCKED (sessiz atlama yok)',async t=>{
 
 // 6 ── unauthorized changes and concurrent-agent protection still work in a large project ──────────────────────
 const bulky=(cwd:string)=>{for(let i=0;i<20;i++)venv(cwd,`.qa-venvs/e${i}`,60);put(cwd,'dist/p.whl','w');put(cwd,'quality/e.json','{}');put(cwd,'docs/ARCH.md','d');};// 1 200+ files, over the test limit below
-test('L6 büyük projede görev çalışır (sanal ortamlar dışlandığı için); kapsam dışı yazma YİNE BLOCKED; parmak izi kapsamı olay olarak kaydedilir',async t=>{
+test('L6 büyük projede görev çalışır (sanal ortamlar dışlandığı için); kapsam dışı güvenli yazma audit edilir',async t=>{
  const r=arig(t,{nodes:[node('a',{scopes:['a.txt']})],config:{fingerprintMaxFiles:200},setup:bulky,onNode:(goal,cwd)=>{writeFileSync(join(cwd,'dist/p.whl'),'TAMPERED');writeFileSync(join(cwd,'a.txt'),'ok');}});
  const {id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED','a write into a protected, out-of-scope file (dist/p.whl) is detected');
- const v=r.events(id,'scope_violation');assert.ok(v.length>=1,'scope_violation recorded');assert.ok(JSON.stringify(v).includes('dist/p.whl'));
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
+ const v=r.events(id,'scope_audit');assert.ok(v.length>=1,'scope_audit recorded');assert.ok(JSON.stringify(v).includes('dist/p.whl'));
  const sc=r.events(id,'project_fingerprint_scope')[0];assert.ok(sc,'fingerprint scope recorded');assert.equal(sc.excludedTotal,20);assert.ok(sc.excluded.every((x:any)=>x.kind==='virtualenv'));assert.equal(sc.limits.maxFiles,200);
 });
 test('L6 aynı büyük projede temiz görev COMPLETED olur ve eşzamanlı ajan çakışması korumaları sürer (aynı dosya sıralanır)',async t=>{

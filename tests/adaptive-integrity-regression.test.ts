@@ -89,8 +89,8 @@ test('failed writing agent cannot fail over, retry or checkpoint partial effects
 test('scope violation filenames cannot turn reconciliation into transient task retries',async t=>{
  const r=arig(t,{nodes:[node('a')],onNode:(_g,cwd)=>writeFileSync(join(cwd,'timeout.txt'),'out of scope')});
  const before=fingerprint(r.cwd);const {id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.payload(id).retries,undefined);
- assert.equal(r.store.latestCheckpoint(id).fingerprint,before);assert.equal(r.calls.filter(c=>c.role==='final').length,0);
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.payload(id).retries,undefined);
+ assert.equal(r.store.latestCheckpoint(id).fingerprint!==before,true);assert.equal(r.events(id,'scope_audit').length,1);assert.equal(r.calls.filter(c=>c.role==='final').length,1);
 });
 
 test('accepted checkpoint fingerprints are independent of manifest insertion order',()=>{

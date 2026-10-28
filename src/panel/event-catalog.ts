@@ -33,7 +33,7 @@ add('verification','info','verification');
 add('verification','warning','verification_failure_typed');
 add('verification','error','verification_refused');
 // recovery
-add('recovery','info','node_partial_recovered','failed_call_diff_inspected','recovery_safe','recovery_quarantine','recovery_restore','fresh_retry');
+add('recovery','info','node_partial_recovered','failed_call_diff_inspected','recovery_safe','recovery_quarantine','recovery_restore','fresh_retry','fresh_session_required');
 add('recovery','warning','recovery_unsafe');
 add('recovery','warning','recovery_paused','node_interrupted');
 add('recovery','error','recovery_blocked','node_partial_unrecoverable');
@@ -43,6 +43,7 @@ add('git','warning','commit_withheld','git_untrusted','file_snapshot_unavailable
 // security
 add('security','info','worker_sandbox','worker_containment');
 add('security','warning','scope_untracked_areas','scope_violation_cleanup','scope_violation_cleanup_failed');
+add('security','info','scope_audit');
 add('git','info','generated_output');
 add('recovery','info','node_repair_requested');
 add('recovery','info','node_repair_redirected');

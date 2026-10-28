@@ -30,7 +30,7 @@ test('a manifest in a sub-directory closes to the lockfile NEXT TO it only; a lo
  const ok=arig(t,{nodes:[node('pkg',{scopes:['web/package.json']})],onNode:(g,cwd)=>{w(cwd,'web/package.json','{}\n');w(cwd,'web/package-lock.json','l\n');}});
  const a=ok.run();await a.done;assert.equal(ok.store.get(a.id)!.status,'COMPLETED',ok.payload(a.id).error);assert.deepEqual(ok.events(a.id,'scope_closure')[0].added,['web/package-lock.json']);
  const bad=arig(t,{nodes:[node('pkg',{scopes:['web/package.json']})],onNode:(g,cwd)=>{w(cwd,'web/package.json','{}\n');w(cwd,'package-lock.json','root lock, not next to the manifest\n');}});
- const b=bad.run();await b.done;assert.equal(bad.events(b.id,'scope_violation')[0].files[0].path,'package-lock.json');
+ const b=bad.run();await b.done;assert.equal(bad.store.get(b.id)!.status,'COMPLETED',bad.payload(b.id).error);assert.deepEqual(bad.events(b.id,'scope_audit')[0].files,[{path:'package-lock.json',change:'added'}]);
 });
 test('SERIALISATION kept: another node that claims the same lockfile conflicts with the manifest owner (ordinary conflict rules) — they never run together',async t=>{
  const r=arig(t,{nodes:[node('manifest',{scopes:['package.json'],priority:50}),node('lockowner',{scopes:['package-lock.json']})],manual:true,onNode:(g,cwd)=>{if(g==='do manifest')w(cwd,'package.json','{}\n');if(g==='do lockowner')w(cwd,'package-lock.json','l\n');}});
@@ -39,16 +39,16 @@ test('SERIALISATION kept: another node that claims the same lockfile conflicts w
  const first=r.running()[0]!;r.finish(first);await until(()=>r.running().length===1&&r.running()[0]!==first,'the other one');r.finish(r.running()[0]!);await done;
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.peak,1);assert.equal(r.events(id,'scope_violation').length,0);
 });
-test('NOT a free pass: a random stray file next to the manifest is not a companion (violation, quarantine, retry); the lockfile is accepted in the same run',async t=>{
+test('NOT a companion: a random stray file is audited while the lockfile remains accepted',async t=>{
  const r=arig(t,{nodes:[node('foundation',{scopes:['package.json','src']})],onNode:(g,cwd)=>{const n=startsOf(r,'do foundation');w(cwd,'package.json','{}\n');w(cwd,'src/a.ts','a\n');w(cwd,'package-lock.json','l\n');if(n===1)w(cwd,'stray.txt','who asked for me\n');}});
  const {id,done}=r.run();await done;
- const v=r.events(id,'scope_violation');assert.equal(v.length,1);assert.deepEqual(v[0].files,[{path:'stray.txt',change:'added'}],'only the stray, never the lockfile');
- assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(existsSync(join(r.cwd,'stray.txt')),false);assert.equal(readFileSync(join(r.cwd,'package-lock.json'),'utf8'),'l\n');
+ const v=r.events(id,'scope_audit');assert.equal(v.length,1);assert.deepEqual(v[0].files,[{path:'stray.txt',change:'added'}],'only the stray, never the lockfile');
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(existsSync(join(r.cwd,'stray.txt')),true);assert.equal(readFileSync(join(r.cwd,'package-lock.json'),'utf8'),'l\n');
 });
-test('closure is not widening: directory scopes, wildcard scopes and read-only nodes get nothing; a node WITHOUT a manifest scope writing a lockfile is a violation (and a repeat is not retried blindly)',async t=>{
+test('closure is not widening: directory scopes, wildcard scopes and read-only nodes get nothing; a node WITHOUT a manifest scope gets an audit',async t=>{
  const r=arig(t,{nodes:[node('src-only',{scopes:['src']})],onNode:(g,cwd)=>{w(cwd,'src/a.ts','a\n');w(cwd,'package-lock.json','sneaky\n');}});
  const {id,done}=r.run();await done;assert.equal(r.events(id,'scope_closure').length,0);
- assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(startsOf(r,'do src-only'),2,'cleaned once; the same lockfile created again is not retried');assert.match(r.payload(id).error,/was created again after it had been cleaned up/);
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(startsOf(r,'do src-only'),1);assert.equal(r.events(id,'scope_audit').length,1);assert.equal(existsSync(join(r.cwd,'package-lock.json')),true);
 });
 test('companionScopes: explicit table, plain literal manifests only, nothing already covered, nothing for patterns / directories / traversal',()=>{
  assert.deepEqual(COMPANIONS.map(c=>c.manifest),['package.json']);

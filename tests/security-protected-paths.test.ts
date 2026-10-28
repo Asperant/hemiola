@@ -73,9 +73,9 @@ test('PP5 covers(): NO scope — literal, pattern, project-wide — authorizes a
  for(const p of inside){assert.equal(covers(star,p),false,'* must not cover '+p);assert.equal(covers(dir,p),false,'src must not cover '+p);}
  for(const p of ['src/a.ts','src/deep/b/c.txt','src/.gitignore','top.txt']){if(p.startsWith('src'))assert.equal(covers(dir,p),true,p);assert.equal(covers(star,p),true,p);}
  assert.equal(covers(pat,'src/x/gen/node_modules/q'),false);assert.equal(covers(pat,'src/x/gen/f.txt'),true);
- // ledger agreement: a change the manifest could ever report beneath a protected name is a violation, never accepted — even for a project-wide writer
+ // ledger agreement: tool/dependency trees remain excluded from authorization but are safe shared-repo audit effects
  const r=new Ledger({}).settle({'src/a.ts':'1','node_modules/x':'2'},[{key:'w',write:true,claims:[{path:'*',exclusive:false,scope:star}],startedAt:0}],'w');
- assert.deepEqual(r.accepted.map(c=>c.path),['src/a.ts']);assert.deepEqual(r.violations.map(v=>v.path),['node_modules/x']);
+ assert.deepEqual(r.accepted.map(c=>c.path),['src/a.ts']);assert.deepEqual(r.advisory.map(v=>v.path),['node_modules/x']);assert.equal(r.violations.length,0);
 });
 test('PP6 canonicalization never turns a protected spelling into an accepted scope, and never broadens',()=>{
  for(const s of ['.git/','.git/**','node_modules/','node_modules/**','pkg/node_modules/**','.GIT/**'])

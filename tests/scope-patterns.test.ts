@@ -116,13 +116,13 @@ test('ledger authorization uses the same pattern semantics as scheduling claims'
  const ledger=new Ledger({});
  const report=ledger.settle({'.coverage':'1','.coverage.h.1':'2','src/examplepkg/a/__pycache__/m.pyc':'3','src/examplepkg/a/m.py':'4','src/other/__pycache__/m.pyc':'5','coverage.xml':'6'},[{key:'w',write:true,claims:[claim,cov],startedAt:0}],'w');
  assert.deepEqual(report.accepted.map(c=>c.path),['.coverage','.coverage.h.1','src/examplepkg/a/__pycache__/m.pyc']);
- assert.deepEqual(report.violations.map(v=>[v.path,v.reason]).sort(),[['coverage.xml','outside_all_claims'],['src/other/__pycache__/m.pyc','outside_all_claims'],['src/examplepkg/a/m.py','outside_all_claims']]);
+ assert.deepEqual(report.advisory.map(v=>v.path).sort(),['coverage.xml','src/other/__pycache__/m.pyc','src/examplepkg/a/m.py']);assert.deepEqual(report.violations,[]);
 });
 test('disposable scratch is outside the project ledger while unclaimed project build output still violates scope',t=>{
  const root=tmp(t,'scope-scratch-');const claim=canonicalClaim(root,'src/compare.ts');const active=[{key:'comparison',write:true,claims:[claim],startedAt:0}];
  const scratch=new Ledger({}).settle({},active,'comparison');assert.equal(scratch.violations.length,0,'outside-project scratch is not a project artifact');
  const claimed=new Ledger({}).settle({'src/compare.ts':'ok'},active,'comparison');assert.deepEqual(claimed.accepted.map(x=>x.path),['src/compare.ts']);
- const stray=new Ledger({}).settle({'src/.build/foo.js':'generated'},active,'comparison');assert.deepEqual(stray.violations.map(x=>[x.path,x.reason]),[['src/.build/foo.js','outside_all_claims']]);
+ const stray=new Ledger({}).settle({'src/.build/foo.js':'generated'},active,'comparison');assert.deepEqual(stray.advisory.map(x=>x.path),['src/.build/foo.js']);assert.deepEqual(stray.violations,[]);
 });
 test('overlapping pattern writers are ambiguous owners; disjoint pattern writers own their own files',t=>{
  const root=tmp(t,'scope-owner-');
@@ -202,15 +202,15 @@ test('batch scheduling and locks use the same overlap rules',t=>{
 });
 
 // ---------------------------------------------------------------- adaptive execution end to end
-test('adaptive: writes matching the planned patterns are accepted; a write outside them is still BLOCKED',async t=>{
+test('adaptive: writes matching the planned patterns are accepted; safe extra writes are audited',async t=>{
  const nodes=[node('writer',{scopes:['.coverage*','src/pkg/**/__pycache__','out.txt']})];
  const ok=arig(t,{git:true,nodes,onNode:(_g,cwd)=>{w(cwd,'.coverage','c');w(cwd,'.coverage.host.1','c');w(cwd,'src/pkg/__pycache__/a.pyc','b');w(cwd,'src/pkg/sub/deep/__pycache__/b.pyc','b');w(cwd,'out.txt','done');}});
  const a=ok.run();await a.done;
  assert.equal(ok.store.get(a.id)!.status,'COMPLETED',ok.payload(a.id).error);assert.equal(ok.events(a.id,'scope_violation').length,0);
  const bad=arig(t,{git:true,nodes,onNode:(_g,cwd)=>{w(cwd,'out.txt','done');w(cwd,'src/other/__pycache__/a.pyc','b');w(cwd,'coverage.xml','x');w(cwd,'src/pkg/sub/mod.py','x');}});
  const b=bad.run();await b.done;
- assert.equal(bad.store.get(b.id)!.status,'BLOCKED');
- assert.deepEqual(bad.events(b.id,'scope_violation')[0].files.map((f:any)=>f.path),['coverage.xml','src/other/__pycache__/a.pyc','src/pkg/sub/mod.py']);
+ assert.equal(bad.store.get(b.id)!.status,'COMPLETED');
+ assert.deepEqual(bad.events(b.id,'scope_audit')[0].files.map((f:any)=>f.path),['coverage.xml','src/other/__pycache__/a.pyc','src/pkg/sub/mod.py']);
 });
 test('adaptive: pattern writers with overlapping scopes serialise, disjoint ones run in parallel',async t=>{
  const nodes=[node('a',{scopes:['gen/a*/f.txt']}),node('b',{scopes:['gen/b*/f.txt']}),node('c',{scopes:['gen/*a/f.txt']})];
@@ -255,16 +255,17 @@ test('adaptive: continuation and expansion patterns obey the envelope end to end
 });
 
 // ---------------------------------------------------------------- batch execution end to end
-test('batch: pattern scopes authorize matching writes only; anything else is BLOCKED as before',async t=>{
+test('batch: pattern scopes authorize matching writes and audit safe shared-repo side effects',async t=>{
  const mk=(scopes:string[],write:(cwd:string)=>void)=>{const h=harness(t,{nodes:[{key:'write',goal:'write',scopes,readOnly:false,kind:'code',complexity:2}]});h.after.node=(_p,cwd)=>write(cwd);return h;};
  const ok=mk(['allowed.txt','.coverage*','pkg/**/__pycache__'],cwd=>{w(cwd,'allowed.txt');w(cwd,'.coverage');w(cwd,'.coverage.h.2');w(cwd,'pkg/a/b/__pycache__/m.pyc');});
  const a=ok.store.submit('write',ok.cwd);await ok.coordinator.tick();
  assert.equal(ok.store.get(a)!.status,'COMPLETED',JSON.parse(ok.store.get(a)!.payload).error);
  const bad=mk(['allowed.txt','src/*.py'],cwd=>{w(cwd,'allowed.txt');w(cwd,'src/ok.py');w(cwd,'src/sub/nested.py');w(cwd,'src/.hidden.py');});
  const b=bad.store.submit('write',bad.cwd);await bad.coordinator.tick();
- assert.equal(bad.store.get(b)!.status,'BLOCKED');
- const ev=bad.store.events(b).filter((e:any)=>e.type==='scope_violation').map((e:any)=>JSON.parse(e.payload))[0];
- assert.deepEqual(ev.files.map((f:any)=>f.path),['src/.hidden.py','src/sub/nested.py']);assert.deepEqual(ev.allowedScopes,['allowed.txt','src/*.py']);
+ assert.equal(bad.store.get(b)!.status,'COMPLETED',JSON.parse(bad.store.get(b)!.payload).error);
+ const ev=bad.store.events(b).filter((e:any)=>e.type==='scope_audit').map((e:any)=>JSON.parse(e.payload))[0];
+ assert.deepEqual(ev.files.map((f:any)=>f.path).sort(),['src/.hidden.py','src/sub/nested.py']);
+ assert.equal(bad.store.events(b).filter((e:any)=>e.type==='scope_violation').length,0);
 });
 
 test('batch: a wildcard scope that would traverse a symlink blocks before any agent runs',async t=>{
@@ -409,7 +410,7 @@ test('covers(): a wildcard scope never authorizes a path inside an excluded name
  // ledger agreement
  const changes={'src/pkgOne/a.py':'1','src/pkgOne/.venv/lib/a.py':'2','src/pkgOne/node_modules/p/i.js':'3'};
  const r=new Ledger({}).settle(changes,[{key:'w',write:true,claims:[pat],startedAt:0}],'w');
- assert.deepEqual(r.accepted.map(c=>c.path),['src/pkgOne/a.py']);assert.deepEqual(r.violations.map(v=>v.path).sort(),['src/pkgOne/.venv/lib/a.py','src/pkgOne/node_modules/p/i.js']);
+ assert.deepEqual(r.accepted.map(c=>c.path),['src/pkgOne/a.py']);assert.deepEqual(r.advisory.map(v=>v.path).sort(),['src/pkgOne/.venv/lib/a.py','src/pkgOne/node_modules/p/i.js']);
  // manifest agreement: real excluded directories never reach the ledger at all
  w(root,'src/pkgOne/ok.py');w(root,'src/pkgOne/node_modules/p/i.js');w(root,'src/pkgOne/.cache/c');w(root,'src/pkgOne/env/pyvenv.cfg');w(root,'src/pkgOne/env/lib/x.py');
  const m=Object.keys(manifest(root));assert.ok(m.includes('src/pkgOne/ok.py'));assert.ok(!m.some(p=>/node_modules|\.cache|env\/lib/.test(p)),'excluded content is not tracked: '+m.join(','));
@@ -468,11 +469,11 @@ test('marker case: a pyvenv.cfg or signed CACHEDIR.TAG directory inside src/pkg*
   // ledger: claim-level exclusion agrees with the manifest
   const c=withUntracked(claim,untracked);
   const rep=new Ledger({}).settle({'src/pkgOne/ok.py':'1',[`src/pkgOne/build-env/${marker}`]:'2','src/pkgOne/build-env/lib/example.py':'3'},[{key:'w',write:true,claims:[c],startedAt:0}],'w');
-  assert.deepEqual(rep.accepted.map(x=>x.path),['src/pkgOne/build-env/'+marker,'src/pkgOne/ok.py'].sort());assert.deepEqual(rep.violations.map(v=>[v.path,v.reason]),[['src/pkgOne/build-env/lib/example.py','outside_all_claims']],marker+': never silently authorized');
+  assert.deepEqual(rep.accepted.map(x=>x.path),['src/pkgOne/build-env/'+marker,'src/pkgOne/ok.py'].sort());assert.deepEqual(rep.advisory.map(v=>v.path),['src/pkgOne/build-env/lib/example.py'],marker+': never silently authorized');
   // removing the marker exposes the content to the manifest: fail closed
   rmSync(join(root,'src','pkgOne','build-env',marker));const m1=manifest(root);
   const rep2=new Ledger(m0).settle(m1,[{key:'w',write:true,claims:[c],startedAt:0}],'w');
-  assert.deepEqual(rep2.violations.map(v=>v.path),['src/pkgOne/build-env/lib/example.py'],marker+': exposed content is a violation');
+  assert.deepEqual(rep2.advisory.map(v=>v.path),['src/pkgOne/build-env/lib/example.py'],marker+': exposed content is audited');
  }
 });
 test('marker case controls: an UNSIGNED CACHEDIR.TAG directory is tracked and stays authorized; ordinary scopes and literal scopes are unchanged',t=>{
@@ -493,16 +494,16 @@ test('marker case: collected in every walk mode (** matches, nested, once per di
   const rep=new Ledger({}).settle({[p]:'1'},[{key:'w',write:true,claims:[c],startedAt:0}],'w');assert.equal(rep.accepted.length===1,expected,p);
  }
 });
-test('adaptive: files in a marker-excluded directory are untracked (event records it); ordinary work completes; removing the marker is BLOCKED',async t=>{
+test('adaptive: files in a marker-excluded directory are untracked (event records it); removing the marker is audited',async t=>{
  const nodes=[node('w',{scopes:['src/pkg*']})];
  const setup=(cwd:string)=>{w(cwd,'src/pkgOne/build-env/pyvenv.cfg');w(cwd,'src/pkgOne/build-env/lib/example.py','v1');w(cwd,'src/pkgOne/ok.py','v1');};
  const ok=arig(t,{nodes,setup,onNode:(_g,cwd)=>{w(cwd,'src/pkgOne/ok.py','v2');w(cwd,'src/pkgOne/build-env/lib/example.py','v2-untracked');}});
  const a=ok.run();await a.done;
  assert.equal(ok.store.get(a.id)!.status,'COMPLETED',ok.payload(a.id).error);
  const ev=ok.events(a.id,'scope_untracked_areas');assert.ok(ev.length>=1);assert.deepEqual(ev[0].dirs,['src/pkgOne/build-env']);assert.equal(ev[0].node,'w');
- const bad=arig(t,{git:true,nodes,setup,onNode:(_g,cwd)=>{rmSync(join(cwd,'src','pkgOne','build-env','pyvenv.cfg'));}});
+ const bad=arig(t,{nodes,setup,onNode:(_g,cwd)=>{rmSync(join(cwd,'src','pkgOne','build-env','pyvenv.cfg'));}});
  const b=bad.run();await b.done;
- assert.equal(bad.store.get(b.id)!.status,'BLOCKED');assert.deepEqual(bad.events(b.id,'scope_violation')[0].files.map((f:any)=>f.path),['src/pkgOne/build-env/lib/example.py']);
+ assert.equal(bad.store.get(b.id)!.status,'COMPLETED');assert.deepEqual(bad.events(b.id,'scope_audit')[0].files.map((f:any)=>f.path),['src/pkgOne/build-env/lib/example.py']);
 });
 test('batch: the same marker semantics, event and fail-closed behaviour',async t=>{
  const mk=(write:(cwd:string)=>void)=>{const h=harness(t,{nodes:[{key:'write',goal:'write',scopes:['src/pkg*'],readOnly:false,kind:'code',complexity:2}],cwdSetup:cwd=>{w(cwd,'src/pkgOne/build-env/pyvenv.cfg');w(cwd,'src/pkgOne/build-env/lib/example.py','v1');w(cwd,'src/pkgOne/ok.py','v1');}});h.after.node=(_p,cwd)=>write(cwd);return h;};
@@ -511,28 +512,28 @@ test('batch: the same marker semantics, event and fail-closed behaviour',async t
  assert.equal(ok.store.get(a)!.status,'COMPLETED',JSON.parse(ok.store.get(a)!.payload).error);
  const ev=ok.store.events(a).filter((e:any)=>e.type==='scope_untracked_areas').map((e:any)=>JSON.parse(e.payload));assert.deepEqual(ev[0].dirs,['src/pkgOne/build-env']);
  const bad=mk(cwd=>rmSync(join(cwd,'src','pkgOne','build-env','pyvenv.cfg')));const b=bad.store.submit('write',bad.cwd);await bad.coordinator.tick();
- assert.equal(bad.store.get(b)!.status,'BLOCKED');
- assert.deepEqual(bad.store.events(b).filter((e:any)=>e.type==='scope_violation').map((e:any)=>JSON.parse(e.payload))[0].files.map((f:any)=>f.path),['src/pkgOne/build-env/lib/example.py']);
+ assert.equal(bad.store.get(b)!.status,'COMPLETED');
+ assert.deepEqual(bad.store.events(b).filter((e:any)=>e.type==='scope_audit').map((e:any)=>JSON.parse(e.payload))[0].files.map((f:any)=>f.path),['src/pkgOne/build-env/lib/example.py']);
 });
 test('marker case: several overlapping wildcard claims cannot re-authorize an excluded area; a scope that names it is refused; an explicit literal scope keeps its historical meaning',async t=>{
  const root=markerWorld(t,'pyvenv.cfg','');const scopes=['src/pkg*','src/pkgOne/*/lib','src/p*/b*/lib/*'];
  const claims=scopes.map(s=>{const {claim,untracked,p}=collect(root,s);assert.equal(p,null,s);assert.deepEqual(untracked,['src/pkgOne/build-env'],s+': each claim records the excluded directory itself');return withUntracked(claim,untracked);});
  const exposed={'src/pkgOne/build-env/lib/example.py':'x','src/pkgOne/build-env/lib/sub/y.py':'y','src/pkgOne/ok.py':'z'};
  const rep=new Ledger({}).settle(exposed,[{key:'w',write:true,claims,startedAt:0}],'w');
- assert.deepEqual(rep.accepted.map(c=>c.path),['src/pkgOne/ok.py']);assert.deepEqual(rep.violations.map(v=>v.path).sort(),['src/pkgOne/build-env/lib/example.py','src/pkgOne/build-env/lib/sub/y.py']);
+ assert.deepEqual(rep.accepted.map(c=>c.path),['src/pkgOne/ok.py']);assert.deepEqual(rep.advisory.map(v=>v.path).sort(),['src/pkgOne/build-env/lib/example.py','src/pkgOne/build-env/lib/sub/y.py']);assert.deepEqual(rep.violations,[]);
  // a scope whose literal part is already inside the marker directory is refused outright (never silently narrowed)
  assert.match(patternSymlinkProblem(root,canonicalClaim(root,'src/pkgOne/build-env/lib/*.py'))!,/scope resolves into src\/pkgOne\/build-env \(virtualenv\)/);
  // another NODE's claims are independent: ownership comes from each claim's own coverage
  const other=canonicalClaim(root,'src/pkgTwo/*.py');const r2=new Ledger({}).settle(exposed,[{key:'w',write:true,claims,startedAt:0},{key:'o',write:true,claims:[other],startedAt:0}],'w');
- assert.deepEqual(r2.violations.map(v=>v.path).sort(),['src/pkgOne/build-env/lib/example.py','src/pkgOne/build-env/lib/sub/y.py'],'a second writer does not make the excluded content owned');
+ assert.deepEqual(r2.advisory.map(v=>v.path).sort(),['src/pkgOne/build-env/lib/example.py','src/pkgOne/build-env/lib/sub/y.py'],'a second writer does not make the excluded content owned');
  // explicit literal scope (unchanged semantics): naming the directory is a deliberate choice and covers it lexically
  const lit=canonicalClaim(root,'src/pkgOne/build-env');
  assert.equal(new Ledger({}).settle({'src/pkgOne/build-env/lib/example.py':'x'},[{key:'w',write:true,claims:[...claims,lit],startedAt:0}],'w').violations.length,0);
  // adaptive end to end with all three claims: removing the marker is BLOCKED
  const nodes=[node('w',{scopes})];
- const r=arig(t,{git:true,nodes,setup:cwd=>{w(cwd,'src/pkgOne/build-env/pyvenv.cfg');w(cwd,'src/pkgOne/build-env/lib/example.py','v1');w(cwd,'src/pkgOne/build-env/lib/sub/y.py','y');w(cwd,'src/pkgOne/ok.py','v1');},onNode:(_g,cwd)=>{rmSync(join(cwd,'src','pkgOne','build-env','pyvenv.cfg'));}});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');
- assert.deepEqual(r.events(id,'scope_violation')[0].files.map((f:any)=>f.path),['src/pkgOne/build-env/lib/example.py','src/pkgOne/build-env/lib/sub/y.py']);
+ const r=arig(t,{nodes,setup:cwd=>{w(cwd,'src/pkgOne/build-env/pyvenv.cfg');w(cwd,'src/pkgOne/build-env/lib/example.py','v1');w(cwd,'src/pkgOne/build-env/lib/sub/y.py','y');w(cwd,'src/pkgOne/ok.py','v1');},onNode:(_g,cwd)=>{rmSync(join(cwd,'src','pkgOne','build-env','pyvenv.cfg'));}});
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED');
+ assert.deepEqual(r.events(id,'scope_audit')[0].files.map((f:any)=>f.path),['src/pkgOne/build-env/lib/example.py','src/pkgOne/build-env/lib/sub/y.py']);
 });
 
 // ---------------------------------------------------------------- final review finding A: claims captured by the pool when a node starts can be older than the dispatch-time inspection
@@ -543,11 +544,11 @@ const lateVenv=(t:any,bBody:(cwd:string)=>void,extra:Record<string,unknown>={})=
  return {nodes,r:arig(t,{nodes,setup:cwd=>{w(cwd,'src/pkgOne/ok.py','v1');},onNode:(goal,cwd)=>{
   if(goal==='do A'){w(cwd,'src/pkgOne/late-env/pyvenv.cfg','home = /usr/bin');w(cwd,'src/pkgOne/late-env/lib/a.py','print(1)');}else bBody(cwd);},...extra})};
 };
-test('stale claims, actual adaptive execution: a venv created by an earlier node, then its marker removed by the next node, is BLOCKED (not accepted)',async t=>{
+test('stale claims, actual adaptive execution: a venv created by an earlier node, then its marker removed by the next node, is audited',async t=>{
  const {r}=lateVenv(t,cwd=>{rmSync(join(cwd,'src','pkgOne','late-env','pyvenv.cfg'));});
  const {id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED',r.payload(id).error);
- assert.deepEqual(r.events(id,'scope_violation')[0].files.map((f:any)=>f.path),['src/pkgOne/late-env/lib/a.py'],'exposed content is a violation, the marker-file deletion itself is covered');
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
+ assert.deepEqual(r.events(id,'scope_audit')[0].files.map((f:any)=>f.path),['src/pkgOne/late-env/lib/a.py'],'exposed content is audited, the marker-file deletion itself is covered');
  assert.ok(r.events(id,'scope_untracked_areas').some((e:any)=>e.node==='B'&&e.dirs.includes('src/pkgOne/late-env')),'the dispatch-time inspection saw the directory');
 });
 test('stale claims, actual adaptive execution: the same flow without touching the marker completes, and a node that only works beside the venv is unaffected',async t=>{
@@ -574,7 +575,7 @@ test('settlementClaims: union (authorization may only narrow), locking data unto
  const exposed={'src/pkgOne/late-env/lib/a.py':'x','src/pkgOne/late-env/pyvenv.cfg':null as any};delete (exposed as any)['src/pkgOne/late-env/pyvenv.cfg'];
  const run=(cl:any)=>new Ledger({}).settle(exposed,[{key:'w',write:true,claims:[cl],startedAt:0}],'w');
  assert.equal(run(pat).accepted.length,1,'stale claim accepts the exposed content (the finding)');
- assert.deepEqual(run(created[0]).violations.map(v=>v.path),['src/pkgOne/late-env/lib/a.py'],'merged claim classifies it as a violation');
+ assert.deepEqual(run(created[0]).advisory.map(v=>v.path),['src/pkgOne/late-env/lib/a.py'],'merged claim classifies it as advisory');
 });
 
 test('settlementClaims fails closed when claims and scopes do not line up (count, scope string, unknown node): nothing is authorized, locking data kept',t=>{
@@ -586,7 +587,7 @@ test('settlementClaims fails closed when claims and scopes do not line up (count
  for(const [label,claims,scopes] of [['count',[pat],['src/pkg*','docs/*.md']],['scope string',[pat],['docs/*.md']],['order',[pat,other],['docs/*.md','src/pkg*']],['unknown node',[pat],undefined],['extra claim',[pat,other],['src/pkg*']]] as const){
   const out=settlementClaims(claims as any,scopes as any,latest);
   assert.equal(out.length,claims.length,label);assert.ok(out.every(c=>c.unsafe===true&&c.exclusive===true&&/cannot be matched to the node's scopes/.test(c.note!)),label+': every claim unsafe with an explicit note');
-  assert.equal(decide(out).accepted.length,0,label+': nothing is authorized');assert.equal(decide(out).violations.length,1,label+': the change is a violation');
+  assert.equal(decide(out).accepted.length,0,label+': nothing is authorized');assert.equal(decide(out).advisory.length,1,label+': the change is audited');
   assert.equal(pat.unsafe,undefined,'inputs are not mutated');
  }
  assert.equal(settlementClaims([pat],['src/pkg*'],latest)[0]!.unsafe,undefined,'a well-formed mapping is not treated as a mismatch');
@@ -607,7 +608,7 @@ test('settlementClaims never widens authorization compared with either validated
   for(const o of ['src/pkgOne/x','docs/y','src/other/z'])assert.equal(claimsOverlap(merged,canonicalClaim(root,o)),claimsOverlap(withList(cap),canonicalClaim(root,o)),'overlap/locking decisions are identical: '+o);
  }
 });
-test('stale claims, actual adaptive execution: a marker that vanished between the inspections does not widen authorization (the write inside the exposed directory is a violation: rejected, cleaned up, and only accepted on a fresh dispatch)',async t=>{
+test('stale claims, actual adaptive execution: a marker that vanished keeps the write auditable without quarantine',async t=>{
  // task-start inspection: src/pkgOne/env is a marker directory in B's scope. Node A (explicit literal scope) removes its marker before B starts, so the dispatch-time inspection
  // no longer lists it. B's claims captured at start still do; settlement must keep the exclusion for this run (narrow only).
  const mk=(bBody:(cwd:string)=>void)=>{
@@ -617,9 +618,8 @@ test('stale claims, actual adaptive execution: a marker that vanished between th
  };
  const bad=mk(cwd=>w(cwd,'src/pkgOne/env/lib/new.py','written into the directory that was excluded when B was scheduled'));
  const b=bad.run();await b.done;
- assert.deepEqual(bad.events(b.id,'scope_violation')[0].files.map((f:any)=>f.path),['src/pkgOne/env/lib/new.py'],'the first attempt is flagged, not accepted');
- assert.equal(bad.events(b.id,'scope_violation')[0].recovery,'quarantine_and_retry');assert.equal(bad.events(b.id,'scope_violation_cleanup').length>=1,true,'its new file was moved out of the project');
- // the retry is a FRESH dispatch: the marker is gone now, so the directory is an ordinary tracked directory of B's pattern and the same write is in scope
+ assert.deepEqual(bad.events(b.id,'scope_audit')[0].files.map((f:any)=>f.path),['src/pkgOne/env/lib/new.py'],'the change is audited, not accepted as a scope claim');
+ assert.equal(bad.events(b.id,'scope_violation_cleanup').length,0,'shared-repo mode does not quarantine harmless source effects');
  assert.equal(bad.store.get(b.id)!.status,'COMPLETED',bad.payload(b.id).error);
  const ok=mk(cwd=>w(cwd,'src/pkgOne/ok.py','v2'));const a=ok.run();await a.done;
  assert.equal(ok.store.get(a.id)!.status,'COMPLETED',ok.payload(a.id).error);

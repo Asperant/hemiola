@@ -111,11 +111,11 @@ test('fault injection: provider handoff never sends the source provider session 
  assert.equal(f.store.get(id)?.status,'COMPLETED');assert.equal(calls[0]?.provider,'claude');assert.equal(calls[0]?.sessionId,'claude-source-session');assert.equal(calls[1]?.provider,'codex');assert.equal(calls[1]?.sessionId,undefined);
 });
 
-test('fault injection: provider write outside assigned scope blocks task and automatic commit',async t=>{
+test('fault injection: safe shared-repository side effect is audited and finalised without an ownership allowlist block',async t=>{
  const f=fixture(t);const scopedPlan=JSON.stringify({nodes:[{...node('write',[],10,['allowed.txt']),readOnly:false}],checks:[{cmd:process.execPath,args:['-e','process.exit(0)']}]});
  const fake:Executor=async input=>{if(input.prompt.startsWith('You are the planner.'))return {text:scopedPlan};if(!input.prompt.startsWith('Read-only final response.'))writeFileSync(join(input.cwd,'outside.txt'),'Unexpected side effect\n');return reply(input);};
  const id=f.store.submit('Write only allowed.txt',f.cwd);await new Coordinator(f.store,config(),caps,f.data,fake,async()=>[],idleResources).tick();
- assert.equal(f.store.get(id)?.status,'BLOCKED');assert.match(JSON.parse(f.store.get(id)!.payload).error,/outside assigned.*scopes/);assert.equal(JSON.parse(f.store.get(id)!.payload).commit,undefined);
+ assert.equal(f.store.get(id)?.status,'COMPLETED');const audit=f.store.events(id).filter((e:any)=>e.type==='scope_audit') as any[];assert.equal(audit.length,1);assert.match(JSON.parse(audit[0]!.payload).files[0].path,/outside\.txt/);
 });
 
 test('fault injection: nested cwd write scopes map to repository paths and allow task commit',async t=>{

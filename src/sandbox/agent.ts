@@ -37,7 +37,6 @@ export type AgentProfile={
  /** read-only re-binds on top of writable areas: `.git` and nested `.git`, provider program directories inside writable state */overlays:string[];
  /** `name -> absolute program` links created under {@link AGENT_BIN_DIR}, the only provider-specific PATH entry */bins:{name:string;target:string}[];
  /** no bind may equal or contain one of these (descendants are explicit, reviewed re-exposures) */deny:string[];
- workspaceRoot?:string;
  /** one disposable, per-call directory outside the project; never part of project manifests or ownership */scratch?:{host:string;guest:string};
 };
 export const AGENT_BIN_DIR='/opt/orchestrator/bin';
@@ -81,9 +80,7 @@ export function planAgentMounts(p:AgentProfile):AgentMount[]{
  for(const s of state)binds.push({path:s.path,mode:s.mode});
  for(const x of over)binds.push({path:x,mode:'ro'});
  const hidden=[home,...deny];
- const workspace=p.workspaceRoot&&within(p.project,p.workspaceRoot)?p.workspaceRoot:null;
- if(p.workspaceRoot&&(!workspace||!deny.some(d=>within(p.workspaceRoot!,d))))fail('workspace-root',`workspace root ${p.workspaceRoot} is not a private child of the denied data directory`);
- const exposes=(path:string)=>{for(const h of hidden)if(within(h,path)&&!(workspace&&within(path,p.project)))fail('exposes-hidden',`${path} would expose ${h}, which the sandbox hides`);};
+ const exposes=(path:string)=>{for(const h of hidden)if(within(h,path))fail('exposes-hidden',`${path} would expose ${h}, which the sandbox hides`);};
  const collides=(path:string,shadowed:readonly string[])=>{for(const r of RESERVED){if(path===r||within(r,path)||((r==='/proc'||r==='/dev')&&within(path,r)))fail('reserved',`${path} collides with the sandbox-owned mount ${r}`);}for(const r of shadowed)if(within(path,r))fail('shadowed',`${path} would be hidden by the private ${r} mount`);};
  for(const b of binds){collides(b.path,[]);exposes(b.path);}
  for(const s of system){collides(s,PRIVATE_TMPFS);exposes(s);}
@@ -239,9 +236,7 @@ export function deriveAgentProfile(input:{cwd:string;entry:string;provider:strin
  const home=canon(settings.home??homedir(),'home directory');
  const dataDir=existsSync(settings.dataDir)?realpathSync(settings.dataDir):resolve(settings.dataDir);
  const cwd=canon(input.cwd,'working directory'),project=resolveProjectRoot(cwd);
- const workspaceRoot=settings.workspaceRoot?canon(settings.workspaceRoot,'task workspace root'):null;
- if(workspaceRoot&&!within(workspaceRoot,dataDir))throw new SandboxError(`Agent sandbox refused (workspace-root): ${workspaceRoot} is outside the orchestrator data directory`,'workspace-root');
- if(within(project,dataDir)&&!(workspaceRoot&&within(project,workspaceRoot)))throw new SandboxError(`Sandbox profile refused (data-dir): the project ${project} lies inside the orchestrator data directory`,'data-dir');
+ if(within(project,dataDir))throw new SandboxError(`Sandbox profile refused (data-dir): the project ${project} lies inside the orchestrator data directory`,'data-dir');
  const node=canon(settings.node??process.execPath,'node binary'),entry=canon(input.entry,'worker entry');
  const {system,symlinks:sysLinks}=systemLayout();
  const readOnly:string[]=[];const symlinks=[...sysLinks];
@@ -278,7 +273,7 @@ export function deriveAgentProfile(input:{cwd:string;entry:string;provider:strin
  if(writable){const gits=findGitPaths(cwd);overlays.push(...gits);for(const g of gits)if(lstatSync(g).isFile())overlays.push(...gitFileTargets(g,cwd));}
  const bins=[{name:prog.name,target:prog.real}];
  const access:'read'|'write'=writable?'write':'read';
- const profile:AgentProfile={kind:'agent',provider:input.provider,access,home,project,cwd,node,entry,system,symlinks,readOnly:[...new Set(readOnly.filter(x=>!system.some(s=>within(x,s))))],state,overlays:[...new Set(overlays)],bins,deny:[dataDir,join(home,AUTH_ROOT_REL)],...(workspaceRoot?{workspaceRoot}:{}),...(input.scratchDir?{scratch:{host:input.scratchDir,guest:AGENT_SCRATCH_PATH}}:{})};
+ const profile:AgentProfile={kind:'agent',provider:input.provider,access,home,project,cwd,node,entry,system,symlinks,readOnly:[...new Set(readOnly.filter(x=>!system.some(s=>within(x,s))))],state,overlays:[...new Set(overlays)],bins,deny:[dataDir,join(home,AUTH_ROOT_REL)],...(input.scratchDir?{scratch:{host:input.scratchDir,guest:AGENT_SCRATCH_PATH}}:{})};
  planAgentMounts(profile);// validates now: a refused profile never reaches a spawn
  return profile;
 }

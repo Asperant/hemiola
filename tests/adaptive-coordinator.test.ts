@@ -97,27 +97,26 @@ test('symlink üzerinden gelen çakışma: alias ve gerçek yol aynı kapsam say
  const {id,done}=r.run();await until(()=>r.running().length===1,'one of them');await sleep(30);assert.equal(r.running().length,1,'the two scopes reach the same file and are serialised');
  await drain(r,done);assert.equal(r.store.get(id)!.status,'COMPLETED');
 });
-test('kaynağı belirsiz değişiklik kabul edilmez: tüm kapsamların dışına yazılan YENİ dosya, çalışan ajanlar arasında kime ait olduğu belirlenemediği için ikisinin de sonucunu reddeder; dosya silinmez, karantinaya taşınır ve ikisi sınırlı sayıda yeniden çalıştırılır',async t=>{
+test('kaynağı belirsiz güvenli değişiklik shared-repo modunda audit edilir; scheduler sonucu kabul eder',async t=>{
  const r=arig(t,{nodes:[node('a'),node('b')],manual:true});const {id,done}=r.run();await until(()=>r.running().length===2,'two agents');
  w(r.cwd,'stray.txt','who wrote me?\n');r.finish('do a');await sleep(20);r.finish('do b');
  let fin=false;void done.then(()=>{fin=true;});while(!fin){for(const g of r.running())try{r.finish(g);}catch{/* finished */}await sleep(4);}await done;
- const v=r.events(id,'scope_violation');assert.equal(v.length,1,'reported once');
- assert.equal(v[0].attribution,'ambiguous');assert.deepEqual(v[0].candidates.sort(),['a','b']);assert.deepEqual(v[0].files,[{path:'stray.txt',change:'added'}]);assert.equal(v[0].reasons.outside_all_claims,1);assert.equal(v[0].recovery,'quarantine_and_retry');
- assert.equal(existsSync(join(r.cwd,'stray.txt')),false,'the stray file left the project…');
- const q=r.events(id,'scope_violation_cleanup')[0];assert.deepEqual(q.files,['stray.txt']);assert.equal(readFileSync(join(r.data,q.quarantine,'stray.txt'),'utf8'),'who wrote me?\n','…but was copied, verified, not destroyed');
- assert.deepEqual(r.events(id,'node_retry').filter((e:any)=>e.class==='scope_violation').map((e:any)=>e.node).sort(),['a','b'],'neither result was accepted: both candidates were re-run');
+ assert.equal(r.events(id,'scope_violation').length,0);
+ const audit=r.events(id,'scope_audit')[0];assert.deepEqual(audit.files,[{path:'stray.txt',change:'added'}]);
+ assert.equal(existsSync(join(r.cwd,'stray.txt')),true,'safe shared-repo side effects remain visible for final diff review');
+ assert.equal(r.events(id,'scope_violation_cleanup').length,0);
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.deepEqual(r.statuses(id),{a:'COMPLETED',b:'COMPLETED'});
 });
-test('tek ajan çalışırken kapsam dışı yazma kesin atfedilir ve yine engellenir; gerçek kaynak dosya değişikliği de engellenir',async t=>{
+test('tek ajan çalışırken kapsam dışı güvenli yazma audit edilir ve final diff review için korunur',async t=>{
  const r=arig(t,{nodes:[node('only')],manual:true});const {id,done}=r.run();await until(()=>r.running().length===1,'agent');w(r.cwd,'input.txt','tampered\n');w(r.cwd,'evil.py','print(1)\n');r.finish('do only');await done;
- const v=r.events(id,'scope_violation')[0];assert.equal(v.attribution,'certain');assert.deepEqual(v.files.map((f:any)=>f.path).sort(),['evil.py','input.txt']);assert.equal(r.store.get(id)!.status,'BLOCKED');assert.deepEqual(r.statuses(id),{only:'READY'});
+ const v=r.events(id,'scope_audit')[0];assert.deepEqual(v.files.map((f:any)=>f.path).sort(),['evil.py','input.txt']);assert.equal(r.store.get(id)!.status,'COMPLETED');assert.deepEqual(r.statuses(id),{only:'COMPLETED'});
 });
 test('taşıma/yeniden adlandırma ve silme: bir ajanın dosyasını başkasının kapsamına taşıması ve kapsam dışı silme algılanır',async t=>{
  const mv=arig(t,{nodes:[node('src',{scopes:['a.txt']}),node('dst',{scopes:['b.txt']})],manual:true,setup:cwd=>w(cwd,'a.txt','payload\n')});const m=mv.run();await until(()=>mv.running().length===2,'both');
  renameSync(join(mv.cwd,'a.txt'),join(mv.cwd,'b.txt'));mv.finish('do src');await sleep(20);mv.finish('do dst');await m.done;
  const v=mv.events(m.id,'scope_violation')[0];assert.ok(v,'cross-scope move detected');assert.ok(v.reasons.cross_scope_move>=1);assert.equal(mv.store.get(m.id)!.status,'BLOCKED');
  const del=arig(t,{nodes:[node('x')],manual:true});const d=del.run();await until(()=>del.running().length===1,'x');rmSync(join(del.cwd,'input.txt'));del.finish('do x');await d.done;
- assert.deepEqual(del.events(d.id,'scope_violation')[0].files,[{path:'input.txt',change:'deleted'}]);
+ assert.equal(del.store.get(d.id)!.status,'COMPLETED');assert.deepEqual(del.events(d.id,'scope_audit')[0].files,[{path:'input.txt',change:'deleted'}]);
  // a rename INSIDE one agent's scope is fine
  const ok=arig(t,{nodes:[node('dir',{scopes:['pkg']})],manual:true,setup:cwd=>w(cwd,'pkg/old.txt','k\n')});const o=ok.run();await until(()=>ok.running().length===1,'dir');renameSync(join(ok.cwd,'pkg/old.txt'),join(ok.cwd,'pkg/new.txt'));ok.finish('do dir');await o.done;assert.equal(ok.store.get(o.id)!.status,'COMPLETED');
 });
