@@ -601,7 +601,7 @@ export class Coordinator {
     this.calls.set(callId,active);this.startStopWatch();
     dispatched=true;this.store.event(task.id,'provider_call_started',{callId,node:active.node,role,provider:call.provider,model:call.model||null,effort:call.effort||null,attempt:attemptNo,staged,startedAt:invocationStarted,deadlineAt:active.deadlineAt,timeoutMs,resumedSession:!!(node&&priorProvider===chosen.provider&&priorSession)});
     scratchDir=freshScratch(task.id,active.node);
-    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,scratchDir,signal:active.ac.signal,readOnly:node?node.readOnly===true:true/* planner and reporter never write */,inactivityMs:this.config.providerInactivityMs[call.provider]??0,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId,node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
+    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,scratchDir,signal:active.ac.signal,readOnly:opts.contractRepair===true||(node?node.readOnly===true:true)/* planner and reporter never write */,contractRepair:opts.contractRepair===true,inactivityMs:this.config.providerInactivityMs[call.provider]??0,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId, node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
     const scratch=scratchUsage(scratchDir);if(!scratch.ok)throw new SandboxError(`Disposable scratch output rejected: ${scratch.reason}`,'scratch-limit');
     if(planningCall)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:'completed'});
     if(this.adaptive)this.pcap.onSuccess(chosen.provider);finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
@@ -627,7 +627,7 @@ export class Coordinator {
         try{
          const before=this.projectFingerprint(task.cwd);
          const repaired=await this.invokeContractRepair(task,node,result.text,repair.error??'invalid REPAIR_REQUEST serialization',call.provider);
-         if(this.projectFingerprint(task.cwd)!==before)throw new Error('contract repair changed project files');
+         if(!repaired.readOnlyEnforced&&this.projectFingerprint(task.cwd)!==before)throw new Error('contract repair changed project files');
          const checked=extractRepairRequest(repaired.text);
          if(checked.request){
           result.text=repaired.text;

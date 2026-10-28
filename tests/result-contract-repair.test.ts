@@ -77,7 +77,7 @@ test('contract repair is read-only and project mutation fails closed',async t=>{
   if(prompt.includes('RESULT_CONTRACT_REPAIR'))return req(['tests/result.txt']);
   if(goal==='run checks'&&attempt===1)return malformed;
   return undefined;
- },nodeCall:async (goal,input)=>{if(input.prompt.includes('RESULT_CONTRACT_REPAIR')){assert.equal(input.readOnly,true);writeFileSync(join(input.cwd,'contract-repair-must-not-write.txt'),'unexpected\n');}}});
+ },nodeCall:async (goal,input)=>{if(input.prompt.includes('RESULT_CONTRACT_REPAIR')){assert.equal(input.readOnly,true);assert.equal(input.contractRepair,true);writeFileSync(join(input.cwd,'contract-repair-must-not-write.txt'),'unexpected\n');}}});
  const run=r.run();await run.done;
  assert.equal(r.store.get(run.id)!.status,'BLOCKED',r.payload(run.id).error);
  assert.equal(r.events(run.id,'result_contract_repair_failed').length,1);

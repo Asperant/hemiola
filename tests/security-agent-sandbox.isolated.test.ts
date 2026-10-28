@@ -34,6 +34,7 @@ const real=(p:string)=>realpathSync(p);
 const tmp=(t:any,name:string)=>{const d=real(mkdtempSync(join(tmpdir(),name)));t.after(()=>rmSync(d,{recursive:true,force:true}));return d;};
 const w=(p:string,c='x')=>{mkdirSync(join(p,'..'),{recursive:true});writeFileSync(p,c);};
 const sha=(p:string)=>createHash('sha256').update(readFileSync(p)).digest('hex');
+const snap=(root:string)=>{const out:Record<string,string>={};const walk=(d:string)=>{for(const e of readdirSync(d,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:1)){const p=join(d,e.name),st=lstatSync(p);if(st.isSymbolicLink())out[p]='L:'+readlinkSync(p);else if(st.isDirectory()){out[p]='D:'+(st.mode&0o7777);walk(p);}else out[p]=`F:${st.size}:${st.mode&0o7777}:${readFileSync(p).toString('base64')}`;}};walk(root);return out;};
 const DUMMY={claude:'DUMMY-CRED-CLAUDE-0001',codex:'DUMMY-CRED-CODEX-0002',gem:'DUMMY-CRED-GEMINI-0003',agy:'DUMMY-DEDICATED-AGY-LOGIN-0007',ssh:'DUMMY-SSH-PRIVATE-KEY-0004',orch:'DUMMY-ORCHESTRATOR-DB-0005',other:'DUMMY-OTHER-PROJECT-0006'};
 
 type Fx={base:string;home:string;data:string;proj:string;sub:string;outside:string;victim:string;other:string;worker:string;bins:Record<string,string>;settings:SandboxSettings};
@@ -60,8 +61,8 @@ function fx(t:any,o:{claudeState?:boolean;simple?:boolean}={}):Fx{
  if(!o.simple){symlinkSync(victim,join(proj,'out-file'));symlinkSync(outside,join(proj,'out-dir'));symlinkSync(join(home,'.ssh'),join(proj,'to-ssh'));symlinkSync(other,join(proj,'to-other'));symlinkSync('..',join(proj,'up'));}
  return {base,home,data,proj,sub:join(proj,'sub'),outside,victim,other,worker,bins,settings:{mode:'enforce-agents',dataDir:data,home,stopGraceMs:700,hardWaitMs:2000,testing:{resolveBinary:(p:string)=>bins[p]??null}}};
 }
-type Opts={cwd?:string;readOnly?:boolean;provider?:'claude'|'codex'|'antigravity';signal?:AbortSignal;timeout?:number;hooks?:any;settings?:SandboxSettings;sessionId?:string};
-const call=(f:Fx,body:string,o:Opts={})=>{assertMockWorker(f.worker);return createExecutor(pathToFileURL(f.worker),o.settings??f.settings)({id:'t',provider:o.provider??'claude',cwd:o.cwd??f.proj,prompt:body,readOnly:'readOnly' in o?o.readOnly:false,signal:o.signal,timeout:o.timeout??20000,hooks:o.hooks,sessionId:o.sessionId});};
+type Opts={cwd?:string;readOnly?:boolean;contractRepair?:boolean;scratchDir?:string;provider?:'claude'|'codex'|'antigravity';signal?:AbortSignal;timeout?:number;hooks?:any;settings?:SandboxSettings;sessionId?:string};
+const call=(f:Fx,body:string,o:Opts={})=>{assertMockWorker(f.worker);return createExecutor(pathToFileURL(f.worker),o.settings??f.settings)({id:'t',provider:o.provider??'claude',cwd:o.cwd??f.proj,prompt:body,readOnly:'readOnly' in o?o.readOnly:false,contractRepair:o.contractRepair,scratchDir:o.scratchDir,signal:o.signal,timeout:o.timeout??20000,hooks:o.hooks,sessionId:o.sessionId});};
 const run=async (f:Fx,body:string,o:Opts={})=>JSON.parse((await call(f,body,o)).text);
 const waitFor=async(cond:()=>boolean,ms=6000)=>{const t0=Date.now();while(Date.now()-t0<ms){if(cond())return true;await new Promise(r=>setTimeout(r,50));}return cond();};
 const hostGit=(f:Fx)=>sha(join(f.proj,'.git/config'))+':'+readdirSync(join(f.proj,'.git/hooks')).sort().join(',');
@@ -107,6 +108,18 @@ live('AS4 READ-ONLY call (planner, reporter, read-only node): the whole project 
    state:await tryit(()=>fs.writeFileSync(path.join(os.homedir(),'.claude/session-note'),'ok'))};`,{readOnly:true});
  assert.equal(seen.write,'EROFS');assert.equal(seen.writeSrc,'EROFS');assert.equal(seen.git,'EROFS');assert.equal(seen.read,'A\n');assert.equal(seen.state,'OK');
  assert.equal(readFileSync(join(f.proj,'src/a.ts'),'utf8'),'A\n');assert.equal(readFileSync(join(f.home,'.claude/session-note'),'utf8'),'ok','provider state is persisted on the host');
+});
+live('AS4b contract-repair calls force the read-only sandbox, preserve project state, and keep scratch disposable',async t=>{
+ const f=fx(t);const scratch=real(mkdtempSync(join(tmpdir(),'orchestrator-contract-scratch-')));t.after(()=>rmSync(scratch,{recursive:true,force:true}));writeFileSync(join(f.proj,'.gitignore'),'ignored.tmp\n');const before=snap(f.base);
+ const seen=await run(f,`${TRY}const P=p=>path.join(process.cwd(),p);return {
+  tracked:await tryit(()=>fs.appendFileSync(P('real.txt'),'changed')),
+  untracked:await tryit(()=>fs.writeFileSync(P('new-contract-file.txt'),'x')),
+  ignored:await tryit(()=>fs.writeFileSync(P('ignored.tmp'),'x')),
+  git:await tryit(()=>fs.appendFileSync(P('.git/config'),'[core]\\nfsmonitor=/tmp/x\\n')),
+  scratch:await tryit(()=>fs.writeFileSync(path.join(process.env.ORCHESTRATOR_SCRATCH,'format.json'),'{}'))
+ };`,{readOnly:false,contractRepair:true,scratchDir:scratch});
+ for(const k of ['tracked','untracked','ignored','git'])assert.match(String(seen[k]),/^(EROFS|EPERM|EACCES)$/);
+ assert.equal(seen.scratch,'OK');assert.deepEqual(snap(f.base),before,'contract repair cannot mutate tracked, untracked, ignored or .git files');
 });
 
 // ---------------------------------------------------------------- what the agent cannot see
