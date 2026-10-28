@@ -6,8 +6,8 @@ import {createHash} from 'node:crypto';
 import {lstatSync,readFileSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
 
-/** Prefix for every trusted `git` invocation: no filesystem monitor program, no hooks, no pager. */
-export const GIT_HARDENING:readonly string[]=['-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null','-c','core.pager=cat','-c','core.sshCommand=false'];
+/** Prefix for every trusted `git` invocation: no filesystem monitor program, no hooks, no pager. `--no-optional-locks`: observation commands (`status`, `diff`, ...) never rewrite the index just to refresh stat data. */
+export const GIT_HARDENING:readonly string[]=['--no-optional-locks','-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null','-c','core.pager=cat','-c','core.sshCommand=false'];
 /** Extra flags for `git diff`/`git show`: never launch an external diff program or a textconv filter. */
 export const GIT_NO_EXEC_DIFF:readonly string[]=['--no-ext-diff','--no-textconv'];
 /** Environment for trusted Git commands: no external diff, no askpass/editor programs from the ambient environment. */

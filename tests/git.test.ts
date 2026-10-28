@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitManager } from '../src/execution/git-manager.js';
+import { GIT_HARDENING } from '../src/execution/git-safe.js';
+import { changedFiles } from '../src/panel/queries.js';
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'orchestrator-git-'));
@@ -71,7 +73,7 @@ test('commit is refused (never forced) when HEAD moved or the repository control
   try {
     const b = f.manager.snapshot(); writeFileSync(join(f.cwd, 'task.txt'), 'task edit');
     f.git('commit', '--allow-empty', '-qm', 'external');
-    assert.throws(() => f.manager.commit(b, 'x'), /HEAD\/index changed/);
+    assert.throws(() => f.manager.commit(b, 'x'), /HEAD changed/);
     const b2 = f.manager.snapshot(); mkdirSync(join(f.cwd, '.git/hooks'), { recursive: true }); writeFileSync(join(f.cwd, '.git/hooks/post-commit'), '#!/bin/sh\n');
     assert.throws(() => f.manager.commit(b2, 'x'), /control files/);
     assert.equal(readFileSync(join(f.cwd, 'task.txt'), 'utf8'), 'task edit');
@@ -104,4 +106,71 @@ test('a repository without any commit works: dirty paths are recorded, the first
     assert.equal(execFileSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd, encoding: 'utf8' }).trim(), 'task.txt');
     assert.equal(readFileSync(join(cwd, 'mine.txt'), 'utf8'), 'user work, never committed');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+const indexBytes = (cwd: string) => readFileSync(join(cwd, '.git/index')).toString('base64');
+const touch = (path: string) => { const t = new Date(Date.now() + 5000); utimesSync(path, t, t); };
+
+test('the index FILE changing byte-wise is not a reason to withhold: a read-only Git reader that refreshes stat data between the baseline and the commit does not matter', () => {
+  const f = fixture();
+  try {
+    const b = f.manager.snapshot();
+    writeFileSync(join(f.cwd, 'task.txt'), 'task done');
+    touch(join(f.cwd, 'user.txt'));               // an untouched tracked file whose stat data is now stale
+    const before = indexBytes(f.cwd);
+    f.git('status', '--porcelain');               // an ordinary (non --no-optional-locks) reader, like the panel used to be: it rewrites the index
+    assert.notEqual(indexBytes(f.cwd), before, 'the fixture really changed the index file');
+    assert.ok(f.manager.commit(b, 'task'));
+    assert.equal(f.git('show', 'HEAD:task.txt'), 'task done');
+  } finally { f.cleanup(); }
+});
+
+test('trusted Git observation (status, as the panel uses it, and every GitManager read) leaves the index file untouched: --no-optional-locks', () => {
+  const f = fixture();
+  try {
+    touch(join(f.cwd, 'user.txt'));
+    const before = indexBytes(f.cwd);
+    execFileSync('git', [...GIT_HARDENING, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: f.cwd });
+    assert.equal(indexBytes(f.cwd), before);
+    assert.deepEqual(f.manager.changedPaths(f.manager.snapshot()), []);
+    assert.equal(indexBytes(f.cwd), before, 'GitManager reads do not rewrite it either');
+  } finally { f.cleanup(); }
+});
+
+test('the panel file list (changedFiles) does not rewrite the index of a running task', () => {
+  const f = fixture();
+  try {
+    touch(join(f.cwd, 'user.txt')); writeFileSync(join(f.cwd, 'new.txt'), 'n');
+    const before = indexBytes(f.cwd);
+    const view = changedFiles(f.cwd, null, 'RUNNING');
+    assert.equal(view.available, true); assert.deepEqual(view.files.map(x => x.path), ['new.txt']);
+    assert.equal(indexBytes(f.cwd), before);
+  } finally { f.cleanup(); }
+});
+
+test('semantic guard: a path the task would commit whose index entry was changed from OUTSIDE (staged by someone else) withholds the commit; nothing is reset', () => {
+  const f = fixture();
+  try {
+    const b = f.manager.snapshot();
+    writeFileSync(join(f.cwd, 'task.txt'), 'task edit'); writeFileSync(join(f.cwd, 'new.txt'), 'new by task');
+    f.git('add', 'task.txt');                    // someone stages the very file the task edited
+    assert.throws(() => f.manager.commit(b, 'x'), /index state of 1 path\(s\).*task\.txt/);
+    f.git('reset', '-q', 'task.txt'); f.git('add', 'new.txt');   // ... or a new file of the task
+    assert.throws(() => f.manager.commit(b, 'x'), /index state of 1 path\(s\).*new\.txt/);
+    assert.equal(readFileSync(join(f.cwd, 'task.txt'), 'utf8'), 'task edit'); assert.equal(f.git('log', '--format=%s', '-1'), 'initial');
+    f.git('reset', '-q', 'new.txt');
+    assert.ok(f.manager.commit(b, 'ok'), 'once the outside staging is gone the same task commits');
+  } finally { f.cleanup(); }
+});
+
+test('the user\'s own staging from BEFORE the task survives the task commit (its paths are not the task\'s)', () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.cwd, 'user.txt'), 'staged by the user BEFORE the task'); f.git('add', 'user.txt');
+    const b = f.manager.snapshot();
+    writeFileSync(join(f.cwd, 'task.txt'), 'task');
+    assert.deepEqual(f.manager.changedPaths(b), ['task.txt']);
+    assert.ok(f.manager.commit(b, 'task'));
+    assert.equal(f.git('show', ':user.txt'), 'staged by the user BEFORE the task'); assert.equal(f.git('show', 'HEAD:user.txt'), 'original');
+  } finally { f.cleanup(); }
 });

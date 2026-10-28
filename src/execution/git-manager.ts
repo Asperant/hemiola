@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
-import { GIT_HARDENING, GIT_NO_EXEC_DIFF, controlFingerprint, gitEnv } from './git-safe.js';
+import { GIT_HARDENING, controlFingerprint, gitEnv } from './git-safe.js';
 import { hashFileStreaming } from './checkpoints.js';
 import { assertTrusted, isPinned, pinnedArgs, type GitPin } from './git-pin.js';
 
@@ -16,7 +16,7 @@ const MAX_BACKUP_FILE = 10 * 1024 * 1024, MAX_BACKUP_TOTAL = 100 * 1024 * 1024;
  */
 export type DirtyState = { hash: string; mode: number; kind: 'file' | 'symlink' | 'absent' | 'other'; backup: string | null };
 export interface Baseline {
-  version: 2; root: string; head: string | null; index: string;
+  version: 2; root: string; head: string | null;
   /** Paths dirty at the start (staged, unstaged or untracked-not-ignored) with the state they were in. */
   dirty: Record<string, DirtyState>; id: string;
   /** Digest of the repository control files (config, hooks, attributes) at the baseline. */
@@ -52,10 +52,6 @@ export class GitManager {
   /** True when the config/hooks/attributes changed since the baseline. A baseline recorded before this check existed cannot be compared and is reported as unchanged. */
   controlChanged(b: Baseline): boolean { return b.control !== undefined && b.control !== this.control(); }
   private head(): string | null { try { return this.git(['rev-parse', '--verify', 'HEAD']).trim(); } catch { return null; } }
-  private index(): string {
-    const path = resolve(this.cwd, this.git(['rev-parse', '--git-path', 'index']).trim());
-    try { return readFileSync(path).toString('base64'); } catch { return ''; }
-  }
   private list(args: string[]): string[] { return this.git(args).split('\0').filter(Boolean); }
   /** Content/mode state of one working-tree path. Never throws: whatever cannot be read is recorded as such. */
   private stateOf(path: string, backup?: { dir: string; total: number }): DirtyState {
@@ -74,21 +70,23 @@ export class GitManager {
     } catch { return { hash: '', mode: st.mode & 0o777, kind: 'other', backup: null }; }
   }
   private same(a: DirtyState, b: DirtyState): boolean { return a.kind === b.kind && a.hash === b.hash && a.mode === b.mode; }
-  /** Paths that differ from HEAD right now: staged, unstaged and untracked (not ignored). */
-  private dirtyNow(head: string | null): string[] {
+  /**
+   * Paths that differ from HEAD right now: staged, unstaged and untracked (not ignored). Uses `status`, which honours `--no-optional-locks`; the porcelain `diff` refreshes and REWRITES the
+   * index file even then, so the orchestrator's own observation never uses it.
+   */
+  private dirtyNow(): string[] {
     const paths = new Set<string>();
-    for (const args of [head ? ['diff', ...GIT_NO_EXEC_DIFF, '--name-only', '-z', 'HEAD', '--'] : ['ls-files', '-z', '--cached'], ['ls-files', '--others', '--exclude-standard', '-z']]) for (const p of this.list(args)) paths.add(p);
+    for (const e of this.list(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'])) if (e.length >= 4 && e[2] === ' ') paths.add(e.slice(3));
     return [...paths].sort();
   }
   snapshot(): Baseline {
     const head = this.head();
     const backup = { dir: this.backupDir, total: 0 };
     const dirty: Record<string, DirtyState> = Object.create(null);
-    // staged-vs-HEAD and unstaged-vs-index both count as the user's own uncommitted work
-    const paths = new Set<string>(this.dirtyNow(head));
-    for (const args of [['diff', ...GIT_NO_EXEC_DIFF, '--name-only', '-z'], ...(head ? [['diff', ...GIT_NO_EXEC_DIFF, '--cached', '--name-only', '-z']] : [])]) for (const p of this.list(args)) paths.add(p);
+    // staged, unstaged and untracked-not-ignored all count as the user's own uncommitted work
+    const paths = new Set<string>(this.dirtyNow());
     for (const p of [...paths].sort()) dirty[p] = this.stateOf(p, backup);
-    return { version: 2, root: this.cwd, head, index: this.index(), dirty, id: randomUUID(), control: this.control() };
+    return { version: 2, root: this.cwd, head, dirty, id: randomUUID(), control: this.control() };
   }
   /** Dirty-at-start paths whose content the task changed or removed (the user's uncommitted work was overwritten). Read-only. */
   userDirtyChanged(b: Baseline): string[] {
@@ -96,19 +94,35 @@ export class GitManager {
   }
   /** Paths (relative to the repository root) the task changed: everything that differs from HEAD, except the user's dirty-at-start paths that are still exactly as they were. Read-only. */
   changedPaths(b: Baseline): string[] {
-    return this.dirtyNow(this.head()).filter(p => !(b.dirty[p] && this.same(b.dirty[p]!, this.stateOf(p))));
+    return this.dirtyNow().filter(p => !(b.dirty[p] && this.same(b.dirty[p]!, this.stateOf(p))));
+  }
+  /**
+   * Paths whose index entry differs from HEAD's entry: staged, intent-to-add or unmerged from OUTSIDE the task (the provider sandbox cannot write `.git`). Committing them would overwrite that
+   * staging in the real index. This is the semantic check; the index FILE changing byte-wise (stat refreshes by any Git reader) says nothing and is not looked at.
+   */
+  private stagedElsewhere(head: string | null, paths: string[]): string[] {
+    const index = new Map<string, string>(), tree = new Map<string, string>();
+    for (let i = 0; i < paths.length; i += 200) {
+      const chunk = paths.slice(i, i + 200);
+      for (const rec of this.list(['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...chunk])) { const t = rec.indexOf('\t'); const [mode, sha, stage] = rec.slice(0, t).split(' '); index.set(rec.slice(t + 1), `${mode} ${sha} ${stage}`); }
+      if (head) for (const rec of this.list(['--literal-pathspecs', 'ls-tree', '-z', head, '--', ...chunk])) { const t = rec.indexOf('\t'); const [mode, , sha] = rec.slice(0, t).split(' '); tree.set(rec.slice(t + 1), `${mode} ${sha} 0`); }
+    }
+    return paths.filter(p => index.get(p) !== tree.get(p));
   }
   /**
    * Commits only the task's paths with a temporary index; the user's real index and working tree are not touched. Throws (the caller turns that into `commit_withheld`) when a safe commit
-   * is not possible: HEAD/index moved since the baseline, repository control files changed, the task changed a user-dirty path, or the repository changed while committing.
+   * is not possible: HEAD moved since the baseline, repository control files changed, the task changed a user-dirty path, the index state of a path to commit was changed from outside, or the
+   * repository changed while committing.
    */
   commit(b: Baseline, message: string): string | null {
-    if (b.root !== this.cwd || b.head !== this.head() || b.index !== this.index()) throw new Error('Repository HEAD/index changed since the task started');
+    if (b.root !== this.cwd || b.head !== this.head()) throw new Error('Repository HEAD changed since the task started');
     if (this.controlChanged(b)) throw new Error('Repository control files (.git/config, hooks, attributes) changed during the task');
     const touched = this.userDirtyChanged(b);
     if (touched.length) throw new Error(`the task changed ${touched.length} file(s) that had uncommitted user changes when it started`);
     const paths = this.changedPaths(b);
     if (!paths.length) return null;
+    const staged = this.stagedElsewhere(b.head, paths);
+    if (staged.length) throw new Error(`the index state of ${staged.length} path(s) the task would commit was changed from outside (${staged.slice(0, 3).join(', ')})`);
     const stamp = () => paths.map(p => p + '\0' + this.stateOf(p).hash).join('\n');
     const before = stamp();
     const temporaryIndex = resolve(this.backupDir, `index-${randomUUID()}`);
@@ -119,7 +133,7 @@ export class GitManager {
       for (const path of paths) this.git(['--literal-pathspecs', 'add', '-A', '--', path], env);
       const tree = this.git(['write-tree'], env).trim();
       const commit = this.git(['commit-tree', tree, ...(b.head ? ['-p', b.head] : []), '-m', message], env).trim();
-      if (stamp() !== before || b.index !== this.index()) throw new Error('Concurrent repository modification detected');
+      if (stamp() !== before || b.head !== this.head()) throw new Error('Concurrent repository modification detected');
       this.git(['update-ref', 'HEAD', commit, b.head ?? '0000000000000000000000000000000000000000']);
       // Only paths proven clean at baseline may be reconciled in the real index.
       for (const path of paths) this.git(['--literal-pathspecs', 'reset', '-q', commit, '--', path]);

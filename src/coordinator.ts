@@ -804,7 +804,7 @@ export class Coordinator {
       this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});return;}
     // Tests are a prerequisite for automatic commit, never accept a model's claim.
     let commit=null;let withheld:{reasons:string[];files:string[]}|null=null;
-    // A commit that cannot be made safely (HEAD/index moved, Git control files changed, concurrent change) is WITHHELD: the verified files stay in the working tree, nothing is reset, the task still completes.
+    // A commit that cannot be made safely (HEAD moved, an index entry of a path to commit changed from outside, Git control files changed, concurrent change) is WITHHELD: the verified files stay in the working tree, nothing is reset, the task still completes.
     if(git&&baseline&&check.validated){try{commit=git.commit(baseline,'orchestrator: '+task.id);}catch(e:any){withheld={reasons:[redact(String(e?.message||e)).slice(0,300)],files:[]};this.store.event(task.id,'commit_withheld',{reasons:withheld.reasons,files:[],note:'the verified files stay in the working tree, uncommitted'});}}
     payload={...payload,failedChecks:[],...(withheld?{commitWithheld:withheld}:{})};
     {const report=nodeStatusReport(this.store.nodes(task.id) as never,{validated:check.validated,ok:check.ok});payload={...payload,report};this.store.event(task.id,'final_report_status',{counts:report.counts,nodes:report.nodes.slice(0,60)});}

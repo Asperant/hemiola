@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync,mkdirSync,readFileSync,writeFileSync,readdirSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,writeFileSync,readdirSync,utimesSync} from 'node:fs';
 import {join} from 'node:path';
 import {arig,node} from './adaptive-helpers.js';
 import {Ledger,hardProtectedPath} from '../src/adaptive/scopes.js';
@@ -80,8 +80,8 @@ test('S10 HARD PROTECTION of the user\'s start-dirty files: overwriting one stop
 test('S11 a commit that cannot be made safely is WITHHELD (event + report), the task still COMPLETES and nothing is reset',async t=>{
  const r=arig(t,{git:true,nodes:[node('a')],onNode:(_g,cwd)=>{w(cwd,'a.txt');git(cwd,'-c','user.email=u@e.invalid','-c','user.name=u','commit','--allow-empty','-qm','someone else committed meanwhile');}});
  const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
- const ev=r.events(id,'commit_withheld');assert.equal(ev.length,1);assert.match(ev[0].reasons[0],/HEAD\/index changed/);assert.equal(r.payload(id).commit??null,null);assert.ok(existsSync(join(r.cwd,'a.txt')));
- assert.match(r.calls.filter(c=>c.role==='final')[0]!.prompt,/WITHHELD: .*HEAD\/index changed/,'the final report states why there is no commit');
+ const ev=r.events(id,'commit_withheld');assert.equal(ev.length,1);assert.match(ev[0].reasons[0],/HEAD changed/);assert.equal(r.payload(id).commit??null,null);assert.ok(existsSync(join(r.cwd,'a.txt')));
+ assert.match(r.calls.filter(c=>c.role==='final')[0]!.prompt,/WITHHELD: .*HEAD changed/,'the final report states why there is no commit');
 });
 test('S12 remainingWork does not block verification or the commit: the done work is verified and committed, the remaining work is stated in the final report',async t=>{
  const r=arig(t,{git:true,nodes:[node('a')],plan:{remainingWork:'phase 2: the HTTP API'},onNode:(_g,cwd)=>w(cwd,'a.txt'),continuation:()=>'not json at all'});
@@ -95,4 +95,15 @@ test('S13 an unresolvable scope or a writer without scopes never stops the task:
  const id=r.store.submit('Execute the persisted graph',r.cwd);for(const n of nodes)r.store.saveNode(id,{...n,id:id+':'+n.key,status:'READY',attempts:0});
  r.store.patch(id,'READY',{phase:'execution',plan:{nodes,checks:[]},adaptive:{startedAt:Date.now(),expansions:0}});
  await r.coordinator.tick();assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.peak,1,'the whole-project writers ran exclusively');
+});
+test('S14 a read-only Git reader (the panel, a human `git status`) rewriting the index file during the task does not withhold the commit',async t=>{
+ const r=arig(t,{git:true,nodes:[node('a')],onNode:(_g,cwd)=>{w(cwd,'a.txt');const later=new Date(Date.now()+5000);utimesSync(join(cwd,'input.txt'),later,later);git(cwd,'status','--porcelain');}});
+ const head=git(r.cwd,'rev-parse','HEAD');const {id,done}=r.run();await done;
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.events(id,'commit_withheld').length,0);assert.ok(r.payload(id).commit);assert.notEqual(git(r.cwd,'rev-parse','HEAD'),head);assert.equal(git(r.cwd,'show','HEAD:a.txt'),'x');
+});
+test('S15 the index entry of a path the task commits being changed from OUTSIDE (staged by someone else) withholds the commit; the task completes and nothing is reset',async t=>{
+ const r=arig(t,{git:true,nodes:[node('a')],onNode:(_g,cwd)=>{w(cwd,'a.txt');git(cwd,'add','a.txt');}});
+ const head=git(r.cwd,'rev-parse','HEAD');const {id,done}=r.run();await done;
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);const ev=r.events(id,'commit_withheld');assert.equal(ev.length,1);assert.match(ev[0].reasons[0],/index state of 1 path\(s\).*a\.txt/);
+ assert.equal(git(r.cwd,'rev-parse','HEAD'),head);assert.ok(existsSync(join(r.cwd,'a.txt')));assert.equal(r.payload(id).commit??null,null);
 });
