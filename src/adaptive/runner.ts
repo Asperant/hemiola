@@ -557,8 +557,9 @@ export class AdaptiveRunner{
 
  // ---------------------------------------------------------------- dynamic graph
  /**
-  * Validates a node's repair request and either directs it to an existing canonical owner or builds a narrow repair node (nothing is saved here). Deterministic and fail-closed: files must be existing,
-  * literal, non-protected project files. Repair arbitration prefers the requester or the latest successful real writer recorded on the node; planned-owner metadata is only a fallback when no actual writer exists.
+  * Validates a node's repair request and either directs it to an existing canonical owner or builds a narrow repair node (nothing is saved here). Deterministic and fail-closed: targets must be
+  * literal, non-protected project paths. A path may be a not-yet-created file or directory when its canonical claim is already covered by the task plan. Repair arbitration prefers the requester or the latest
+  * successful real writer recorded on the node; planned-owner metadata is only a fallback when no actual writer exists.
   *
   * REPAIR WAVE. The original requester (a normal node) asks once per round. A repair node that finds yet another defect in a file it does not own reports it the same way; that is a FOLLOW-UP
   * of the same wave, managed by the coordinator: a new narrow repair node (it runs after the requesting repair node), attached to the ORIGINAL requester, which keeps waiting and reruns only when
@@ -591,7 +592,6 @@ export class AdaptiveRunner{
    if(sensitiveGeneratedPath(prefix?prefix+'/'+f:f))return no(`${safeRelativePath(f)} is a protected or credential-like path`);
    const claim=canonicalClaim(e.root,f,prefix,'write');
    if(claim.unsafe||claim.scope?.pattern)return no(`${safeRelativePath(f)} cannot be a repair scope${claim.note?` (${claim.note})`:''}`);
-   if(current[prefix?prefix+'/'+f:f]===undefined)return no(`${safeRelativePath(f)} does not exist (a repair fixes existing files)`);
    const ownerCandidates=nodes.filter(o=>!o.readOnly&&!o.key.startsWith('repair-')&&this.claimsOf(o).some(x=>!x.unsafe&&claimsOverlap(x,claim)));
    const actual=ownerCandidates.filter(o=>o.producedFiles?.includes(prefix?prefix+'/'+f:f));
    const latestTimes=new Map(actual.map(o=>[o.key,o.producedAt?.[prefix?prefix+'/'+f:f]??0]));

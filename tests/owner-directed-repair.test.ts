@@ -81,6 +81,51 @@ test('latest successful writer wins over a future planned owner',async t=>{
  assert.equal(r.events(id,'node_repair_refused').length,0);assert.equal(readFileSync(join(r.cwd,'README.md'),'utf8'),'fixed\n');
 });
 
+test('a missing file inside a planned scope is redirected to its single planned owner',async t=>{
+ const r=arig(t,{config:{adaptiveMaxAgents:1,adaptiveOptimizePlan:false,nodeSizing:'off'},nodes:[
+  node('tests-owner',{goal:'write the new test',scopes:['tests'],priority:10}),
+  node('requester',{goal:'run checks',scopes:['src'],priority:100}),
+ ],reply:(g,a)=>g==='run checks'&&a===1?req(['tests/new.test.ts'],'a new test file is required'):undefined,onNode:(g,cwd)=>{
+  if(g==='write the new test')w(cwd,'tests/new.test.ts','created\n');
+  if(g==='run checks')w(cwd,'src/result.txt','ok\n');
+ }});
+ const {id,done}=r.run();await done;
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
+ assert.deepEqual(r.started.map(x=>x.goal),['run checks','write the new test','run checks']);
+ assert.deepEqual(r.events(id,'node_repair_redirected')[0].owners,['tests-owner']);
+ assert.equal(readFileSync(join(r.cwd,'tests/new.test.ts'),'utf8'),'created\n');
+});
+
+test('a missing directory target stays in the shared repo and is visible to the requester rerun',async t=>{
+ const r=arig(t,{config:{adaptiveMaxAgents:1},nodes:[
+  node('fixtures-owner',{goal:'prepare fixtures',scopes:['tests'],priority:10}),
+  node('requester',{goal:'run checks',scopes:['src'],priority:100}),
+ ],reply:(g,a)=>g==='run checks'&&a===1?req(['tests/fixtures'],'the fixture directory must be created'):undefined,onNode:(g,cwd)=>{
+  if(g==='prepare fixtures')w(cwd,'tests/fixtures/fixture.json','{}\n');
+  if(g==='run checks'){
+   if(r.started.filter(x=>x.goal===g).length>1)assert.equal(readFileSync(join(cwd,'tests/fixtures/fixture.json'),'utf8'),'{}\n');
+   w(cwd,'src/result.txt','ok\n');
+  }
+ }});
+ const {id,done}=r.run();await done;
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
+ assert.deepEqual(r.started.map(x=>x.goal),['run checks','prepare fixtures','run checks']);
+ assert.equal(readFileSync(join(r.cwd,'tests/fixtures/fixture.json'),'utf8'),'{}\n');
+});
+
+test('missing targets with multiple suitable planned owners remain fail-closed',async t=>{
+ const r=arig(t,{config:{adaptiveMaxAgents:1,adaptiveOptimizePlan:false,nodeSizing:'off'},nodes:[
+  node('owner-a',{goal:'own tests A',scopes:['tests'],priority:10}),
+  node('owner-b',{goal:'own tests B',scopes:['tests'],priority:9}),
+  node('requester',{goal:'run checks',scopes:['src'],priority:100}),
+ ],reply:g=>g==='run checks'?req(['tests/missing.test.ts'],'ambiguous missing target'):undefined,onNode:(g,cwd)=>{if(g==='run checks')w(cwd,'src/result.txt','ok\n')}});
+ const {id,done}=r.run();await done;
+ assert.equal(r.store.get(id)!.status,'BLOCKED');
+ assert.equal(r.events(id,'node_repair_refused').length,1);
+ assert.match(r.events(id,'node_repair_refused')[0].reason,/not owned|ambiguous/i);
+ assert.equal(r.store.nodes(id).filter(n=>n.key.startsWith('repair-')).length,0);
+});
+
 test('conflicting successful writer provenance remains fail-closed',async t=>{
  const r=arig(t,{config:{adaptiveMaxAgents:1,adaptiveOptimizePlan:false,nodeSizing:'off'},setup:cwd=>w(cwd,'README.md','old\n'),nodes:[
   node('writer-a',{goal:'write README A',scopes:['README.md'],priority:100}),
