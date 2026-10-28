@@ -51,3 +51,50 @@ test('duplicate owner directive and dependency cycle are bounded and do not over
  const r=arig(t,{config:{adaptiveMaxAgents:1,nodeRepairRounds:1,taskRepairRounds:4},setup:cwd=>w(cwd,'README.md','still-bad\n'),nodes:[node('docs',{goal:'write the README',scopes:['README.md']}),node('checks',{goal:'run the integration checks',scopes:['tests']})],reply:(g,a)=>isRequester(g)?req(['README.md']):undefined,onNode:(g,cwd)=>{if(g==='write the README')w(cwd,'README.md','still-bad\n');if(isRequester(g))w(cwd,'tests/result.txt')},});
  const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.store.nodes(id).filter(n=>n.key.startsWith('repair-')).length,0);assert.equal(r.events(id,'node_repair_redirected').length,1);assert.equal(r.events(id,'node_repair_refused').length,1);
 });
+
+test('requester self-repairs when a future planned owner overlaps the same file',async t=>{
+ const r=arig(t,{config:{adaptiveMaxAgents:1,adaptiveOptimizePlan:false,nodeSizing:'off'},setup:cwd=>w(cwd,'README.md','old\n'),nodes:[
+  node('requester',{goal:'run checks',scopes:['README.md'],priority:100}),
+  node('future',{goal:'future docs pass',scopes:['README.md'],priority:1}),
+ ],reply:(g,a)=>g==='run checks'&&a===1?req(['README.md']):undefined,onNode:(g,cwd)=>{
+  if(g==='run checks')w(cwd,'README.md',r.started.filter(x=>x.goal===g).length===1?'bad\n':'fixed\n');
+ }});
+ const {id,done}=r.run();await done;
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
+ const redirected=r.events(id,'node_repair_redirected');assert.equal(redirected.length,1);assert.equal(redirected[0].requesterOwns,true);
+ assert.equal(r.events(id,'node_repair_refused').length,0);assert.equal(r.store.nodes(id).filter(n=>n.key.startsWith('repair-')).length,0);
+});
+
+test('latest successful writer wins over a future planned owner',async t=>{
+ const r=arig(t,{config:{adaptiveMaxAgents:1},setup:cwd=>w(cwd,'README.md','old\n'),nodes:[
+  node('writer',{goal:'write the README',scopes:['README.md'],priority:100}),
+  node('future',{goal:'future docs pass',scopes:['README.md'],priority:1}),
+  node('requester',{goal:'run checks',scopes:['tests'],priority:90,dependsOn:['writer','future']}),
+ ],reply:(g,a)=>g==='run checks'&&a===1?req(['README.md']):undefined,onNode:(g,cwd)=>{
+  if(g==='write the README')w(cwd,'README.md',r.started.filter(x=>x.goal===g).length===1?'initial\n':'fixed\n');
+  if(g==='run checks')w(cwd,'tests/result.txt','ok\n');
+ }});
+ const {id,done}=r.run();await done;
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
+ const redirected=r.events(id,'node_repair_redirected');assert.equal(redirected.length,1);assert.deepEqual(redirected[0].owners,['writer']);
+ assert.equal(r.store.nodes(id).find(n=>n.key==='future')!.producedFiles?.includes('README.md')??false,false);
+ assert.equal(r.events(id,'node_repair_refused').length,0);assert.equal(readFileSync(join(r.cwd,'README.md'),'utf8'),'fixed\n');
+});
+
+test('conflicting successful writer provenance remains fail-closed',async t=>{
+ const r=arig(t,{config:{adaptiveMaxAgents:1,adaptiveOptimizePlan:false,nodeSizing:'off'},setup:cwd=>w(cwd,'README.md','old\n'),nodes:[
+  node('writer-a',{goal:'write README A',scopes:['README.md'],priority:100}),
+  node('writer-b',{goal:'write README B',scopes:['README.md'],priority:90}),
+  node('requester',{goal:'run checks',scopes:['tests'],priority:80,dependsOn:['writer-a','writer-b']}),
+ ],reply:(g,a)=>g==='run checks'&&a===1?req(['README.md']):undefined,onNode:(g,cwd)=>{
+  if(g==='write README A'||g==='write README B')w(cwd,'README.md','written\n');
+  if(g==='run checks'){
+   const taskId=r.store.tasks()[0]!.id;for(const key of ['writer-a','writer-b']){const n=r.store.nodes(taskId).find(x=>x.key===key);if(!n)throw new Error(`missing planned writer ${key}`);r.store.saveNode(taskId,{...n,producedFiles:['README.md'],producedAt:{'README.md':1}});}
+   w(cwd,'tests/result.txt','ok\n');
+  }
+ }});
+ const {id,done}=r.run();await done;
+ assert.equal(r.store.get(id)!.status,'BLOCKED',r.payload(id).error);
+ const refusals=r.events(id,'node_repair_refused');assert.equal(refusals.length,1,JSON.stringify({error:r.payload(id).error,events:r.store.events(id).slice(-8)}));
+ assert.match(refusals[0].reason,/conflicting successful writers|provenance is ambiguous/);
+});

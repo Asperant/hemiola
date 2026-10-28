@@ -29,7 +29,7 @@ export class NoCapacity extends Error{constructor(message:string,public rejected
 
 export {IncompleteWork,BudgetExceeded};
 
-export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** scope-violation retries already used by this node, and what the last rejected attempt did (told to the next attempt) */violationRetries?:number;violationNote?:{paths:string[];at:number;outputsMissing?:boolean};/** repair requests this node has made, and what the last one asked (told to its next run) *//** companion scopes added by the deterministic scope closure (lockfile next to an owned manifest) */companions?:string[];repairRounds?:number;repairNote?:{files:string[];problem:string;repairNode:string;round:number};/** A defect note directed to this node because it is the canonical owner of the named files. */ownerRepairNote?:{files:string[];problem:string;requester:string;round:number;pending?:boolean};ownerRepairHistory?:{files:string[];problem:string;requester:string;round:number}[];/** repair nodes: the ORIGINAL requester whose wave they belong to, and their depth in it (1 = asked for by the requester itself) */repairRoot?:string;repairDepth?:number;/** the requester's repair round this node belongs to */repairRound?:number;/** files this node had produced that a scope-violation clean-up removed: the retry must produce them again (typed check, not the model's word) */requiredOutputs?:string[]};
+export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** project-relative files this node has actually changed in an accepted result (repair arbitration metadata, not a write grant) */producedFiles?:string[];producedAt?:Record<string,number>;/** scope-violation retries already used by this node, and what the last rejected attempt did (told to the next attempt) */violationRetries?:number;violationNote?:{paths:string[];at:number;outputsMissing?:boolean};/** repair requests this node has made, and what the last one asked (told to its next run) *//** companion scopes added by the deterministic scope closure (lockfile next to an owned manifest) */companions?:string[];repairRounds?:number;repairNote?:{files:string[];problem:string;repairNode:string;round:number};/** A defect note directed to this node because it is the canonical owner of the named files. */ownerRepairNote?:{files:string[];problem:string;requester:string;round:number;pending?:boolean};ownerRepairHistory?:{files:string[];problem:string;requester:string;round:number}[];/** repair nodes: the ORIGINAL requester whose wave they belong to, and their depth in it (1 = asked for by the requester itself) */repairRoot?:string;repairDepth?:number;/** the requester's repair round this node belongs to */repairRound?:number;/** files this node had produced that a scope-violation clean-up removed: the retry must produce them again (typed check, not the model's word) */requiredOutputs?:string[]};
 
 export interface RunnerEnv{
  store:Store;config:Config;task:Task;/** orchestrator data directory: rejected nodes' files are quarantined below it (never destroyed) */dataDir?:string;
@@ -441,6 +441,11 @@ export class AdaptiveRunner{
    const {text:answer,expansion}=this.takeExpansion(reply.text);
    const rr=extractRepairRequest(answer);const text=rr.text;
    this.ledger.absorb(current,report.accepted,provenance);
+   if(report.accepted.length){
+    const at=e.now();const produced=new Set(n.producedFiles??[]);const producedAt={...(n.producedAt??{})};
+    for(const change of report.accepted){produced.add(change.path);producedAt[change.path]=at;}
+    n.producedFiles=[...produced].sort();n.producedAt=producedAt;
+   }
    const ownerDirective=n.ownerRepairNote;
    if(ownerDirective){n.ownerRepairHistory=[...(n.ownerRepairHistory??[]),ownerDirective].slice(-20);n.ownerRepairNote=undefined;}
    // A repair request is not a result: the node's own files are accepted (they are valid and in its claims), but it is NOT completed — it waits for a narrow repair node and then runs again.
@@ -461,14 +466,14 @@ export class AdaptiveRunner{
    if(queued?.ok){
     if(queued.kind==='owner')e.store.event(e.task.id,'node_repair_redirected',{node:n.key,owners:queued.owners.map(o=>o.key),files:queued.files,problem:redact(queued.problem).slice(0,300),followUp,requesterOwns:queued.self,reopened:queued.owners.filter(o=>o.status==='READY'&&o.result===undefined).map(o=>o.key),note:queued.self?'the requester owns the target and will fix it on its bounded next rerun':'the canonical owner keeps its existing scope; the requester waits for the owner before rerunning'});
     else e.store.event(e.task.id,'node_repair_requested',{node:n.key,...(followUp?{followUp:true,originalRequester:queued.node.repairRoot,depth:queued.node.repairDepth,limit:e.config.repairWaveDepth}:{round:n.repairRounds,limit:e.config.nodeRepairRounds}),repairNode:queued.node.key,files:queued.node.scopes,problem:redact(rr.request!.problem.replace(/\s+/g,' ')).slice(0,300),note:followUp?'follow-up of the same repair wave: this repair node is done; the original requester reruns only after every repair node of the wave':'the requester keeps its own accepted files, waits for the repair node and then runs again'});
-    if(followUp)e.store.event(e.task.id,'node_accepted',{node:n.key,provider:n.provider??null,model:n.model??null,changed:report.accepted.length});
+    if(followUp)e.store.event(e.task.id,'node_accepted',{node:n.key,provider:n.provider??null,model:n.model??null,changed:report.accepted.length,files:report.accepted.map(c=>c.path).slice(0,200)});
     return decision;
    }
    if(rr.found){
     e.store.event(e.task.id,'node_repair_refused',{node:n.key,reason:queued&&!queued.ok?queued.why:'unreadable',note:'a node that reports a defect it cannot fix itself is never counted as completed'});
     return {fatal:new IncompleteWork(`Node ${n.key} reported a defect in files it does not own, and the repair was not scheduled: ${queued&&!queued.ok?queued.why:'unreadable request'}; the node was not accepted; see node_repair_refused`)};
    }
-   e.store.event(e.task.id,'node_accepted',{node:n.key,provider:n.provider??null,model:n.model??null,changed:report.accepted.length});
+   e.store.event(e.task.id,'node_accepted',{node:n.key,provider:n.provider??null,model:n.model??null,changed:report.accepted.length,files:report.accepted.map(c=>c.path).slice(0,200)});
    if(expansion)this.applyExpansion(n,expansion);
    return decision;
   }
@@ -553,7 +558,7 @@ export class AdaptiveRunner{
  // ---------------------------------------------------------------- dynamic graph
  /**
   * Validates a node's repair request and either directs it to an existing canonical owner or builds a narrow repair node (nothing is saved here). Deterministic and fail-closed: files must be existing,
-  * literal, non-protected project files with an unambiguous planned owner. Existing owners keep their scopes; only files with no planned owner use the legacy refusal path.
+  * literal, non-protected project files. Repair arbitration prefers the requester or the latest successful real writer recorded on the node; planned-owner metadata is only a fallback when no actual writer exists.
   *
   * REPAIR WAVE. The original requester (a normal node) asks once per round. A repair node that finds yet another defect in a file it does not own reports it the same way; that is a FOLLOW-UP
   * of the same wave, managed by the coordinator: a new narrow repair node (it runs after the requesting repair node), attached to the ORIGINAL requester, which keeps waiting and reruns only when
@@ -588,10 +593,16 @@ export class AdaptiveRunner{
    if(claim.unsafe||claim.scope?.pattern)return no(`${safeRelativePath(f)} cannot be a repair scope${claim.note?` (${claim.note})`:''}`);
    if(current[prefix?prefix+'/'+f:f]===undefined)return no(`${safeRelativePath(f)} does not exist (a repair fixes existing files)`);
    const ownerCandidates=nodes.filter(o=>!o.readOnly&&!o.key.startsWith('repair-')&&this.claimsOf(o).some(x=>!x.unsafe&&claimsOverlap(x,claim)));
-   const owner=ownerCandidates.find(o=>o.key===n.key)??ownerCandidates[0];
-   if(ownerCandidates.length>1)return no(`${safeRelativePath(f)} has overlapping planned owners (${ownerCandidates.map(o=>o.key).join(', ')}); repair routing is ambiguous`);
+   const actual=ownerCandidates.filter(o=>o.producedFiles?.includes(prefix?prefix+'/'+f:f));
+   const latestTimes=new Map(actual.map(o=>[o.key,o.producedAt?.[prefix?prefix+'/'+f:f]??0]));
+   const latestAt=actual.length?Math.max(...actual.map(o=>latestTimes.get(o.key)??0)):0;
+   const latest=actual.filter(o=>(latestTimes.get(o.key)??0)===latestAt);
+   if(latest.length>1)return no(`${safeRelativePath(f)} has conflicting successful writers (${latest.map(o=>o.key).join(', ')}); provenance is ambiguous`);
+   const runningConflict=ownerCandidates.filter(o=>o.status==='RUNNING'&&(!latest[0]||o.key!==latest[0].key)&&o.key!==n.key);
+   if(runningConflict.length)return no(`${safeRelativePath(f)} has a concurrent conflicting writer (${runningConflict.map(o=>o.key).join(', ')}); provenance is ambiguous`);
+   const owner=latest[0]??ownerCandidates.find(o=>o.key===n.key)??(ownerCandidates.length===1?ownerCandidates[0]:undefined);
    if(!owner)return no(`${safeRelativePath(f)} is not owned by any planned node, so no plan granted write authority over it`);
-   if(!owner || (owner.key!==n.key&&mine.some(x=>claimsOverlap(x,claim))))return no(`${safeRelativePath(f)} is inside the ${followUp?'own scopes of the requesting repair node or of the original requester':"requester's own scopes"}: fix it there`);
+   if(owner.key!==n.key&&followUp&&mine.some(x=>claimsOverlap(x,claim)))return no(`${safeRelativePath(f)} is inside the own scopes of the requesting repair node or of the original requester: fix it there`);
    const dup=wave.find(o=>o.scopes.some(sc=>claimsOverlap(canonicalClaim(e.root,sc,prefix,'write'),claim)));
    if(dup)return no(`${safeRelativePath(f)} is already assigned to repair node ${dup.key} in this wave (duplicate or cycle)`);
    ownersByKey.set(owner.key,owner);
