@@ -9,9 +9,10 @@ export const REPAIR_MAX_FILES=5;
 export const repairSchema=z.object({files:z.array(z.string().min(1).max(240)).min(1).max(REPAIR_MAX_FILES),problem:z.string().min(10).max(2000)});
 export type RepairRequest=z.infer<typeof repairSchema>;
 const MARKER=/(?:^|\n)[ \t]*REPAIR_REQUEST[ \t]*:[ \t]*(?:```(?:json)?\s*)?(\{[\s\S]*?\})\s*(?:```)?\s*$/;
+const INTENT=/(?:^|\n)[ \t]*REPAIR_REQUEST\b/i;
 /** `found` = the answer carries the marker (even if unreadable: an unreadable request is refused, never silently ignored). `text` = the answer without the request. */
 export function extractRepairRequest(text:string):{found:boolean;request?:RepairRequest;error?:string;text:string}{
- if(!/REPAIR_REQUEST/.test(text))return {found:false,text};
+ if(!INTENT.test(text))return {found:false,text};
  const trimmed=text.trimEnd();const m=MARKER.exec(trimmed);
  if(!m)return {found:true,error:'REPAIR_REQUEST is not followed by a JSON object at the end of the answer',text};
  const stripped=trimmed.slice(0,m.index).trimEnd();

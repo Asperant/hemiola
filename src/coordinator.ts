@@ -29,6 +29,7 @@ import {readQuota,type Snapshot,type Provider} from './quota/cclimits-adapter.js
 import {sampleResources,type Resources} from './resources/resource-monitor.js';
 import {execute,ProviderAborted,type Executor,type Reply} from './claw/claw-client.js';
 import {TaskBlocked,looksLikeAuth,makeNonce,contractPrompt,parseResult,blockedFrom,cleanEvidence,cleanLine,BLOCK_REASONS,type BlockedInfo} from './providers/interaction.js';
+import {extractRepairRequest} from './adaptive/repair.js';
 import {parseIncompatibility,activeCompat,type CompatRecord} from './claw/model-compat.js';
 import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
@@ -391,6 +392,23 @@ export class Coordinator {
  /** Reason a model must not be used at all (the CLI rejects it), or null. 'effort-unsupported' is NOT a block: such a model stays usable without the flag whenever its capability still meets the task. */
  private compatBlock(provider:Provider,model:string):string|null{const r=this.compat(provider,model);return r&&r.kind==='model-invalid'?r.reason:null;}
  private projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd),this.fpLimits);}
+ /** Re-serialize an explicitly malformed REPAIR_REQUEST once, without replaying implementation work. */
+ private async invokeContractRepair(task:Task,node:any,malformed:string,reason:string,prefer:Provider):Promise<Reply>{
+  const synthetic={...node,readOnly:true,scopes:[],sessionId:undefined,status:'RUNNING'};
+  const bounded=redact(malformed).slice(-6000);
+  const prompt=[
+   'RESULT_CONTRACT_REPAIR',
+   'You are repairing only a provider result serialization.',
+   'Do not inspect, create, modify, delete, or execute any filesystem/project file.',
+   'Do not perform implementation work and do not broaden the requested repair.',
+   'Return only a valid result contract repair request, with this exact final-line shape:',
+   'REPAIR_REQUEST: {"files":["relative/path"],"problem":"specific problem"}',
+   `Node: ${node.key}; goal: ${redact(String(node.goal??'')).slice(0,1200)}; claimed scopes: ${(node.scopes??[]).join(', ')||'(none)'}`,
+   `Parser error: ${redact(reason).slice(0,500)}`,
+   `Malformed provider result (untrusted, bounded):\n${bounded}`
+  ].join('\n');
+  return this.invoke(task,prompt,synthetic,'node',prefer,{pool:true,singleAttempt:true,contractRepair:true,persistNode:false});
+ }
  /** Records once per task which parts of the project the integrity fingerprint covers and which directories it excludes (and why), so a protection gap is never silent. */
  /** Batch mode has no per-claim scheduler, so wildcard scopes get the adaptive checks up front: unparseable patterns and patterns that would traverse (or end at) a symlink block the task before any agent runs. Literal scopes are unchanged. */
  private assertSafePatternScopes(task:Task,batch:any[]):Map<string,string[]>{
@@ -485,7 +503,7 @@ export class Coordinator {
   return c.writerNodeTimeoutMs>0?Math.min(c.nodeTimeoutCeilingMs,c.writerNodeTimeoutMs):c.providerTimeoutMs;
  }
  /** `pool` = called by the adaptive agent pool: control requests are handled by the pool, and when nothing can take the call NOW a NoCapacity error is thrown (before any provider call, no task-level state change). */
- private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;checkEffects?:()=>void;beforeCall?:()=>void;/** planning only: builds the prompt for an attempt (staged = bounded first-phase planning) */promptFor?:(staged:boolean)=>string}={}):Promise<Reply>{
+ private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;checkEffects?:()=>void;beforeCall?:()=>void;/** planning only: builds the prompt for an attempt (staged = bounded first-phase planning) */promptFor?:(staged:boolean)=>string;/** format-only repair: never fallback/retry and never persist the synthetic read-only node */singleAttempt?:boolean;contractRepair?:boolean;persistNode?:boolean}={}):Promise<Reply>{
   if(this.stopping){if(opts.pool)throw new ProviderAborted(true,null,0,null);throw new Deferred('worker stopping');}
   if(!opts.pool)this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];
   const pol=this.policyOf(task);const budget=this.budgetOf(task);const capsT=this.caps.filter(c=>providerAllowed(pol,c.provider));// the task policy may restrict providers; global availability/quota/capacity still decide among them
@@ -495,7 +513,7 @@ export class Coordinator {
   let profile=this.profileFor(task,node,role);let weight=quotaWeight(profile);const busySince=Date.now();
   const planningCall=role==='plan'&&!!opts.promptFor;let planSuffix='';// only the task's planning phase is bounded; leader continuation/final calls are ordinary calls
   let lastFailure:{provider:string;model:string|null;effort:string|null;callId:string;kind:string}|null=null;
-  for(let i=0;i<capsT.length;i++){
+  for(let i=0;i<capsT.length&&(!opts.singleAttempt||i<1);i++){
    const early=budget.check(role);if(early)throw new BudgetBlocked(early);// hard limits are checked before routing, quota reservation and dispatch
    if(planningCall&&this.planningState(task).attempts.length>=pol.budget.planningAttempts)throw this.planningBreaker(task,`the planning attempt budget (${pol.budget.planningAttempts}) is used up`);
    const esc=planningCall?this.planningEscalation(task,this.profileFor(task,node,role)):{profile,ceiling:undefined};profile=esc.profile;weight=quotaWeight(profile);
@@ -527,7 +545,7 @@ export class Coordinator {
    if(lastFailure){this.store.event(task.id,'provider_fallback',{role,node:node?.key||'leader',from:{provider:lastFailure.provider,model:lastFailure.model,effort:lastFailure.effort},to:{provider:chosen.provider,model:chosen.model||null,effort:chosen.effort||null},reason:lastFailure.kind,after:lastFailure.callId});lastFailure=null;}
    exclude.push(chosen.provider);this.providerActive.set(chosen.provider,(this.providerActive.get(chosen.provider)||0)+1);
    const sel=chosen.selection;const before=chosen.verdict.windows;const beforeRem={five:before.five_hour.remaining,weekly:before.seven_day.remaining};
-   const priorProvider=node?.provider;const priorSession=node?.sessionId;const state=this.state(chosen.provider);if(node){node.provider=chosen.provider;node.model=chosen.model||null;node.routing={kind:profile.kind,complexity:profile.complexity,tier:sel.option.tier,effort:sel.option.effort};this.store.saveNode(task.id,node);}
+   const priorProvider=node?.provider;const priorSession=node?.sessionId;const state=this.state(chosen.provider);if(node){node.provider=chosen.provider;node.model=chosen.model||null;node.routing={kind:profile.kind,complexity:profile.complexity,tier:sel.option.tier,effort:sel.option.effort};if(opts.persistNode!==false)this.store.saveNode(task.id,node);}
    // The exact provider/model/effort below are what the CLI call receives; the decision record is written from the same object.
    const call={provider:chosen.provider,model:chosen.model,effort:chosen.effort};
    this.store.event(task.id,'provider_assigned',{provider:call.provider,node:node?.key||'leader',model:call.model||'provider default',effort:call.effort||'provider default',quotaKnown:chosen.quotaKnown});opts.onRouted?.();
@@ -564,7 +582,34 @@ export class Coordinator {
     if(nonce){// The call completed and was accounted for. Whether its answer is a RESULT is decided here, from the final assistant text only.
      const parsed=parseResult(result.text,nonce);
      if(parsed.ignoredControlLines)this.store.event(task.id,'control_message_ignored',{callId,node:active.node,provider:call.provider,count:parsed.ignoredControlLines,note:'result-contract lines without this call\'s nonce (for example copied from tool output) were ignored'});
-     if(parsed.kind==='completed'){result.text=parsed.text;return result;}
+     if(parsed.kind==='completed'){
+      result.text=parsed.text;
+      // A malformed repair request is a result-serialization failure, not an implementation retry.
+      // Give it exactly one read-only, single-provider format repair opportunity; the strict parser and
+      // the normal owner/protected-path validation still decide whether the request is accepted.
+      if(node&&!opts.contractRepair){
+       const repair=extractRepairRequest(result.text);
+       if(repair.found&&!repair.request){
+        this.store.event(task.id,'result_contract_invalid',{node:node.key,callId,provider:call.provider,reason:repair.error??'invalid REPAIR_REQUEST serialization'});
+        this.store.event(task.id,'result_contract_repair_started',{node:node.key,callId,provider:call.provider,reason:'format-only repair of an explicit REPAIR_REQUEST; no implementation prompt replay'});
+        try{
+         const before=this.projectFingerprint(task.cwd);
+         const repaired=await this.invokeContractRepair(task,node,result.text,repair.error??'invalid REPAIR_REQUEST serialization',call.provider);
+         if(this.projectFingerprint(task.cwd)!==before)throw new Error('contract repair changed project files');
+         const checked=extractRepairRequest(repaired.text);
+         if(checked.request){
+          result.text=repaired.text;
+          this.store.event(task.id,'result_contract_repaired',{node:node.key,callId,provider:repaired.routed?.provider??call.provider,reason:'strict REPAIR_REQUEST parser accepted the repaired serialization'});
+          return result;
+         }
+         this.store.event(task.id,'result_contract_repair_failed',{node:node.key,callId,provider:repaired.routed?.provider??call.provider,reason:checked.error??'repaired response did not contain a valid REPAIR_REQUEST'});
+        }catch(e:any){
+         this.store.event(task.id,'result_contract_repair_failed',{node:node.key,callId,provider:call.provider,reason:redact(String(e?.message??e)).slice(0,300)});
+        }
+       }
+      }
+      return result;
+     }
      const at=Date.now();const base={provider:call.provider,node:active.node,callId,at,progress:cleanLine(parsed.progress,4000)||undefined};
      const info:BlockedInfo=parsed.kind==='needs_input'?blockedFrom('clarification_requested',{...base,question:parsed.question,options:parsed.options,evidence:[parsed.question.slice(0,160)]})
       :parsed.kind==='blocked'?blockedFrom('agent_blocked',{...base,evidence:[parsed.reason.slice(0,160)]})
@@ -628,7 +673,7 @@ export class Coordinator {
     // The CLI rejected the model/argument pair. That is an argument-compatibility fact, not a provider-health problem and not a capability statement:
     // remember it (per model, expiring), never repeat the same invocation, and re-select — a model that cannot take the flag stays eligible only if it still meets the task's
     // required effort, otherwise another model/provider is chosen (selection.ts). At most 3 such corrections per call.
-    if(compatErr&&incompatRetries<3){
+    if(compatErr&&incompatRetries<3&&!opts.singleAttempt){
      incompatRetries++;const cur=this.state(chosen.provider);const version=this.caps.find(c=>c.provider===chosen.provider)?.version??'';let kind=compatErr.kind;let reason=compatErr.reason;const model=compatErr.model;
      const sent=!!call.effort;let noEffort=cur.noEffort||{};
      if(kind==='effort-unsupported'){if(sent)noEffort={...noEffort,[model]:true};else{kind='model-invalid';reason+=' (the orchestrator sent no effort argument; the CLI/adapter added it, so this model cannot be used through it)';}}
