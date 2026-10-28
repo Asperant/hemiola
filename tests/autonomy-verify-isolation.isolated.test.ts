@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,readlinkSync,rmSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {commandProblem,buildVerifyArgs,deriveVerifyProfile,runIsolated,probeVerifySandbox,resetVerifyProbe,verifyEnv,VerifyRefused,DENIED_COMMANDS,type VerifySettings} from '../src/execution/verify-sandbox.js';
+import {buildVerifyArgs,deriveVerifyProfile,runIsolated,probeVerifySandbox,resetVerifyProbe,verifyEnv,VerifyRefused,type VerifySettings} from '../src/execution/verify-sandbox.js';
 import {verify,checkKey} from '../src/execution/verifier.js';
 
 function world(t:any){
@@ -22,17 +22,12 @@ const sh=(script:string)=>({cmd:'/bin/sh',args:['-c',script]});
 const procHas=(needle:string)=>readdirSync('/proc').filter(p=>/^\d+$/.test(p)).some(p=>{try{return readFileSync(`/proc/${p}/cmdline`,'utf8').includes(needle);}catch{return false;}});
 const until=async(f:()=>boolean,ms=4000)=>{const end=Date.now()+ms;while(!f()&&Date.now()<end)await new Promise(r=>setTimeout(r,25));return f();};
 
-test('V1 command validation: privilege/namespace/network tools, traversal, sensitive absolute paths and malformed input are refused; ordinary checks pass',t=>{
- const w=world(t);const ctx={project:w.project,cwd:w.project,homes:[w.home],dataDir:w.data};
- for(const bad of ['sudo','su','doas','pkexec','chroot','mount','nsenter','unshare','bwrap','docker','ssh','nc','/usr/bin/sudo','./sudo'])assert.ok(commandProblem(bad,[],ctx),bad);
- assert.ok(DENIED_COMMANDS.has('sudo'));
- assert.match(commandProblem('../outside/run.sh',[],ctx)!,/leaves the project/);assert.match(commandProblem('sub/../../x',[],ctx)!,/leaves the project/);
- assert.match(commandProblem('cat',[w.data+'/state.sqlite3'],ctx)!,/orchestrator data directory/);assert.match(commandProblem('cat',['/root/.ssh/id_rsa'],ctx)!,/refused/);
- assert.match(commandProblem('cat',['--file='+w.home+'/.ssh/id_rsa'],ctx)!,/refused/);assert.match(commandProblem('ls',[w.home+'/.aws'],ctx)!,/refused/);
- assert.ok(commandProblem('',[],ctx));assert.ok(commandProblem('a\nb',[],ctx));assert.ok(commandProblem('x'.repeat(600),[],ctx));assert.ok(commandProblem('ls',[1 as never],ctx));assert.ok(commandProblem('ls',['a\u0000b'],ctx));assert.ok(commandProblem('ls','x' as never,ctx));
- assert.ok(commandProblem('ls',Array.from({length:300},()=>'a'),ctx));assert.ok(commandProblem('ls',['x'.repeat(9000)],ctx));
- assert.match(commandProblem('bash',['-c','echo hi; sudo rm -rf x'],ctx)!,/privilege or namespace tool/);assert.match(commandProblem('sh',['-c','nsenter -t 1 -m'],ctx)!,/privilege/);
- for(const good of [['npm',['run','test']],['python3',['-m','pytest']],[process.execPath,['-e','process.exit(0)']],['bash',['-c','python3 -m pytest -q 2>&1 | tail -5']],['./scripts/check.sh',[]],['pytest',['/dev/null']],['node',['--test','tests/']]] as const)assert.equal(commandProblem(good[0],[...good[1]],ctx),null,good[0]);
+test('V1 there is no command pre-check: what the old heuristic refused by name or path (privilege tools, orchestrator data, home secrets) is not refused, it runs INSIDE the sandbox where the host files are not visible',async t=>{
+ const w=world(t);
+ const out=await verify(w.project,[sh(`cat "${w.data}/state.sqlite3"`),sh(`cat "${w.home}/secret.txt"`),{cmd:'sudo',args:['true']}],{isolation:w.settings});
+ assert.equal(out.refused,undefined,'nothing is refused by a heuristic');assert.equal(out.validated,true);assert.equal(out.ok,false);
+ assert.ok(out.results.every(r=>!r.ok&&r.isolation==='bwrap'),'every command ran in the sandbox and failed there');
+ assert.ok(!out.results.some(r=>/TOP-SECRET/.test(r.output)),'no host secret reached the output');
 });
 
 test('V2 the profile is refused (closed) when it cannot hide what must stay hidden; the argv is deterministic and has no network, no caps, read-only .git',t=>{
@@ -133,12 +128,8 @@ test('V9 FAIL CLOSED: a missing, untrusted or non-working bwrap means the comman
  resetVerifyProbe();assert.equal((await probeVerifySandbox(w.settings,true)).ok,true,'the working configuration probes fine');
 });
 
-test('V10 verify(): an unsafe command refuses the WHOLE batch before anything runs; a failing check is a normal failure, not a refusal',async t=>{
+test('V10 verify(): a failing check is a normal failure, not a refusal; no checks keeps the legacy meaning',async t=>{
  const w=world(t);const marker=join(w.project,'safe-ran');const safe=sh(`touch "${marker}"`);
- const unsafe={cmd:'sudo',args:['true']};
- const refused=await verify(w.project,[safe,unsafe],{isolation:w.settings});
- assert.equal(refused.refused?.code,'verification_unsafe');assert.deepEqual(refused.refused?.checks,[unsafe]);assert.equal(refused.validated,false);assert.ok(!existsSync(marker),'the safe sibling was not run either');
- const secret=await verify(w.project,[{cmd:'cat',args:[w.data+'/state.sqlite3']}],{isolation:w.settings});assert.equal(secret.refused?.code,'verification_unsafe');
  const failing=await verify(w.project,[sh('exit 1')],{isolation:w.settings});assert.equal(failing.refused,undefined);assert.equal(failing.ok,false);assert.equal(failing.validated,true);assert.equal(failing.results[0]!.exitCode,1);assert.equal(failing.results[0]!.isolation,'bwrap');
  const passing=await verify(w.project,[safe],{isolation:w.settings});assert.equal(passing.ok,true);assert.ok(existsSync(marker));
  const none=await verify(w.project,[],{isolation:w.settings});assert.equal(none.validated,false);assert.equal(none.ok,true,'no checks: unchanged legacy meaning (validated=false)');

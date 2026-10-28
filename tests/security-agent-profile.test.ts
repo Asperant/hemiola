@@ -138,11 +138,11 @@ test('AP8 managed provider installs: the install directory and the link director
  assert.ok(p.readOnly.includes(join(f.data,'provider-cli/claude')));assert.ok(p.readOnly.includes(join(f.data,'provider-cli/bin')));
  assert.ok(!planAgentMounts(p).some(m=>m.path===f.data||m.path===join(f.data,'state.sqlite3')),'the database and the data directory itself are never mounted');
 });
-test('AP9 findGitPaths: nested repositories and file-style .git are found, dependency/cache trees are not entered, a .git symlink and an over-large tree are refused',t=>{
+test('AP9 findGitPaths: nested repositories and file-style .git are found, dependency/cache trees are not entered, a .git symlink is refused, an over-large tree only limits the search for NESTED entries',t=>{
  const d=tmp(t,'gitscan-');execFileSync('git',['init','-q'],{cwd:d});mkdirSync(join(d,'a/b/c'),{recursive:true});execFileSync('git',['init','-q'],{cwd:join(d,'a/b')});w(join(d,'wt/.git'),'gitdir: /somewhere\n');
  w(join(d,'node_modules/pkg/.git/config'));w(join(d,'.venv/x/.git'));w(join(d,'.cache/y/.git'));
  assert.deepEqual(findGitPaths(d),[join(d,'.git'),join(d,'a/b/.git'),join(d,'wt/.git')].sort());
- assert.throws(()=>findGitPaths(d,2),(e:any)=>e.code==='scan-limit');
+ assert.ok(findGitPaths(d,2).includes(join(d,'.git')),'beyond the scan bound only NESTED entries stay unprotected: the project\'s own .git is always found first, and nothing throws');
  symlinkSync('/etc',join(d,'a/b/c/.git'));assert.throws(()=>findGitPaths(d),(e:any)=>e.code==='git-symlink');
 });
 

@@ -40,11 +40,11 @@ test('owner still READY receives a defect note and runs normally before requeste
  assert.equal(r.store.nodes(id).find(n=>n.key==='docs')!.ownerRepairHistory?.length,1);
 });
 
-test('requester-owned file is repaired on its own bounded rerun; invalid and protected targets still block',async t=>{
+test('requester-owned file is repaired on its own bounded rerun; an unowned target is observed; a sensitive-LOOKING file is an ordinary owner-directed target',async t=>{
  const self=arig(t,{config:{adaptiveMaxAgents:1},setup:cwd=>w(cwd,'README.md','bad\n'),nodes:[node('docs',{goal:'write the README',scopes:['README.md']})],reply:(g,a)=>g==='write the README'&&a===1?req(['README.md']):undefined,onNode:(g,cwd)=>w(cwd,'README.md',self.started.filter(x=>x.goal===g).length===1?'bad\n':'fixed\n')});
  const s=self.run();await s.done;assert.equal(self.store.get(s.id)!.status,'COMPLETED',self.payload(s.id).error);assert.equal(self.store.nodes(s.id).filter(n=>n.key.startsWith('repair-')).length,0);assert.equal(self.events(s.id,'node_repair_redirected')[0].requesterOwns,true);
  const bad=arig(t,{setup:cwd=>w(cwd,'README.md'),nodes:[node('checks',{goal:'run the integration checks',scopes:['tests']})],reply:g=>isRequester(g)?req(['README.md'],'invalid unowned target is observable'):undefined,onNode:(g,cwd)=>w(cwd,'tests/result.txt')});const b=bad.run();await b.done;assert.equal(bad.store.get(b.id)!.status,'COMPLETED');
- const protectedCase=arig(t,{setup:cwd=>w(cwd,'src/.env'),nodes:[node('checks',{goal:'run the integration checks',scopes:['tests']}),node('owner',{goal:'own the env',scopes:['src/.env']})],reply:g=>isRequester(g)?req(['src/.env'],'protected target must remain blocked'):undefined,onNode:(g,cwd)=>w(cwd,'tests/result.txt')});const p=protectedCase.run();await p.done;assert.equal(protectedCase.store.get(p.id)!.status,'BLOCKED');assert.equal(protectedCase.events(p.id,'node_repair_redirected').length,0);
+ const protectedCase=arig(t,{setup:cwd=>w(cwd,'src/.env'),nodes:[node('checks',{goal:'run the integration checks',scopes:['tests']}),node('owner',{goal:'own the env',scopes:['src/.env']})],reply:g=>isRequester(g)?req(['src/.env'],'the env file needs a change from its owner'):undefined,onNode:(g,cwd)=>w(cwd,'tests/result.txt')});const p=protectedCase.run();await p.done;assert.equal(protectedCase.store.get(p.id)!.status,'COMPLETED',protectedCase.payload(p.id).error);assert.ok(protectedCase.events(p.id,'node_repair_redirected').length>=1,'src/.env has a canonical owner like any other file');
 });
 
 test('duplicate owner directive and dependency cycle are bounded and do not overlap ownership',async t=>{

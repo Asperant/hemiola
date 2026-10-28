@@ -225,12 +225,12 @@ test('M1 batch mode: a mixed plan routes each node economically, records the esc
  assert.equal(by('design').escalation.tier.required,'strong');assert.ok(by('design').escalation.justification>=5,'strong is reached by justification, and the record shows the score');assert.match(by('rename').escalation.tier.rejected,/standard tier not required/);
  assert.ok(h.calls.every(c=>c.provider==='codex'),'only the injected mock executor ran');
 });
-test('M2 adaptive mode and staged planning stay compatible; deferred work can never complete the task',async t=>{
+test('M2 adaptive mode and staged planning stay compatible; deferred work is never reported as done (it is stated as NOT done)',async t=>{
  const r=arig(t,{caps:[codex],nodes:[node('a')],plan:{remainingWork:'Phase 2: the remaining modules',continuationScopes:['src']},config:{planningStagedPromptChars:500}});
  const {id,done}=r.run('Implement phase one. '+'Spec text. '.repeat(100));await done;
  assert.ok(r.events(id,'planning_staged').length>=1);
- assert.notEqual(r.store.get(id)!.status,'COMPLETED','remainingWork exists and the continuation was not produced');
- assert.ok(['BLOCKED','PAUSED','RUNNING','READY'].includes(r.store.get(id)!.status));
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.payload(id).plan.remainingWork,'Phase 2: the remaining modules','the not-done work is preserved');
+ assert.match(r.calls.filter(c=>c.role==='final')[0]!.prompt,/left undone.*Phase 2: the remaining modules/s);
 });
 test('M3 provider quota and disabled providers: an exhausted provider is not used even when it would be the cheapest; a disabled provider is never called',async t=>{
  const r=arig(t,{caps:[claude,codex,agy],nodes:[node('a',{kind:'mechanical',complexity:1,goal:'Rename x'})],quota:()=>[...pq('codex',{five:2}),...pq('claude'),...pq('antigravity')],config:{providerPolicy:{antigravity:{enabled:false}}}});

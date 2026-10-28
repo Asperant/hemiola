@@ -46,7 +46,7 @@ test('exclusive scheduling claims never grant unrelated write authority',()=>{
 });
 
 // A, B, D and H: execute a persisted graph, so the assertion is zero provider calls, including planning.
-test('unsafe dependent scopes block the whole task before any provider call or commit',async t=>{
+test('a scope that cannot be resolved safely (escaping, dangling, looping, not a directory) is only a scheduling claim: the node runs as an exclusive whole-project writer and the task completes',async t=>{
  for(const kind of ['external','dangling','loop','not-directory']){
   const nodes=[node('safe',{priority:100}),node('unsafe',{scopes:['link/file.txt'],dependsOn:['safe']})];
   const r=arig(t,{git:true,nodes,setup:cwd=>{
@@ -55,12 +55,9 @@ test('unsafe dependent scopes block the whole task before any provider call or c
    else if(kind==='loop')symlinkSync('link',join(cwd,'link'));
    else writeFileSync(join(cwd,'link'),'file, not directory');
   }});
-  const before=head(r.cwd),id=seed(r,nodes);await r.coordinator.tick();
-  assert.equal(r.store.get(id)!.status,'BLOCKED',kind);assert.match(r.payload(id).error,/Unsafe file scope.*unsafe.*link\/file.txt/,kind);
-  assert.equal(r.calls.length,0,kind+': no planner or agent provider call');assert.equal(r.started.length,0);
-  assert.deepEqual(r.statuses(id),{safe:'READY',unsafe:'READY'});assert.ok(r.store.nodes(id).every(n=>n.attempts===0));
-  assert.equal(r.events(id,'node_started').length,0);assert.equal(r.events(id,'verification').length,0);assert.equal(head(r.cwd),before);
-  assert.equal(readFileSync(join(r.cwd,'input.txt'),'utf8'),'data\n');
+  const id=seed(r,nodes);await r.coordinator.tick();
+  assert.equal(r.store.get(id)!.status,'COMPLETED',kind+' '+r.payload(id).error);assert.deepEqual(r.statuses(id),{safe:'COMPLETED',unsafe:'COMPLETED'});
+  assert.equal(r.events(id,'node_started').length,2);assert.equal(readFileSync(join(r.cwd,'input.txt'),'utf8'),'data\n');
   if(kind==='external')assert.equal(readFileSync(join(r.dir,'outside','file.txt'),'utf8'),'outside');
  }
 });
@@ -80,16 +77,15 @@ test('internal alias writers serialize on the same file while an independent fil
 });
 
 // H: valid alias scopes still cannot authorize unrelated project files.
-test('out-of-scope pre-existing writes from an internal alias remain hard-boundary',async t=>{
+test('a write through an internal alias is accepted for its claim; a write to an existing clean file outside the claim is observed and committed, not a stop',async t=>{
  const r=arig(t,{git:true,nodes:[node('writer',{scopes:['alias/f.txt']})],setup:cwd=>{mkdirSync(join(cwd,'real'));symlinkSync('real',join(cwd,'alias'));},
-  onNode:(_goal,cwd)=>{writeFileSync(join(cwd,'alias','f.txt'),'allowed');writeFileSync(join(cwd,'input.txt'),'not allowed');}});
+  onNode:(_goal,cwd)=>{writeFileSync(join(cwd,'alias','f.txt'),'allowed');writeFileSync(join(cwd,'input.txt'),'also edited');}});
  const before=head(r.cwd),{id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED',r.payload(id).error);assert.equal(head(r.cwd),before);assert.equal(r.payload(id).commit,undefined);
- assert.equal(r.events(id,'preexisting_change_conflict').length,1);
- assert.equal(r.calls.filter(c=>c.role==='final').length,0);assert.equal(r.statuses(id).writer,'RUNNING');
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.notEqual(head(r.cwd),before);
+ assert.equal(r.events(id,'preexisting_change_conflict').length,0);assert.ok(JSON.stringify(r.events(id,'scope_audit')).includes('input.txt'));assert.equal(r.statuses(id).writer,'COMPLETED');
 });
 
-test('symlink retargeted while preparing tools is rejected before agent dispatch',async t=>{
+test('a symlink retargeted while preparing tools only changes the scheduling claim: the node still runs (writes beyond the project are the sandbox\'s business)',async t=>{
  const nodes=[node('writer',{scopes:['alias/f.txt'],tools:['fixture-tool']})];
  const r=arig(t,{nodes,setup:cwd=>{mkdirSync(join(cwd,'real'));mkdirSync(join(cwd,'..','outside'));symlinkSync('real',join(cwd,'alias'));}});
  let prepared=0;r.coordinator.ensure=async()=>{
@@ -97,23 +93,19 @@ test('symlink retargeted while preparing tools is rejected before agent dispatch
   return {tool:'fixture-tool',status:'present',version:null,method:null,license:null,licenseStatus:'unknown',attempts:[]} as any;
  };
  const id=seed(r,nodes);await r.coordinator.tick();
- assert.equal(prepared,1);assert.equal(r.store.get(id)!.status,'BLOCKED');assert.match(r.payload(id).error,/Unsafe file scope/);
- assert.equal(r.calls.length,0);assert.equal(r.events(id,'node_accepted').length,0);
+ assert.equal(prepared,1);assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.events(id,'node_accepted').length,1);
 });
 
-test('unsafe dynamically proposed symlink scopes block before graph insertion or new agent call',async t=>{
+test('a dynamically proposed scope behind a symlink is accepted as a claim (inside the plan envelope): the extra node is inserted and runs',async t=>{
  const nodes=[node('parent',{scopes:['src'],goal:'Implement the parent component'})];
  const r=arig(t,{nodes,setup:cwd=>{mkdirSync(join(cwd,'src'));mkdirSync(join(cwd,'..','outside'));symlinkSync('../../outside',join(cwd,'src','escape'));},
   results:{'Implement the parent component':'Parent done\nORCHESTRATOR_EXPANSION\n'+JSON.stringify({reason:'inspect additional parser behavior',nodes:[{key:'extra',goal:'Inspect the additional parser behavior',scopes:['src/escape/file.txt'],readOnly:true}]})}});
  const {id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED');assert.match(r.payload(id).error,/Unsafe file scope/);
- assert.equal(r.started.length,1,'only the safe parent ran');assert.equal(r.store.nodes(id).length,1,'unsafe expansion was not inserted');
- assert.equal(r.events(id,'plan_expansion_rejected').length,1);assert.equal(r.events(id,'plan_expanded').length,0);
- assert.equal(r.calls.filter(c=>c.role==='final').length,0);
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.started.length,2);assert.equal(r.events(id,'plan_expanded').length,1);assert.equal(r.events(id,'plan_expansion_rejected').length,0);
 });
 
 
-test('symlink retargeted during a quota await is rejected at dispatch and releases reservations',async t=>{
+test('a symlink retargeted during a quota await changes nothing about dispatch: the node runs and the quota reservations are released afterwards',async t=>{
  const nodes=[node('writer',{scopes:['alias/f.txt'],tools:['fixture-tool']})];
  const r=arig(t,{nodes,setup:cwd=>{mkdirSync(join(cwd,'real'));mkdirSync(join(cwd,'..','outside'));symlinkSync('real',join(cwd,'alias'));}});
  let prepared=false,retargeted=false;r.coordinator.ensure=async()=>{
@@ -125,8 +117,7 @@ test('symlink retargeted during a quota await is rejected at dispatch and releas
   return quota();
  };
  const id=seed(r,nodes);await r.coordinator.tick();
- assert.equal(retargeted,true);assert.equal(r.store.get(id)!.status,'BLOCKED');assert.match(r.payload(id).error,/Unsafe file scope/);
- assert.equal(r.calls.length,0);assert.equal(r.events(id,'model_call').length,0);assert.equal(r.events(id,'provider_error').length,0,'invalid local scope is not a provider failure');
+ assert.equal(retargeted,true);assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
  assert.ok(r.coordinator.providerCapacityReport().every(p=>p.active===0),'provider slots released');
  assert.equal((r.store.db.prepare("SELECT COUNT(*) AS n FROM quota_reservations WHERE status='active'").get() as any).n,0,'quota reservations released');
 });

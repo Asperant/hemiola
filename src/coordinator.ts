@@ -1,6 +1,6 @@
-import {join,relative,normalize,sep,isAbsolute} from 'node:path';
+import {join,relative} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {chmodSync,mkdtempSync,realpathSync,rmSync,readdirSync,lstatSync,readlinkSync,writeFileSync,readFileSync} from 'node:fs';
+import {chmodSync,mkdtempSync,realpathSync,rmSync,readdirSync,lstatSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {watchdogContainmentProblem,agentSandboxProblem,type Config} from '../config/schema.js';
@@ -9,13 +9,11 @@ import {ContainmentError} from './sandbox/contain.js';
 import {Store,type Task} from './queue/task-store.js';
 import {FileLocks} from './execution/file-locks.js';
 import {GitManager,type Baseline} from './execution/git-manager.js';
-import {GIT_HARDENING,GIT_NO_EXEC_DIFF,gitEnv} from './execution/git-safe.js';
+import {GIT_NO_EXEC_DIFF} from './execution/git-safe.js';
 import {capturePin,trustedGit,isPinned,GitUntrusted,type GitPin} from './execution/git-pin.js';
-import {FileSnapshotManager,saveManifest,loadManifest,DEFAULT_SKIP,type RollbackResult,type Manifest as FileSnapshotManifest} from './execution/file-snapshot.js';
 import {fingerprint,fingerprintOf,manifest,lastManifestReport,type FingerprintLimits} from './execution/checkpoints.js';
 import {verify,projectChecks,checkKey} from './execution/verifier.js';
 import type {VerifySettings} from './execution/verify-sandbox.js';
-import {compile as compileScope,covers as coversPath} from './scope-pattern.js';
 import {Memory} from './memory/memory.js';
 import {parsePlanDetailed,planningPrompt,type Plan} from './planner.js';
 import {readyNodes} from './scheduler.js';
@@ -29,12 +27,11 @@ import {readQuota,type Snapshot,type Provider} from './quota/cclimits-adapter.js
 import {sampleResources,type Resources} from './resources/resource-monitor.js';
 import {execute,ProviderAborted,type Executor,type Reply} from './claw/claw-client.js';
 import {TaskBlocked,looksLikeAuth,makeNonce,contractPrompt,parseResult,blockedFrom,cleanEvidence,cleanLine,BLOCK_REASONS,type BlockedInfo} from './providers/interaction.js';
-import {extractRepairRequest} from './adaptive/repair.js';
 import {parseIncompatibility,activeCompat,type CompatRecord} from './claw/model-compat.js';
 import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
 import {redact} from './security.js';
-import {AdaptiveRunner,NoCapacity,type RNode} from './adaptive/runner.js';
+import {AdaptiveRunner,NoCapacity} from './adaptive/runner.js';
 import {resumeContext,type FailureFacts} from './adaptive/recovery.js';
 import {IncompleteWork,StopError} from './errors.js';
 import {buildOutcome,nodeStatusReport,classifyChecks,deterministicEligible,deterministicFinalReport} from './outcome.js';
@@ -48,15 +45,12 @@ import {analyzePlan,type PNode} from './adaptive/plan-quality.js';
 import {classifyFailure,nextBoost,isCapabilityEvidence,NO_BOOST,type Boost} from './adaptive/escalation.js';
 import {ProviderCapacity,classifyProviderFailure,explainPressure} from './adaptive/provider-capacity.js';
 import {parseScope,covers as scopeCovers,type Compiled} from './scope-pattern.js';
-import {canonicalClaim,patternSymlinkProblem,untrackedPath,hardProtectedPath} from './adaptive/scopes.js';
-import {classifyGenerated} from './adaptive/generated.js';
-import {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord} from './adaptive/violations.js';
-export {safeRelativePath,scopeViolationRecord,scopeViolationMessage,type ScopeViolationRecord};
+import {safeRelativePath,scopeViolationRecord,userDirtyOverwrite,type ScopeViolationRecord} from './adaptive/violations.js';
+export {safeRelativePath,scopeViolationRecord,type ScopeViolationRecord};
 export class Deferred extends Error{}
 /** Planning cannot be completed within the bounded attempt budget (or no unused provider/model/effort is left): the task is BLOCKED with the full attempt history; no execution DAG exists. */
 export class PlanningBlocked extends StopError{constructor(message:string,attempts:number){super(message,{code:'planning_budget_exhausted',retrySafe:true,reconcilable:null,userInputRequired:true,action:'No execution DAG was produced and no development agent ran. Narrow the request or fix the cause, then retry; the same provider/model/effort/prompt is never retried automatically.',details:{attempts}});this.name='PlanningBlocked';}}
 export type PlanAttempt={n:number;provider:string;model:string|null;effort:string|null;/** tier of the model used (absent in records written before the economic routing policy) */tier?:string|null;staged:boolean;callId:string;startedAt:number;endedAt:number|null;durationMs:number|null;outcome:'completed'|'timeout'|'failed'|'stopped'|'interrupted';errorClass?:string;error?:string};
-type VerificationCapture={dir:string;manager:FileSnapshotManager;pre:Record<string,string>;snapshot:FileSnapshotManifest;candidate:Set<string>};
 /** A provider call that is running right now in this worker (published in the heartbeat and used for cancellation). */
 export type ActiveCall={callId:string;taskId:string;node:string;role:string;provider:string;model:string|null;effort:string|null;attempt:number;staged:boolean;startedAt:number;deadlineAt:number;timeoutMs:number;pid:number|null;ac:AbortController;stop:{action:'pause'|'cancel';requestedAt:number;dispatchedAt:number|null;termination:'pending'|'sigterm'|'sigkill'|'confirmed'|'unconfirmed'}|null};
 export const isTimeout=(m:string)=>/Timeout waiting for|Provider timeout/i.test(m);
@@ -76,33 +70,21 @@ Efficiency rules (soft guidance; they never justify skipping a test, a check or 
 Other agents may be working in the same directory at the same time on OTHER files; the scheduler serializes overlapping durable writer claims. If you discover that ADDITIONAL work is required beyond this subtask (a new analysis, a fix, an extra test), do NOT do it: finish your own subtask and append at the very end of your answer a block \`ORCHESTRATOR_EXPANSION\` followed by JSON {"reason":"why","nodes":[{"key":"short-key","goal":"concrete goal","dependsOn":[],"scopes":["relative/path"],"readOnly":false,"acceptance":"..."}]}; the orchestrator validates it and may schedule it. Omit the block when nothing extra is needed.
 Defects in files another planned node owns should be reported with exactly one \`REPAIR_REQUEST\` line; the orchestrator directs the request to the canonical owner without creating overlapping writers.
 Return a factual result and the tests you actually ran; final formatting is handled later.`;
-const SCRATCH_MAX_FILES=512;
-const SCRATCH_MAX_BYTES=64*1024*1024;
-const SCRATCH_PROTECTED=new Set(['.git','.ssh','.gnupg','.aws','.gemini','.codex','.claude','credentials','secrets']);
-const insideScratch=(root:string,target:string)=>{const r=relative(root,target);return r===''||(!isAbsolute(r)&&r!=='..'&&!r.startsWith(`..${sep}`));};
-function scratchLinkProblem(root:string,path:string):string|undefined{
- let raw:string;try{raw=readlinkSync(path);}catch{return 'scratch symlink could not be inspected';}
- if(raw.includes('\0'))return 'scratch symlink contains an invalid path';
- let target:string;try{target=realpathSync(path);}catch{return 'dangling scratch symlink is not allowed';}
- if(!insideScratch(root,target))return 'scratch symlink target leaves scratch';
- const rel=relative(root,target).split(sep).filter(Boolean);if(rel.some(x=>SCRATCH_PROTECTED.has(x.toLowerCase())))return 'scratch symlink target is protected';
- return undefined;
-}
-export function scratchUsage(root:string):{ok:boolean;files:number;bytes:number;reason?:string}{
- let files=0,bytes=0;
- const walk=(dir:string):string|undefined=>{
-  let entries;try{entries=readdirSync(dir,{withFileTypes:true});}catch{return 'scratch directory could not be inspected';}
-  for(const e of entries){const p=join(dir,e.name);let st;try{st=lstatSync(p);}catch{return 'scratch entry could not be inspected';}
-   if(st.isSymbolicLink()){const problem=scratchLinkProblem(root,p);if(problem)return `${problem}: ${e.name}`;continue;}
-   if(st.isDirectory()){const r=walk(p);if(r)return r;continue;}
-   if(!st.isFile())return `scratch special file rejected: ${e.name}`;
-   files++;bytes+=Number(st.size);if(files>SCRATCH_MAX_FILES||bytes>SCRATCH_MAX_BYTES)return 'scratch size limit exceeded';
+/** Disposable-scratch activity (observe only): files and bytes under a call's scratch directory. Links are counted, never followed; nothing here can fail a call. */
+export function scratchUsage(root:string):{files:number;bytes:number;truncated:boolean}{
+ let files=0,bytes=0,truncated=false;
+ const walk=(dir:string,depth:number)=>{
+  let entries;try{entries=readdirSync(dir,{withFileTypes:true});}catch{return;}
+  for(const e of entries){
+   if(files>=50000){truncated=true;return;}
+   const p=join(dir,e.name);let st;try{st=lstatSync(p);}catch{continue;}
+   if(st.isDirectory()){if(depth<32)walk(p,depth+1);continue;}
+   if(!st.isFile())continue;// links, sockets and other special entries are neither followed nor counted
+   files++;bytes+=Number(st.size);
   }
-  return undefined;
  };
- const reason=walk(root);return {ok:!reason,files,bytes,...(reason?{reason}:{})};
+ walk(root,0);return {files,bytes,truncated};
 }
-const scratchHardBoundary=(reason:string)=>/leaves scratch|target is protected|invalid path|cannot be inspected|special file rejected/i.test(reason);
 export function cleanupScratch(root:string):void{rmSync(root,{recursive:true,force:true});}
 function freshScratch(taskId:string,node:string):string{
  const safe=(node||'call').replace(/[^A-Za-z0-9._-]/g,'_').slice(0,32);
@@ -199,64 +181,24 @@ export class Coordinator {
   }catch(e:any){for(const p of toRead)fail(p,redact(String(e?.message||e)).slice(0,160));}
   return result;
  }
- /** Non-Git projects and Git-ignored files get their own snapshot/rollback path (GitManager covers tracked/untracked files). */
  /** The repository pin recorded at the task's baseline; tasks created before the pin existed get one captured on first use (best effort). */
  private gitPinFor(task:Pick<Task,'id'|'cwd'>):GitPin{try{const p=JSON.parse(this.store.get(task.id)!.payload).gitPin;if(p&&typeof p==='object')return p as GitPin;}catch{/* fall through */}return capturePin(task.cwd);}
- private fileSnapshot(task:Task,git:GitManager|undefined):FileSnapshotManager|null{
-  try{
-   const root=projectRoot(task.cwd);const dir=join(this.data,'checkpoints',task.id,'files');
-   // A failing listing is NOT an empty list: it makes the snapshot incomplete (the scan reports it) instead of silently covering nothing.
-   const ignored=()=>execFileSync('git',[...GIT_HARDENING,'ls-files','--others','--ignored','--exclude-standard','-z'],{cwd:root,encoding:'utf8',env:gitEnv(),maxBuffer:64*1024*1024,stdio:['ignore','pipe','pipe']}).split('\0').filter(Boolean);
-   return new FileSnapshotManager(root,dir,git?{scope:ignored}:{});
-  }catch{return null;}
+ /** The Git manager bound to the repository pinned at the task's start (undefined: not a Git project or the pin is unusable). Cached per task. */
+ private gits=new Map<string,GitManager>();
+ private gitFor(task:Pick<Task,'id'|'cwd'>):GitManager|undefined{
+  const cached=this.gits.get(task.id);if(cached)return cached;
+  const pin=this.gitPinFor(task);if(!isPinned(pin))return undefined;
+  try{const git=new GitManager(pin.top,join(this.data,'checkpoints',task.id),pin);this.gits.set(task.id,git);return git;}catch{return undefined;}
  }
- private takeFileBaseline(task:Task,git:GitManager|undefined):Record<string,unknown>{
-  const mgr=this.fileSnapshot(task,git);
-  if(!mgr){this.store.event(task.id,'file_snapshot_unavailable',{reason:'backup location unusable'});return {available:false,reason:'backup location unusable'};}
-  try{const m=mgr.scan(true);saveManifest(join(mgr.backupDir,'baseline.json'),m);const info={available:true,mode:git?'git-ignored files':'whole project (no Git)',complete:m.complete,reason:m.reason??null,files:Object.keys(m.files).length,skipped:m.skipped.length,dir:mgr.backupDir};this.store.event(task.id,m.complete?'file_snapshot_taken':'file_snapshot_incomplete',{...info,dir:undefined});return info;}
-  catch(e:any){this.store.event(task.id,'file_snapshot_unavailable',{reason:redact(String(e?.message||e)).slice(0,200)});return {available:false,reason:'snapshot failed'};}
- }
- private observeFiles(task:Task,git:GitManager|undefined,info:any){
-  if(!info?.available)return;const mgr=this.fileSnapshot(task,git);if(!mgr)return;
-  try{const m=mgr.scan(false);saveManifest(join(mgr.backupDir,'after.json'),m);if(!m.complete)this.store.event(task.id,'file_snapshot_after_incomplete',{reason:m.reason,errors:m.errors.slice(0,10)});}
-  catch(e:any){try{rmSync(join(mgr.backupDir,'after.json'),{force:true});}catch{/* nothing */}this.store.event(task.id,'file_snapshot_after_failed',{error:redact(String(e?.message||e)).slice(0,200)});}
- }
- /** Capture the candidate tree immediately before verification. Verification output is classified against this point, never against the task-start tree. */
- private captureVerification(task:Task,git:GitManager|undefined,baseline:Baseline|undefined):VerificationCapture{
-  const root=projectRoot(task.cwd);const dir=join(this.data,'checkpoints',task.id,'verification');
-  const manager=new FileSnapshotManager(root,dir,{maxFileBytes:this.config.fingerprintMaxBytes,maxTotalBytes:this.config.fingerprintMaxBytes,skipDirs:DEFAULT_SKIP});
-  const pre=manifest(root,this.fpLimits);const snapshot=manager.scan(true);if(!snapshot.complete)throw new IncompleteWork(`Verification pre-state snapshot is incomplete: ${snapshot.reason??'unknown reason'}; verification-side effects cannot be isolated safely`);
-  const candidate=new Set<string>();if(git&&baseline)for(const p of git.changedPaths(baseline))candidate.add(p);
-  const taskFiles=(()=>{try{const initial=loadManifest(join(this.fileSnapshot(task,git)?.backupDir??'', 'baseline.json'));const now=this.fileSnapshot(task,git)?.scan(false);if(!now||!initial?.files)return [];const keys=new Set([...Object.keys(initial.files),...Object.keys(now.files)]);for(const p of keys){const a=initial.files[p],b=now.files[p];if(a?.hash!==b?.hash||a?.mode!==b?.mode||a?.kind!==b?.kind)candidate.add(p);}return [...candidate];}catch{return [...candidate];}})();
-  writeFileSync(join(dir,'pre-fingerprint.json'),JSON.stringify(pre),{mode:0o600});writeFileSync(join(dir,'candidate.json'),JSON.stringify(taskFiles),{mode:0o600});saveManifest(join(dir,'pre.json'),snapshot);
-  this.store.event(task.id,'pre_verification_task_diff',{count:candidate.size,files:[...candidate].sort().slice(0,200),note:'candidate changes captured before independent verification; later filesystem effects are classified separately'});
-  return {dir,manager,pre,snapshot,candidate};
- }
- private loadVerification(task:Task):VerificationCapture{
-  const root=projectRoot(task.cwd);const dir=join(this.data,'checkpoints',task.id,'verification');try{
-   const pre=JSON.parse(readFileSync(join(dir,'pre-fingerprint.json'),'utf8')) as Record<string,string>;
-   const candidate=new Set(JSON.parse(readFileSync(join(dir,'candidate.json'),'utf8')) as string[]);
-   const snapshot=loadManifest(join(dir,'pre.json'));const manager=new FileSnapshotManager(root,dir,{maxFileBytes:this.config.fingerprintMaxBytes,maxTotalBytes:this.config.fingerprintMaxBytes,skipDirs:DEFAULT_SKIP});
-   return {dir,manager,pre,snapshot,candidate};
-  }catch(e:any){throw new IncompleteWork(`Verification pre-state snapshot is unavailable: ${redact(String(e?.message||e)).slice(0,200)}; verification-side effects cannot be isolated safely`);}
- }
- /** Remove/restore only files first observed during verification. Candidate changes are observable; disposable side effects are isolated. */
- private isolateVerificationEffects(task:Task,capture:VerificationCapture):{detected:string[];restored:string[];deleted:string[]} {
-  const post=manifest(projectRoot(task.cwd),this.fpLimits);const changed=[...new Set([...Object.keys(capture.pre),...Object.keys(post)])].filter(p=>capture.pre[p]!==post[p]).sort();
-  const candidateChanged=changed.filter(p=>capture.candidate.has(p));if(candidateChanged.length)this.store.event(task.id,'verification_side_effect_conflict',{files:candidateChanged.slice(0,200),total:candidateChanged.length,enforcement:'advisory',note:'verification changed a task candidate file; the change remains visible for final diff review and does not block the task'});
-  const sideEffects=changed.filter(p=>!capture.candidate.has(p));let restored:string[]=[];let deleted:string[]=[];
-  if(sideEffects.length){const current=capture.manager.scan(false);if(!current.complete)throw new IncompleteWork(`Verification side-effect snapshot is incomplete: ${current.reason??'unknown reason'}; cleanup cannot be verified safely`);const expected=JSON.parse(JSON.stringify(capture.snapshot)) as FileSnapshotManifest;
-   for(const p of sideEffects){const now=current.files[p];if(now)expected.files[p]=now;else delete expected.files[p];}
-   expected.dirs=[...new Set([...capture.snapshot.dirs,...current.dirs])];const rollback=capture.manager.rollback(capture.snapshot,expected,(type,payload)=>this.store.event(task.id,type,payload));if(!['restored','nothing_to_do'].includes(rollback.status))throw new IncompleteWork(`Verification-only filesystem cleanup was not proven safe (${rollback.status}); automatic commit is blocked`);restored=rollback.restored;deleted=rollback.deleted;
-  }
-  this.store.event(task.id,'verification_side_effects_isolated',{detected:sideEffects.length,restored:restored.length,deleted:deleted.length,files:sideEffects.slice(0,200),note:'verification/test/build side effects were removed or restored to the pre-verification state'});
-  return {detected:sideEffects,restored,deleted};
- }
- private rollbackFiles(task:Task,git:GitManager|undefined,info:any):RollbackResult|{status:'unavailable';reason:string}{
-  if(!info?.available)return {status:'unavailable',reason:info?.reason||'no file snapshot was taken'};
-  const mgr=this.fileSnapshot(task,git);if(!mgr)return {status:'unavailable',reason:'backup location unusable'};
-  try{return mgr.rollback(loadManifest(join(mgr.backupDir,'baseline.json')),loadManifest(join(mgr.backupDir,'after.json')),(type,payload)=>this.store.event(task.id,type,payload));}
-  catch(e:any){return {status:'unavailable',reason:redact(String(e?.message||e)).slice(0,200)};}
+ /** Paths that were dirty (the user's own uncommitted work) when the task started and whose content has since changed or been removed (by the task, or by the user meanwhile: it cannot be told apart), with where a copy of the original is kept. Each change is reported once. */
+ private userDirtyChanged(task:Task):{path:string;backup:string|null}[]{
+  const row=this.store.get(task.id);if(!row)return [];
+  let baseline:Baseline|undefined;try{baseline=JSON.parse(row.payload).baseline;}catch{return [];}
+  const git=this.gitFor(task);if(!git||!baseline||baseline.version!==2)return [];
+  const changed=git.userDirtyChanged(baseline);if(!changed.length)return [];
+  const found=changed.map(path=>({path,backup:git.backupOf(baseline,path)}));
+  this.store.mergePayload(task.id,{baseline:git.acknowledge(baseline,changed)});// reported once: the retry that follows the user's decision is not stopped again for the same change
+  return found;
  }
  /** Curated project memory write. A failure here is recorded and shown, but never changes the task's real outcome and never turns a failed task into a success. */
  private rememberOutcome(task:Task,status:string,payload:any){
@@ -425,39 +367,21 @@ export class Coordinator {
  /** Reason a model must not be used at all (the CLI rejects it), or null. 'effort-unsupported' is NOT a block: such a model stays usable without the flag whenever its capability still meets the task. */
  private compatBlock(provider:Provider,model:string):string|null{const r=this.compat(provider,model);return r&&r.kind==='model-invalid'?r.reason:null;}
  private projectFingerprint(cwd:string){return fingerprint(projectRoot(cwd),this.fpLimits);}
- /** Re-serialize an explicitly malformed REPAIR_REQUEST once, without replaying implementation work. */
- private async invokeContractRepair(task:Task,node:any,malformed:string,reason:string,prefer:Provider):Promise<Reply>{
-  const synthetic={...node,readOnly:true,scopes:[],sessionId:undefined,status:'RUNNING'};
-  const bounded=redact(malformed).slice(-6000);
-  const prompt=[
-   'RESULT_CONTRACT_REPAIR',
-   'You are repairing only a provider result serialization.',
-   'Do not inspect, create, modify, delete, or execute any filesystem/project file.',
-   'Do not perform implementation work and do not broaden the requested repair.',
-   'Return only a valid result contract repair request, with this exact final-line shape:',
-   'REPAIR_REQUEST: {"files":["relative/path"],"problem":"specific problem"}',
-   `Node: ${node.key}; goal: ${redact(String(node.goal??'')).slice(0,1200)}; claimed scopes: ${(node.scopes??[]).join(', ')||'(none)'}`,
-   `Parser error: ${redact(reason).slice(0,500)}`,
-   `Malformed provider result (untrusted, bounded):\n${bounded}`
-  ].join('\n');
-  return this.invoke(task,prompt,synthetic,'node',prefer,{pool:true,singleAttempt:true,contractRepair:true,persistNode:false});
+ /** Nodes that were RUNNING when the worker stopped go back to READY: they run again in a fresh provider session on the project as it is now (files they left are the project's state). */
+ private requeueInterrupted(task:Pick<Task,'id'>){
+  for(const n of this.store.nodes(task.id)){if(n.status!=='RUNNING')continue;n.status='READY';n.sessionId=undefined;n.attempts=Math.max(0,(n.attempts??1)-1);this.store.saveNode(task.id,n);this.store.event(task.id,'node_interrupted',{node:n.key,reason:'the worker stopped while the node was running; it runs again in a fresh provider session on the current project state'});}
+ }
+ /** HARD BOUNDARY (batch mode): the user's own uncommitted work must not be overwritten or deleted by the task. */
+ private assertUserDirtyIntact(task:Task,who:string){
+  const overwritten=this.userDirtyChanged(task);if(!overwritten.length)return;
+  const {event,error}=userDirtyOverwrite(who,overwritten);this.store.event(task.id,'user_dirty_overwrite',event);throw error;
+ }
+ /** Files verification created or changed in the project: observed against the pre-verification state, never removed or restored. */
+ private observeVerificationEffects(task:Task,pre:Record<string,string>){
+  const post=manifest(projectRoot(task.cwd),this.fpLimits);const changed=[...new Set([...Object.keys(pre),...Object.keys(post)])].filter(p=>pre[p]!==post[p]).sort();
+  this.store.event(task.id,'verification_side_effects',{total:changed.length,files:changed.slice(0,200),enforcement:'observe',note:'files verification (tests/build/typecheck) created or changed; they stay in the working tree and in the final Git diff'});
  }
  /** Records once per task which parts of the project the integrity fingerprint covers and which directories it excludes (and why), so a protection gap is never silent. */
- /** Batch mode has no per-claim scheduler, so wildcard scopes get the adaptive checks up front: unparseable patterns and patterns that would traverse (or end at) a symlink block the task before any agent runs. Literal scopes are unchanged. */
- private assertSafePatternScopes(task:Task,batch:any[]):Map<string,string[]>{
-  const root=projectRoot(task.cwd);const prefix=relative(root,realpathSync(task.cwd));const untracked=new Map<string,string[]>();
-  for(const n of batch){if(n.readOnly)continue;for(const s of (n.scopes as string[])){
-   const p=parseScope(s,{prefix});if(!p.ok)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${s}: ${p.reason}; automatic execution and commit blocked; reconciliation required`);
-   if(!p.scope.pattern)continue;
-   const claim=canonicalClaim(root,s,prefix);const dirs:string[]=[];const problem=claim.unsafe?claim.note:patternSymlinkProblem(root,claim,this.config.fingerprintMaxFiles,dirs);
-   if(problem)throw new IncompleteWork(`Unsafe file scope for node ${n.key}: ${s}: ${problem}; automatic execution and commit blocked; reconciliation required`);
-   if(dirs.length)untracked.set(n.key+'\0'+s,dirs);// per wildcard scope: another scope of the node cannot re-authorize these directories
-  }
-   const all=[...new Set((n.scopes as string[]).flatMap(s=>untracked.get(n.key+'\0'+s)??[]))].sort();
-   if(all.length)this.store.event(task.id,'scope_untracked_areas',{node:n.key,dirs:all.slice(0,20),total:all.length,note:'marker-excluded (pyvenv.cfg / signed CACHEDIR.TAG) directories inside the authorized area are not tracked by the project manifest and are not covered by the scope; their content can still be written (no OS isolation) and changes there are not detected'});
-  }
-  return untracked;
- }
  private noteFingerprintScope(task:Task){
   const rep=lastManifestReport(projectRoot(task.cwd));if(!rep||this.store.events(task.id).some((e:any)=>e.type==='project_fingerprint_scope'))return;
   this.store.event(task.id,'project_fingerprint_scope',{files:rep.files,mib:Math.round(rep.bytes/104857.6)/10,excludedTotal:rep.excluded.length,excluded:rep.excluded.slice(0,200),limits:{maxFiles:this.config.fingerprintMaxFiles,maxMib:Math.round(this.config.fingerprintMaxBytes/104857.6)/10}});
@@ -489,8 +413,8 @@ export class Coordinator {
   /** Adaptive execution phase: runs the event-driven agent pool. Returns true when the task must stop here (waiting / paused / cancelled). */
  private async runAdaptive(task:Task):Promise<boolean>{
   const root=projectRoot(task.cwd);
-  const runner=new AdaptiveRunner({store:this.store,config:this.config,task,dataDir:this.data,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:()=>this.takeSnapshot(),pressureInfo:()=>this.pressureInfo(),providerLoads:()=>{const pol=this.policyOf(task);return this.providerLoads().map(l=>providerAllowed(pol,l.provider)?l:{...l,eligible:false,state:'excluded by task policy'});},manifest:()=>manifest(root,this.fpLimits),
-   buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted,onReleased,checkEffects,beforeCall)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted,onReleased,checkEffects,beforeCall}),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
+  const runner=new AdaptiveRunner({store:this.store,config:this.config,task,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:()=>this.takeSnapshot(),pressureInfo:()=>this.pressureInfo(),providerLoads:()=>{const pol=this.policyOf(task);return this.providerLoads().map(l=>providerAllowed(pol,l.provider)?l:{...l,eligible:false,state:'excluded by task policy'});},manifest:()=>manifest(root,this.fpLimits),
+   buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted,onReleased)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted,onReleased}),userDirtyChanged:()=>this.userDirtyChanged(task),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
    checkpoint:(extra,m)=>this.store.checkpoint(task.id,{fingerprint:m?fingerprintOf(m):this.projectFingerprint(task.cwd),phase:'execution',...extra}),
    avgLatencyMs:()=>{const v=this.caps.map(c=>this.state(c.provider).avgLatencyMs).filter((x):x is number=>typeof x==='number'&&x>0);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;},
    tokensUsed:()=>taskTokenUsage(this.store.db,task.id).total,providerCapacity:()=>this.providerCapacityReport(),shuttingDown:()=>this.stopping,policy:()=>this.policyOf(task),callsLeft:()=>{const b=this.policyOf(task).budget.calls;return b===null?null:Math.max(0,b-this.budgetOf(task).used());}});
@@ -536,7 +460,7 @@ export class Coordinator {
   return c.writerNodeTimeoutMs>0?Math.min(c.nodeTimeoutCeilingMs,c.writerNodeTimeoutMs):c.providerTimeoutMs;
  }
  /** `pool` = called by the adaptive agent pool: control requests are handled by the pool, and when nothing can take the call NOW a NoCapacity error is thrown (before any provider call, no task-level state change). */
- private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;checkEffects?:()=>void;beforeCall?:()=>void;/** planning only: builds the prompt for an attempt (staged = bounded first-phase planning) */promptFor?:(staged:boolean)=>string;/** format-only repair: never fallback/retry and never persist the synthetic read-only node */singleAttempt?:boolean;contractRepair?:boolean;persistNode?:boolean}={}):Promise<Reply>{
+ private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;/** planning only: builds the prompt for an attempt (staged = bounded first-phase planning) */promptFor?:(staged:boolean)=>string}={}):Promise<Reply>{
   if(this.stopping){if(opts.pool)throw new ProviderAborted(true,null,0,null);throw new Deferred('worker stopping');}
   if(!opts.pool)this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];
   const pol=this.policyOf(task);const budget=this.budgetOf(task);const capsT=this.caps.filter(c=>providerAllowed(pol,c.provider));// the task policy may restrict providers; global availability/quota/capacity still decide among them
@@ -546,7 +470,8 @@ export class Coordinator {
   let profile=this.profileFor(task,node,role);let weight=quotaWeight(profile);const busySince=Date.now();
   const planningCall=role==='plan'&&!!opts.promptFor;let planSuffix='';// only the task's planning phase is bounded; leader continuation/final calls are ordinary calls
   let lastFailure:{provider:string;model:string|null;effort:string|null;callId:string;kind:string}|null=null;
-  for(let i=0;i<capsT.length&&(!opts.singleAttempt||i<1);i++){
+  let lastFacts:FailureFacts|undefined;const withFacts=<T,>(x:T):T=>{if(lastFacts&&x&&typeof x==='object')(x as {failure?:FailureFacts}).failure=lastFacts;return x;};// why the last call failed: the adaptive runner decides a writer's continuation from it
+  for(let i=0;i<capsT.length;i++){
    const early=budget.check(role);if(early)throw new BudgetBlocked(early);// hard limits are checked before routing, quota reservation and dispatch
    if(planningCall&&this.planningState(task).attempts.length>=pol.budget.planningAttempts)throw this.planningBreaker(task,`the planning attempt budget (${pol.budget.planningAttempts}) is used up`);
    const esc=planningCall?this.planningEscalation(task,this.profileFor(task,node,role)):{profile,ceiling:undefined};profile=esc.profile;weight=quotaWeight(profile);
@@ -561,7 +486,7 @@ export class Coordinator {
    // Hard call budget: check-and-reserve is synchronous and transactional, so two concurrent dispatchers cannot both take the last call. Nothing was consumed yet: a denial releases the quota reservation.
    const callId=`${task.id}:${node?.key||'leader'}:${randomUUID()}`;let budgetHeld=false;let dispatched=false;
    if(chosen){const r=budget.reserve(role as CallRole,callId,{node:node?.key||role,provider:chosen.provider,model:chosen.model||null});if(!r.ok){this.guard.release(reservation!.id,'cancelled');throw new BudgetBlocked(r.denial);}budgetHeld=true;}
-   if(!chosen){if(transientError){if(opts.pool)throw new NoCapacity('transient provider error and no other provider can take the node now: '+transientError.slice(0,300),[],true);throw new Error(transientError);}
+   if(!chosen){if(transientError){if(opts.pool)throw withFacts(new NoCapacity('transient provider error and no other provider can take the node now: '+transientError.slice(0,300),[],true));throw withFacts(new Error(transientError));}
     const busy=capsT.filter(c=>!pool.includes(c)).map(c=>{const st=this.adaptive?this.pcap.status(c.provider):null;return st&&!['ready','degraded','rate_limited'].includes(st.status)?{provider:c.provider,state:st.status,reason:st.reason}:{provider:c.provider,state:'busy',reason:this.adaptive?`provider concurrency limit reached (${this.providerLimit(c.provider)} now allowed, ceiling ${this.pcap.ceiling(c.provider)})`:'provider concurrency limit reached'};});const all=[...rejected,...busy];
     // Every capable provider is merely busy with this task's other calls: wait (bounded) for a free slot instead of deferring the whole task.
     if(!opts.pool&&busy.length&&all.every(r=>['busy','no_capable_model','unavailable'].includes(r.state))&&Date.now()-busySince<this.config.providerWaitMs){await new Promise(r=>setTimeout(r,60));this.checkControl(task);i--;continue;}
@@ -578,7 +503,7 @@ export class Coordinator {
    if(lastFailure){this.store.event(task.id,'provider_fallback',{role,node:node?.key||'leader',from:{provider:lastFailure.provider,model:lastFailure.model,effort:lastFailure.effort},to:{provider:chosen.provider,model:chosen.model||null,effort:chosen.effort||null},reason:lastFailure.kind,after:lastFailure.callId});lastFailure=null;}
    exclude.push(chosen.provider);this.providerActive.set(chosen.provider,(this.providerActive.get(chosen.provider)||0)+1);
    const sel=chosen.selection;const before=chosen.verdict.windows;const beforeRem={five:before.five_hour.remaining,weekly:before.seven_day.remaining};
-   const priorProvider=node?.provider;const priorSession=node?.sessionId;const state=this.state(chosen.provider);if(node){node.provider=chosen.provider;node.model=chosen.model||null;node.routing={kind:profile.kind,complexity:profile.complexity,tier:sel.option.tier,effort:sel.option.effort};if(opts.persistNode!==false)this.store.saveNode(task.id,node);}
+   const priorProvider=node?.provider;const priorSession=node?.sessionId;const state=this.state(chosen.provider);if(node){node.provider=chosen.provider;node.model=chosen.model||null;node.routing={kind:profile.kind,complexity:profile.complexity,tier:sel.option.tier,effort:sel.option.effort};this.store.saveNode(task.id,node);}
    // The exact provider/model/effort below are what the CLI call receives; the decision record is written from the same object.
    const call={provider:chosen.provider,model:chosen.model,effort:chosen.effort};
    this.store.event(task.id,'provider_assigned',{provider:call.provider,node:node?.key||'leader',model:call.model||'provider default',effort:call.effort||'provider default',quotaKnown:chosen.quotaKnown});opts.onRouted?.();
@@ -598,17 +523,12 @@ export class Coordinator {
     // A STOP that arrived after routing but before the call: the call is never started (nothing consumed, reservation released).
     const pending=this.store.pendingControl(task.id);
     if(pending){skipped=true;this.guard.release(reservation!.id,'cancelled');finished=true;this.store.event(task.id,'provider_call_skipped',{callId,provider:call.provider,model:call.model||null,reason:'stop requested before the call started',action:pending});if(opts.pool)throw new ProviderAborted(true,null,0,null);this.checkControl(task);}
-    opts.beforeCall?.();
     this.calls.set(callId,active);this.startStopWatch();
     dispatched=true;this.store.event(task.id,'provider_call_started',{callId,node:active.node,role,provider:call.provider,model:call.model||null,effort:call.effort||null,attempt:attemptNo,staged,startedAt:invocationStarted,deadlineAt:active.deadlineAt,timeoutMs,resumedSession:!!(node&&priorProvider===chosen.provider&&priorSession)});
     scratchDir=freshScratch(task.id,active.node);
-    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,scratchDir,signal:active.ac.signal,readOnly:opts.contractRepair===true||(node?node.readOnly===true:true)/* planner and reporter never write */,contractRepair:opts.contractRepair===true,inactivityMs:this.config.providerInactivityMs[call.provider]??0,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId, node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
+    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,scratchDir,signal:active.ac.signal,readOnly:node?node.readOnly===true:true/* planner and reporter never write */,inactivityMs:this.config.providerInactivityMs[call.provider]??0,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId, node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
     const scratch=scratchUsage(scratchDir);
-    if(!scratch.ok){
-     const hard=scratchHardBoundary(scratch.reason??'scratch inspection failed');
-     this.store.event(task.id,'scratch_audit',{node:active.node,callId,files:scratch.files,bytes:scratch.bytes,reason:scratch.reason??'unknown',enforcement:hard?'hard-boundary':'advisory',note:hard?'scratch access crossed a protected boundary':'scratch output exceeded a disposable-use bound; execution continues and the output is discarded'});
-     if(hard)throw new SandboxError(`Disposable scratch output rejected: ${scratch.reason}`,'scratch-limit');
-    }else this.store.event(task.id,'scratch_audit',{node:active.node,callId,files:scratch.files,bytes:scratch.bytes,enforcement:'advisory',note:'scratch output is disposable and excluded from project ownership'});
+    this.store.event(task.id,'scratch_audit',{node:active.node,callId,files:scratch.files,bytes:scratch.bytes,...(scratch.truncated?{truncated:true}:{}),enforcement:'observe',note:'scratch output is disposable, excluded from project ownership and discarded; it never stops the task'});
     if(planningCall)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:'completed'});
     if(this.adaptive)this.pcap.onSuccess(chosen.provider);finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
@@ -622,48 +542,17 @@ export class Coordinator {
      if(parsed.ignoredControlLines)this.store.event(task.id,'control_message_ignored',{callId,node:active.node,provider:call.provider,count:parsed.ignoredControlLines,note:'result-contract lines without this call\'s nonce (for example copied from tool output) were ignored'});
      if(parsed.kind==='completed'){
       result.text=parsed.text;
-      // A malformed repair request is a result-serialization failure, not an implementation retry.
-      // Give it exactly one read-only, single-provider format repair opportunity; the strict parser and
-      // the normal owner/protected-path validation still decide whether the request is accepted.
-      if(node&&!opts.contractRepair&&!(node as any).contractRepairRetries){
-       const repair=extractRepairRequest(result.text);
-       if(repair.found&&!repair.request){
-        this.store.event(task.id,'result_contract_invalid',{node:node.key,callId,provider:call.provider,reason:repair.error??'invalid REPAIR_REQUEST serialization'});
-        this.store.event(task.id,'result_contract_repair_started',{node:node.key,callId,provider:call.provider,reason:'format-only repair of an explicit REPAIR_REQUEST; no implementation prompt replay'});
-        try{
-         const before=this.projectFingerprint(task.cwd);
-         const repaired=await this.invokeContractRepair(task,node,result.text,repair.error??'invalid REPAIR_REQUEST serialization',call.provider);
-         if(!repaired.readOnlyEnforced&&this.projectFingerprint(task.cwd)!==before)throw new Error('contract repair changed project files');
-         const checked=extractRepairRequest(repaired.text);
-         if(checked.request){
-          result.text=repaired.text;
-          this.store.event(task.id,'result_contract_repaired',{node:node.key,callId,provider:repaired.routed?.provider??call.provider,reason:'strict REPAIR_REQUEST parser accepted the repaired serialization'});
-          return result;
-         }
-         result.contractRepairFailed=true;
-         this.store.event(task.id,'result_contract_repair_failed',{node:node.key,callId,provider:repaired.routed?.provider??call.provider,reason:checked.error??'repaired response did not contain a valid REPAIR_REQUEST'});
-        }catch(e:any){
-         const reason=redact(String(e?.message??e)).slice(0,300);
-         // Contract repair is a security-sensitive read-only operation. A
-         // runtime-detected project mutation (or sandbox failure) stays a hard
-         // boundary instead of becoming a formatting retry.
-         if(/contract repair changed project files|contract-repair calls require|read-only sandbox|sandbox/i.test(reason)){
-          this.store.event(task.id,'result_contract_repair_failed',{node:node.key,callId,provider:call.provider,reason,enforcement:'hard-boundary'});
-          throw new IncompleteWork('Contract-repair call violated its read-only sandbox invariant; task remains fail-closed');
-         }
-         result.contractRepairFailed=true;
-         this.store.event(task.id,'result_contract_repair_failed',{node:node.key,callId,provider:call.provider,reason});
-        }
-       }
-      }
+      return result;
+     }
+     if(parsed.kind==='malformed'){// a result line the orchestrator cannot read is a formatting problem: observed, the reply is kept as the node's result and final verification decides
+      this.store.event(task.id,'result_contract_invalid',{node:active.node,callId,provider:call.provider,reason:parsed.why,enforcement:'advisory',note:'the reply is kept as the result of the call'});
       return result;
      }
      const at=Date.now();const base={provider:call.provider,node:active.node,callId,at,progress:cleanLine(parsed.progress,4000)||undefined};
      const info:BlockedInfo=parsed.kind==='needs_input'?blockedFrom('clarification_requested',{...base,question:parsed.question,options:parsed.options,evidence:[parsed.question.slice(0,160)]})
-      :parsed.kind==='blocked'?blockedFrom('agent_blocked',{...base,evidence:[parsed.reason.slice(0,160)]})
-      :blockedFrom('provider_contract',{...base,evidence:['malformed result line: '+parsed.why]});
+      :blockedFrom('agent_blocked',{...base,evidence:[parsed.reason.slice(0,160)]});
      if(node){node.sessionId=result.sessionId;(node as any).partial={reason:info.reason,at,text:cleanLine(parsed.progress,4000)};this.store.saveNode(task.id,node);}// useful progress is kept; the session id lets a retry resume the same provider session
-     this.store.event(task.id,'agent_needs_attention',{callId,node:active.node,role,provider:call.provider,model:call.model||null,kind:parsed.kind,reason:info.reason,question:info.question,options:info.options,why:parsed.kind==='malformed'?parsed.why:undefined});
+     this.store.event(task.id,'agent_needs_attention',{callId,node:active.node,role,provider:call.provider,model:call.model||null,kind:parsed.kind,reason:info.reason,question:info.question,options:info.options});
      throw new TaskBlocked(info);// not a result: never stored as one, never retried, never failed over, never escalated, never committed
     }
     return result;
@@ -686,13 +575,12 @@ export class Coordinator {
     if(node&&e.sessionId){node.sessionId=e.sessionId;this.store.saveNode(task.id,node);}
     finishCall('failed');
     // SECURITY REFUSAL (agent sandbox): the call could not be run under the required filesystem confinement. It is never retried unconfined, never failed over to another provider,
-    // never counted against the provider's health and never turned into a generic failure: the task stops with a typed outcome. A writer that had already run keeps its partial work (checkEffects).
+    // never counted against the provider's health and never turned into a generic failure: the task stops with a typed outcome. A writer that had already run keeps its partial work.
     if(e instanceof SandboxError&&!(e instanceof ContainmentError)&&this.config.sandboxMode==='enforce-agents'){
      const refusal=redact(e.message).slice(0,500);
      this.store.event(task.id,'security_refused',{callId,node:active.node,role,provider:call.provider,enforcement:'agent_sandbox',refusal:e.code,reason:refusal,note:'the provider call was not run without the filesystem sandbox; no fail-over, no retry'});
-     let effects=false;try{opts.checkEffects?.();}catch(x:any){if(x instanceof IncompleteWork)effects=true;else throw x;}
      const credential=e.code==='provider-state'||e.code==='provider-binary'||e.code==='provider-policy';
-     throw new StopError(`Security policy refused the ${role} call to ${call.provider} (${e.code}): ${refusal}`,{code:'security_refused',retrySafe:!effects,reconcilable:effects?false:null,userInputRequired:true,
+     throw new StopError(`Security policy refused the ${role} call to ${call.provider} (${e.code}): ${refusal}`,{code:'security_refused',retrySafe:true,reconcilable:null,userInputRequired:true,
       action:credential?`The agent sandbox cannot provide what ${call.provider} needs (${e.code}). Fix the provider installation or login named in the reason, or run it with sandboxMode "off" only if you accept unconfined providers. The call was not run.`:'The agent sandbox could not be established (run "orchestrator doctor"). The call was not run unconfined; fix the cause named in the reason and retry.',
       details:{enforcement:'agent_sandbox',refusal:e.code,provider:call.provider,role,node:active.node,workMayHaveStarted:['exit','channel'].includes(e.code)}});
     }
@@ -705,7 +593,7 @@ export class Coordinator {
     lastFailure={provider:chosen.provider,model:call.model||null,effort:call.effort||null,callId,kind:timedOut?'timeout':kind};
     // Structured facts about WHY the call failed and whether its process tree was verified gone: the adaptive runner needs them to decide, from evidence, whether a writer that left files behind may be continued.
     const failure:FailureFacts=failureFactsOf({timedOut,error,pfail,kind,termination:e.termination,provider:chosen.provider,model:call.model||null,callId,role});
-    const checkEffects=()=>{try{opts.checkEffects?.();}catch(x:any){if(x&&typeof x==='object')x.failure=failure;throw x;}};
+    lastFacts=failure;
     if(planningCall&&!compatErr&&this.planningState(task).attempts.length>=pol.budget.planningAttempts)throw this.planningBreaker(task,`the planning attempt budget (${pol.budget.planningAttempts}) is used up`);
     // the failed call may still have consumed provider quota: observe it (off the critical path) so its reservation settles and the drop is recorded
     if(!compatErr&&kind!=='quota')this.observeInBackground(task,chosen.provider,chosen.scope,beforeRem);
@@ -713,15 +601,15 @@ export class Coordinator {
     if(e?.blocked&&BLOCK_REASONS.includes(e.blocked.reason)){// a typed outcome from the executor/worker (stalled, permission_denied): final for this node. No failover, no handoff, no escalation, no provider penalty.
      const b=e.blocked as BlockedInfo;const info=blockedFrom(b.reason,{...b,provider:call.provider,node:active.node,callId,at:Date.now(),evidence:cleanEvidence(b.evidence??[])});
      this.store.event(task.id,'agent_needs_attention',{callId,node:active.node,role,provider:call.provider,model:call.model||null,kind:'provider_'+b.reason,reason:b.reason,evidence:info.evidence,...(e.termination?{containment:e.termination.containment,treeTerminated:e.termination.treeTerminated,basis:e.termination.basis,path:e.termination.path}:{})});
-     try{checkEffects();}catch(x:any){if(x instanceof IncompleteWork)info.effects=true;else throw x;}// a writer that stopped after changing files still needs reconciliation
      throw new TaskBlocked(info);
     }
-    checkEffects();
+    // HARD BOUNDARY: a writer is never started on top of a provider process tree that is POSITIVELY known to still be running (unknown is not a blocker; file effects never block a fallback).
+    if(node&&!node.readOnly&&e.termination?.treeTerminated===false)throw new StopError(`The provider process tree of ${call.provider} could not be verified gone after a failed call; no new writer is started on the same project`,{code:'containment_unverified',retrySafe:false,reconcilable:true,userInputRequired:true,action:'First make sure no provider process of this task is still running, then retry the task.',cleanupVerified:false,nodes:{partial:[active.node]},details:{provider:call.provider,callId}});
     // The CLI told us this model takes no --effort: remember it and retry the same provider once without the flag.
     // The CLI rejected the model/argument pair. That is an argument-compatibility fact, not a provider-health problem and not a capability statement:
     // remember it (per model, expiring), never repeat the same invocation, and re-select — a model that cannot take the flag stays eligible only if it still meets the task's
     // required effort, otherwise another model/provider is chosen (selection.ts). At most 3 such corrections per call.
-    if(compatErr&&incompatRetries<3&&!opts.singleAttempt){
+    if(compatErr&&incompatRetries<3){
      incompatRetries++;const cur=this.state(chosen.provider);const version=this.caps.find(c=>c.provider===chosen.provider)?.version??'';let kind=compatErr.kind;let reason=compatErr.reason;const model=compatErr.model;
      const sent=!!call.effort;let noEffort=cur.noEffort||{};
      if(kind==='effort-unsupported'){if(sent)noEffort={...noEffort,[model]:true};else{kind='model-invalid';reason+=' (the orchestrator sent no effort argument; the CLI/adapter added it, so this model cannot be used through it)';}}
@@ -739,13 +627,13 @@ export class Coordinator {
     {// The full handoff repeats the whole original request (and diffs). A planning retry already carries the request in its prompt, so only the failure is added; nodes still get the complete handoff.
      if(planningCall)planSuffix+=`\nA previous planning attempt (${chosen.provider}/${call.model||'default'}) ended without a usable plan: ${error.slice(0,300)}\nDo not repeat broad exploration: plan from the governing documents the request names and a few targeted reads, and answer as soon as the plan is sound.`;
      else prompt+='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);}
-    if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
+    if(kind==='transient')transientError=error;if(kind==='permanent')throw withFacts(new Error(error));
    }finally{if(scratchDir)try{cleanupScratch(scratchDir);}catch{/* cleanup failure is handled by the next bounded filesystem audit */}this.calls.delete(callId);if(budgetHeld&&!dispatched)budget.release(callId,'not dispatched');if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));opts.onReleased?.();}
   }
-  if(transientError)throw new Error(transientError);
+  if(transientError)throw withFacts(new Error(transientError));
   // Every provider that was tried refused for a login/subscription reason: waiting for quota can never fix that. Tell the user instead.
   if(authFailed.size&&!nonAuthFailure)throw new TaskBlocked(blockedFrom('auth_required',{provider:[...authFailed.keys()].join(', '),node:node?.key||role,at:Date.now(),evidence:[...authFailed.values()].flat().slice(0,5)}));
-  if(opts.pool)throw new NoCapacity('Every eligible provider was tried for this node and none could take it now',[],true);const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider');
+  if(opts.pool)throw withFacts(new NoCapacity('Every eligible provider was tried for this node and none could take it now',[],true));const payload=JSON.parse(this.store.get(task.id)!.payload);this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,true,this.config.quotaWeeklyStopPercent));throw new Deferred('Waiting for provider');
  }
 
  /** Planner hints derived from the task policy (manual work-breakdown constraints). */
@@ -802,7 +690,7 @@ export class Coordinator {
     throw e;
    }
    const planning=JSON.parse(this.store.get(task.id)!.payload).planning;// keep the attempt history that invoke() recorded
-   if(this.projectFingerprint(task.cwd)!==currentFingerprint)throw new Error('Planner modified project; review required');
+   if(this.projectFingerprint(task.cwd)!==currentFingerprint)this.store.event(task.id,'planner_changed_project',{enforcement:'advisory',note:'the planner is read-only; the project differs from before the planning call (observed, planning continues)'});
    let candidate:Candidate;
    try{
     const parsed=parsePlanDetailed(result.text,adaptiveMode?{maxNodes:this.config.adaptiveMaxNodes}:{});// the USER's node limit is a constraint checked by the size review, not a parse error
@@ -839,13 +727,13 @@ export class Coordinator {
    this.checkControl(task);let payload=JSON.parse(task.payload);this.policyOf(task);if(payload.outcome){payload={...payload,lastOutcome:payload.outcome,outcome:undefined};}// a new run: the previous stop reason is history, not the current state
    // an invalid stored policy stops the task before anything runs
    if(!payload.startedAt)payload={...payload,startedAt:Date.now()};let currentFingerprint=this.projectFingerprint(task.cwd);this.noteFingerprintScope(task);
-   if(payload.phase){const cp=this.store.latestCheckpoint(task.id);if(cp&&cp.fingerprint!==currentFingerprint)throw new Error('Project changed since checkpoint while suspended; reconciliation required');}
-   if((this.adaptive||payload.adaptive)&&this.store.nodes(task.id).some(n=>n.status==='RUNNING')){const running=this.store.nodes(task.id).filter(n=>n.status==='RUNNING').map(n=>n.key);throw new StopError('Interrupted adaptive agents require reconciliation; no automatic replay',{code:'interrupted',retrySafe:false,reconcilable:true,userInputRequired:true,action:'Agents were running when the worker stopped and their process cleanup was not verified. Make sure no provider process of this task is still running, review the project files, then retry the task; nothing is replayed automatically.',cleanupVerified:null,nodes:{partial:running},details:{runningNodes:running}});}
+   if(payload.phase){const cp=this.store.latestCheckpoint(task.id);if(cp&&cp.fingerprint!==currentFingerprint)this.store.event(task.id,'checkpoint_mismatch',{phase:payload.phase,enforcement:'advisory',note:'the project differs from the last checkpoint (edited while suspended, or work of an interrupted run); execution continues on the current files'});}
+   this.requeueInterrupted(task);
    if(payload.baseline)baseline=payload.baseline;
    // Trusted Git is bound to the repository that existed when the task started (git-pin.ts); a repository an agent creates later is never consulted.
    const gitPin:GitPin=payload.gitPin??capturePin(task.cwd);if(!payload.gitPin)payload={...payload,gitPin};
-   if(isPinned(gitPin)){try{git=new GitManager(gitPin.top,join(this.data,'checkpoints',task.id),gitPin);}catch{}}
-   if(!payload.phase){if(git)baseline=git.snapshot();const fileSnapshot=this.takeFileBaseline(task,git);payload={...payload,phase:'planning',baseline,fileSnapshot,fingerprint:currentFingerprint};}
+   if(isPinned(gitPin)){try{git=new GitManager(gitPin.top,join(this.data,'checkpoints',task.id),gitPin);this.gits.set(task.id,git);}catch{}}
+   if(!payload.phase){if(git)baseline=git.snapshot();payload={...payload,phase:'planning',baseline,fingerprint:currentFingerprint};}
    this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:currentFingerprint,phase:payload.phase,baseline});
    if(payload.phase==='planning'){
     const planned=await this.planWithRepair(task,currentFingerprint);const {plan,result}=planned;
@@ -868,45 +756,39 @@ export class Coordinator {
       this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:plan.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,uncertain,this.config.quotaWeeklyStopPercent));return;
      }
      const batch=readyNodes(nodes,plan.slots);
-     const untracked=this.assertSafePatternScopes(task,batch);
      const beforeBatch=manifest(projectRoot(task.cwd),this.fpLimits);this.store.event(task.id,'batch_scheduled',{slots:plan.slots,nodes:batch.map(n=>n.key),parallelism:{limiting:plan.limiting,reason:plan.reason,resourceSlots:plan.resourceSlots,quotaSlots:plan.quotaSlots,providerSlots:plan.providerSlots,measurements:plan.measurements}});
      const outcomes=await Promise.allSettled(batch.map(async node=>{
       node.status='RUNNING';node.attempts++;this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution',node:node.key});
       const toolNotes=await this.prepareTools(task,node);
       const prompt=this.nodePrompt(task,node,nodes,toolNotes);
-      const before=this.projectFingerprint(task.cwd);try{const result=await this.invoke(task,prompt,node,'node');if(node.readOnly&&this.projectFingerprint(task.cwd)!==before)throw new Error('Read-only node modified files');/* The provider answered: the node stays RUNNING (result kept) until the whole batch passes the scope check below. */node.result=result.text;this.store.db.transaction(()=>{this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution',node:node.key,sessionId:result.sessionId});})();}catch(e){node.status='READY';this.store.saveNode(task.id,node);throw e;}
+      try{const result=await this.invoke(task,prompt,node,'node');/* The provider answered: the node stays RUNNING (result kept) until the whole batch passes the scope check below. */node.result=result.text;this.store.db.transaction(()=>{this.store.saveNode(task.id,node);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution',node:node.key,sessionId:result.sessionId});})();}catch(e){node.status='READY';this.store.saveNode(task.id,node);throw e;}
      }));
-     const afterBatch=manifest(projectRoot(task.cwd),this.fpLimits);const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const compiled:{c:Compiled|null;u:string[]|undefined}[]=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>{const c=parseScope(s,{prefix:scopePrefix});return {c:c.ok?c.scope:null,u:untracked.get(n.key+'\0'+s)};}));// literal or bounded-pattern scopes, shared with the adaptive ledger; an unparseable scope authorizes nothing; a wildcard scope does not cover its marker-excluded directories
-     const allowed=compiled.map(({c})=>c?(c.segs.length?c.segs.map(g=>g.k==='any'?'**':g.t).join('/'):'*'):'[invalid scope]');
-     const generated=classifyGenerated(projectRoot(task.cwd),beforeBatch,afterBatch,changed.filter(p=>beforeBatch[p]===undefined&&afterBatch[p]!==undefined));// ignored output remains useful metadata, not an ownership gate
-     const outside=changed.filter(p=>!generated.has(p)&&!compiled.some(({c,u})=>c!==null&&scopeCovers(c,p)&&!untrackedPath(u,p)));
-     const hardOutside=outside.filter(p=>hardProtectedPath(p));
-     // In the shared repository, claims coordinate durable writers; they are not a filesystem allowlist. Safe extra source/tool changes are audited and reviewed with the final Git diff.
+     const afterBatch=manifest(projectRoot(task.cwd),this.fpLimits);const changed=[...new Set([...Object.keys(beforeBatch),...Object.keys(afterBatch)])].filter(p=>beforeBatch[p]!==afterBatch[p]);const scopePrefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));const compiled:(Compiled|null)[]=batch.flatMap(n=>n.readOnly?[]:n.scopes.map((s:string)=>{const c=parseScope(s,{prefix:scopePrefix});return c.ok?c.scope:null;}));// literal or bounded-pattern scopes, shared with the adaptive ledger
+     const allowed=compiled.map(c=>c?(c.segs.length?c.segs.map(g=>g.k==='any'?'**':g.t).join('/'):'*'):'[invalid scope]');
+     const outside=changed.filter(p=>!compiled.some(c=>c!==null&&scopeCovers(c,p)));
+     // In the shared repository, claims coordinate durable writers; they are not a filesystem allowlist. Extra changes are observed and reviewed with the final Git diff.
      const answered=batch.filter((_,i)=>outcomes[i]?.status==='fulfilled');
-     if(outside.length){
-      const record=scopeViolationRecord(task.id,batch.map(n=>n.key),allowed,outside.map(p=>({path:p,change:beforeBatch[p]===undefined?'added':afterBatch[p]===undefined?'deleted':'modified'})));
-      this.store.event(task.id,'scope_audit',{...record,enforcement:hardOutside.length?'hard-boundary':'advisory',generated:generated.size,note:'safe shared-repository changes remain visible to final Git diff/verification; only protected paths stay fail-closed'});
-      if(hardOutside.length){for(const n of answered){n.status='READY';this.store.saveNode(task.id,n);}const hardRecord=scopeViolationRecord(task.id,batch.map(n=>n.key),allowed,hardOutside.map(p=>({path:p,change:beforeBatch[p]===undefined?'added':afterBatch[p]===undefined?'deleted':'modified'})));this.store.event(task.id,'scope_violation',hardRecord);throw new Error(scopeViolationMessage(hardRecord));}
-     }
+     if(outside.length)this.store.event(task.id,'scope_audit',{...scopeViolationRecord(task.id,batch.map(n=>n.key),allowed,outside.map(p=>({path:p,change:beforeBatch[p]===undefined?'added':afterBatch[p]===undefined?'deleted':'modified'}))),enforcement:'advisory',note:'shared-repository mode: claims are scheduling and ownership metadata; changes outside them are recorded for final Git diff review and never stop the task'});
+     this.assertUserDirtyIntact(task,batch.map(n=>n.key).join(', '));
      this.store.db.transaction(()=>{for(const n of answered){n.status='COMPLETED';this.store.saveNode(task.id,n);}})();
      // A typed BLOCKED outcome (an unresolved question for the user) outranks an ordinary sibling failure: otherwise the ordinary error is retried and the same question is asked again. Without one, the first rejection wins as before.
      const rejected=outcomes.filter((o):o is PromiseRejectedResult=>o.status==='rejected');const blocked=rejected.some(o=>o.reason instanceof TaskBlocked);const error=blocked?(rejected.find(o=>o.reason instanceof Deferred)??rejected.find(o=>o.reason instanceof TaskBlocked)):rejected[0];/* a user stop that interrupted a sibling still wins: the pause/cancel is applied, not hidden behind BLOCKED */if(error)throw error.reason;
     }
     }
-    if(payload.plan?.remainingWork?.trim())throw new IncompleteWork('Incomplete task: remainingWork preserved; verification and automatic commit blocked');
     payload={...payload,phase:'verification'};this.store.patch(task.id,'RUNNING',payload);
    }
-   if(['verification','final'].includes(payload.phase)&&payload.plan?.remainingWork?.trim())throw new IncompleteWork('Incomplete task: remainingWork preserved; automatic commit and final success blocked');
    if(payload.phase==='verification'){
     this.checkControl(task);
-    const verificationCapture=payload.preVerificationTaskDiff?this.loadVerification(task):this.captureVerification(task,git,baseline);if(!payload.preVerificationTaskDiff){payload={...payload,preVerificationTaskDiff:{count:verificationCapture.candidate.size,files:[...verificationCapture.candidate].sort().slice(0,200),capturedAt:Date.now()}};this.store.patch(task.id,'RUNNING',payload);}
-    git?.diff();this.observeFiles(task,git,payload.fileSnapshot);const checks=[...this.config.verification,...projectChecks(task.cwd),...payload.plan.checks];const unique=[...new Map(checks.map(c=>[JSON.stringify(c),c])).values()];
+    const preVerification=manifest(projectRoot(task.cwd),this.fpLimits);// verification side effects are observed against this state, never cleaned up
+    {let changedNow:string[]=[];try{changedNow=git&&baseline?git.changedPaths(baseline):[];}catch(e:any){this.store.event(task.id,'git_untrusted',{where:'verification',reason:redact(String(e?.message||e)).slice(0,200),note:'Git was not run; the diff of the task is not listed'});}this.store.event(task.id,'git_diff_observed',{files:changedNow.slice(0,200),total:changedNow.length,note:'the task\'s changes in the working tree before independent verification; they stay in place whatever the verification result'});}
+    const checks=[...this.config.verification,...projectChecks(task.cwd),...payload.plan.checks];const unique=[...new Map(checks.map(c=>[JSON.stringify(c),c])).values()];
     const check=await verify(task.cwd,unique,{isolation:this.verifySettings(),timeoutMs:this.config.verificationTimeoutMs,failingFirst:payload.failedChecks});
     if(check.refused){// fail closed: nothing ran. This is NOT a failed check: no repair, no rollback, the work is preserved and the task can simply be retried (it resumes at verification)
      this.store.event(task.id,'verification_refused',{code:check.refused.code,reason:check.refused.reason,checks:check.refused.checks.map(c=>({cmd:c.cmd,args:c.args.slice(0,6)})),isolation:this.config.verificationIsolation});
      throw new StopError(check.refused.reason,{code:check.refused.code,retrySafe:true,reconcilable:null,userInputRequired:true,action:check.refused.code==='verification_unavailable'?'The files changed by the task are preserved and were not rolled back or committed. Restore the verification sandbox (bubblewrap) or set verificationIsolation to "off" deliberately, then retry the task; it resumes at verification.':'The files changed by the task are preserved and were not rolled back or committed. Remove or replace the refused verification command (see the event log), then retry the task; it resumes at verification.',details:{checks:check.refused.checks.map(c=>({cmd:c.cmd,args:c.args.slice(0,6)}))}});
     }
-    const isolated=this.isolateVerificationEffects(task,verificationCapture);payload={...payload,checksResult:check.results,validated:check.validated,verificationSideEffects:{detected:isolated.detected.length,restored:isolated.restored.length,deleted:isolated.deleted.length}};if(check.validated){for(const provider of new Set(this.store.nodes(task.id).map(n=>n.provider).filter(Boolean))){const state=this.store.provider(provider as string);this.store.setProvider(provider as string,{...state,verifiedTotal:(state.verifiedTotal||0)+1,verifiedPasses:(state.verifiedPasses||0)+(check.ok?1:0)});}}if(check.validated)this.recordRoutingHistory(task.id,check.ok);this.store.event(task.id,'verification',check);
+    this.observeVerificationEffects(task,preVerification);this.assertUserDirtyIntact(task,'verification');// the user's own uncommitted work must survive the test run too
+    payload={...payload,checksResult:check.results,validated:check.validated};if(check.validated){for(const provider of new Set(this.store.nodes(task.id).map(n=>n.provider).filter(Boolean))){const state=this.store.provider(provider as string);this.store.setProvider(provider as string,{...state,verifiedTotal:(state.verifiedTotal||0)+1,verifiedPasses:(state.verifiedPasses||0)+(check.ok?1:0)});}}if(check.validated)this.recordRoutingHistory(task.id,check.ok);this.store.event(task.id,'verification',check);
     const typed=check.ok?null:classifyChecks(check.results);
     if(typed){payload={...payload,verificationFailure:{at:Date.now(),class:typed.class,checks:typed.checks},failedChecks:check.results.filter(r=>!r.ok&&!r.skipped).map(r=>checkKey(r))};this.store.event(task.id,'verification_failure_typed',{class:typed.class,checks:typed.checks,attempt:(payload.repairs||0)+1});}
     if(typed&&typed.class==='timeout'){// a check that exceeded its deadline says nothing about the code: never repaired by a model and never rolled back
@@ -914,28 +796,16 @@ export class Coordinator {
      throw new StopError(`A verification check exceeded its deadline of ${Math.round(this.config.verificationTimeoutMs/1000)} s: ${typed.checks.filter(c=>c.class==='timeout').map(c=>[c.cmd,...c.args].join(' ').slice(0,120)).join('; ')}`,{code:'verification_timeout',retrySafe:true,reconcilable:null,userInputRequired:true,action:'The files changed by the task are preserved (no repair, no rollback, no commit). Raise verificationTimeoutMs or fix the slow check, then retry the task; it resumes at verification.',details:{checks:typed.checks}});
     }
     if(!check.ok){const attempts=(payload.repairs||0)+1;if(attempts>this.policyOf(task).budget.retries){
-      git?.diff();
-      // Two independent rollback paths, each refusing instead of overwriting: Git (tracked/untracked) and file snapshot (non-Git projects, Git-ignored files).
-      let gitRoll:{status:string;error?:string}|null=null;if(git&&baseline){try{git.rollback(baseline);gitRoll={status:'restored'};}catch(e:any){gitRoll={status:'refused',error:redact(String(e?.message||e)).slice(0,300)};}}
-      const fileRoll=this.rollbackFiles(task,git,payload.fileSnapshot);
-      const fileOk=fileRoll.status==='restored'||fileRoll.status==='nothing_to_do';
-      const parts:string[]=[];
-      if(gitRoll?.status==='refused')parts.push('Git rollback refused (HEAD/index/working-tree changed)');
-      if(fileRoll.status==='refused')parts.push('file rollback REFUSED (external edits, missing/corrupt backups or an incomplete snapshot): nothing was restored');
-      if(fileRoll.status==='failed')parts.push(`file rollback FAILED part-way (reverted ${fileRoll.failure?.reverted.length??0}, NOT reverted ${fileRoll.failure?.notReverted.length??0}; see rollback_result)`);
-      if(fileRoll.status==='unavailable')parts.push(`no file snapshot guarantee exists (${fileRoll.reason}); files were NOT restored`);
-      const blockedState=parts.length>0;
-      const oos='outOfScope' in fileRoll?fileRoll.outOfScope:[];
-      this.store.event(task.id,'rollback_result',{git:gitRoll,files:{status:fileRoll.status,restored:'restored' in fileRoll?fileRoll.restored.length:0,deleted:'deleted' in fileRoll?fileRoll.deleted.length:0,conflicts:'conflicts' in fileRoll?fileRoll.conflicts:[],failure:'failure' in fileRoll?fileRoll.failure:undefined,reason:'reason' in fileRoll?fileRoll.reason:undefined,guarantee:'guarantee' in fileRoll?fileRoll.guarantee:'unknown',outOfScopeCount:oos.length,outOfScope:oos.slice(0,30)}});
-      const error=blockedState?`Verification failed; ${parts.join('; ')}; the project may NOT be fully restored: reconcile manually (see rollback_result event)`:'Verification failed; task changes rolled back where safe'+(oos.length?` — rollback coverage is PARTIAL: ${oos.length} excluded, over-limit, credential-like or unsupported special-file path(s) were NOT rolled back; see rollback_result`:'');
-      const refused=blockedState,noGuarantee=false;void fileOk;
-      const failed={...payload,error,rollback:{git:gitRoll?.status??'not a repository',files:fileRoll.status,guarantee:'guarantee' in fileRoll?fileRoll.guarantee:'unknown',outOfScopeCount:oos.length}};this.store.patch(task.id,refused||noGuarantee?'BLOCKED':'FAILED',failed);this.rememberOutcome(task,refused||noGuarantee?'BLOCKED':'FAILED',failed);return;}
+      // Verification still fails after the bounded repair attempts: the task FAILS and the working state is kept exactly as it is (no rollback, no reset), reported for the user to review.
+      const error=`Verification failed after ${attempts-1} repair attempt(s); the task is not successful. The task's changes were kept in the working tree (nothing was rolled back).`;
+      const failed={...payload,error};this.store.patch(task.id,'FAILED',failed);this.rememberOutcome(task,'FAILED',failed);return;}
      const repair:any={key:'repair-'+attempts,id:task.id+':repair-'+attempts,goal:'Fix failing verification ('+(typed?.class??'unknown')+'). '+JSON.stringify(check.results.filter(r=>!r.skipped)),dependsOn:[],scopes:this.repairScopes(task),priority:100,kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0};
       if(this.adaptive){const cls=classifyFailure({checkOutput:check.results.filter((r:any)=>!r.ok&&!r.skipped).map((r:any)=>r.output).join('\n')});const nb=nextBoost(cls,attempts,payload.boost||NO_BOOST);repair.boost=nb.boost;payload={...payload,boost:nb.boost};this.store.event(task.id,'failure_classified',{phase:'verification',class:cls,attempt:attempts,boost:nb.boost,why:nb.why});}
-      this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution',preVerificationTaskDiff:undefined,verificationSideEffects:undefined};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});return;}
+      this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});return;}
     // Tests are a prerequisite for automatic commit, never accept a model's claim.
     let commit=null;let withheld:{reasons:string[];files:string[]}|null=null;
-    if(git&&baseline&&check.validated){withheld=this.commitWithheld(task,git,baseline);if(withheld.reasons.length){this.store.event(task.id,'commit_withheld',{reasons:withheld.reasons,files:withheld.files,note:'the verified files stay in the working tree, uncommitted'});}else{withheld=null;commit=git.commit(baseline,'orchestrator: '+task.id);}}
+    // A commit that cannot be made safely (HEAD/index moved, Git control files changed, concurrent change) is WITHHELD: the verified files stay in the working tree, nothing is reset, the task still completes.
+    if(git&&baseline&&check.validated){try{commit=git.commit(baseline,'orchestrator: '+task.id);}catch(e:any){withheld={reasons:[redact(String(e?.message||e)).slice(0,300)],files:[]};this.store.event(task.id,'commit_withheld',{reasons:withheld.reasons,files:[],note:'the verified files stay in the working tree, uncommitted'});}}
     payload={...payload,failedChecks:[],...(withheld?{commitWithheld:withheld}:{})};
     {const report=nodeStatusReport(this.store.nodes(task.id) as never,{validated:check.validated,ok:check.ok});payload={...payload,report};this.store.event(task.id,'final_report_status',{counts:report.counts,nodes:report.nodes.slice(0,60)});}
     payload={...payload,commit,phase:'final'};this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'final'});
@@ -949,7 +819,7 @@ export class Coordinator {
     // is reported deterministically from recorded state. Nothing is dispatched or reserved for that, and the denial is kept as evidence. A decision is made once (payload.finalReport).
     let result:{text:string;routed?:{provider:string;model?:string;effort?:string}}|null=null;let deterministic:{denial:Denial;at:number}|null=payload.finalReport?.mode==='deterministic'?{denial:payload.finalReport.denial,at:payload.finalReport.at}:null;
     if(!deterministic){
-     try{result=await this.invoke(task,`Read-only final response. Do not call modifying tools. You are the lead agent: return ONLY the user's requested final output in exactly the format and language the user asked for, no process logs. Base it on the sub-task results and the independent verification below; never claim unverified tests pass and state plainly if a check failed or none existed. User request:\n${task.prompt}\nSub-agent results:\n${JSON.stringify(this.store.nodes(task.id).map(n=>({task:n.key,goal:n.goal,by:n.provider?`${n.provider}/${n.model||'default'}`:undefined,result:n.result})))}\nIndependent verification (run by the orchestrator, not by a model):\n${JSON.stringify(this.adaptive?compactChecks(payload.checksResult):payload.checksResult)}\nValidation available: ${payload.validated}; local commit: ${payload.commit||'none'}${payload.commitWithheld?' (WITHHELD: '+payload.commitWithheld.reasons.join('; ')+')':''}\nPer-node status (verified = independently verified, implemented = completed but unverified, partial, blocked, not_attempted; report exactly these): ${JSON.stringify(payload.report?.nodes??[])}`,undefined,'final',lead);}catch(e:any){
+     try{result=await this.invoke(task,`Read-only final response. Do not call modifying tools. You are the lead agent: return ONLY the user's requested final output in exactly the format and language the user asked for, no process logs. Base it on the sub-task results and the independent verification below; never claim unverified tests pass and state plainly if a check failed or none existed. User request:\n${task.prompt}\nSub-agent results:\n${JSON.stringify(this.store.nodes(task.id).map(n=>({task:n.key,goal:n.goal,by:n.provider?`${n.provider}/${n.model||'default'}`:undefined,result:n.result})))}\nIndependent verification (run by the orchestrator, not by a model):\n${JSON.stringify(this.adaptive?compactChecks(payload.checksResult):payload.checksResult)}\nValidation available: ${payload.validated}; local commit: ${payload.commit||'none'}${payload.commitWithheld?' (WITHHELD: '+payload.commitWithheld.reasons.join('; ')+')':''}\n${payload.plan?.remainingWork?.trim()?`Work the plan deliberately left undone (state it plainly as NOT done): ${payload.plan.remainingWork.trim().slice(0,1500)}\n`:''}Per-node status (verified = independently verified, implemented = completed but unverified, partial, blocked, not_attempted; report exactly these): ${JSON.stringify(payload.report?.nodes??[])}`,undefined,'final',lead);}catch(e:any){
       if(!(e instanceof BudgetBlocked))throw e;
       const elig=deterministicEligible({nodes:this.store.nodes(task.id) as never,checks:(payload.checksResult??[]) as never,validated:!!payload.validated});
       if(!elig.ok){this.store.event(task.id,'final_deterministic_refused',{why:elig.why,denial:e.denial});throw e;}// unverified or incomplete work is never given a successful report
@@ -957,13 +827,13 @@ export class Coordinator {
      }
     }
     if(deterministic){
-     const text=deterministicFinalReport({denial:deterministic.denial,nodes:this.store.nodes(task.id) as never,checks:(payload.checksResult??[]) as never,validated:!!payload.validated,commit:payload.commit??null,commitWithheld:payload.commitWithheld??null});
+     const text=deterministicFinalReport({denial:deterministic.denial,nodes:this.store.nodes(task.id) as never,checks:(payload.checksResult??[]) as never,validated:!!payload.validated,commit:payload.commit??null,commitWithheld:payload.commitWithheld??null,remainingWork:payload.plan?.remainingWork??null});
      this.store.event(task.id,'final_prepared',{deterministic:true,denial:deterministic.denial,note:'no model call was made; the report is derived from recorded task state'});
      payload={...payload,error:undefined,result:text,phase:'done',finalReport:{mode:'deterministic',at:deterministic.at,denial:deterministic.denial},leader:{...(payload.leader||{}),status:'deterministic_report',finalBy:null,finalAt:Date.now()}};this.store.patch(task.id,'COMPLETED',payload);
      this.rememberOutcome(task,'COMPLETED',payload);return;
     }
     if(!result)throw new Error('final report missing');
-    if(this.projectFingerprint(task.cwd)!==before)throw new Error('Final reporter modified project');
+    if(this.projectFingerprint(task.cwd)!==before)this.store.event(task.id,'final_reporter_changed_project',{enforcement:'advisory',note:'the final report call is read-only; the project differs from before it (observed)'});
     // A task is complete only when the leader itself delivered a non-empty final output after the independent checks (never because sub-agents merely succeeded).
     if(!result.text||!result.text.trim())throw new Error('Leader returned an empty final output; task not completed');
     const switched=!!lead&&result.routed?.provider!==lead;
@@ -1013,31 +883,6 @@ export class Coordinator {
   return scopes;
  }
  /** Conditions for an AUTOMATIC commit (invariant I6). Returns the reasons it must be withheld; an empty list means the commit may proceed. Only reads state. */
- private commitWithheld(task:Task,git:GitManager,baseline:Baseline):{reasons:string[];files:string[]}{
-  const reasons:string[]=[];let files:string[]=[];
-  const nodes=this.store.nodes(task.id);
-  const unresolved=nodes.filter(n=>n.recovery&&(n.recovery.state==='unreconciled'||n.recovery.state==='partial')).map(n=>n.key);
-  if(unresolved.length)reasons.push(`unresolved partial work in node(s) ${unresolved.join(', ')}`);
-  const violations=(this.store.events(task.id) as {type:string}[]).filter(e=>e.type==='scope_violation').length;
-  if(violations)reasons.push(`${violations} scope violation(s) were recorded`);
-  try{if(git.controlChanged(baseline))reasons.push('the repository control files (.git/config, hooks, attributes) changed during the task; Git programs named there are never run by the orchestrator, and the commit is withheld for review');}catch(e:any){reasons.push('the repository control files could not be checked: '+redact(String(e?.message||e)).slice(0,160));}
-  const writers=nodes.filter(n=>!n.readOnly);
-  const compiled=writers.flatMap(n=>(Array.isArray(n.scopes)?n.scopes:[]) as string[]).map(sc=>compileScope(sc)).filter((c):c is NonNullable<ReturnType<typeof compileScope>>=>!!c);
-  let changed:string[]=[];try{changed=git.changedPaths(baseline);}catch(e:any){reasons.push('the changed files could not be determined: '+redact(String(e?.message||e)).slice(0,160));}
-  // Git reports paths relative to the repository root, scopes are relative to the task's working directory
-  let prefix='';try{prefix=relative(projectRoot(task.cwd),realpathSync(task.cwd));}catch{/* keep '' */}
-  const unexpected=changed.filter(p=>{let rel=p;if(prefix){if(!p.startsWith(prefix+'/'))return true;rel=p.slice(prefix.length+1);}return !compiled.some(c=>coversPath(c,rel));});
-  if(unexpected.length){reasons.push(`${unexpected.length} changed file(s) are outside every planned write scope`);files=unexpected.slice(0,30);}
-  return {reasons,files};
- }
- /** A task found mid-run after a worker restart: stop it with a structured outcome. Nothing is replayed, deleted or rolled back (invariant I3/I4: no positive cleanup evidence after a crash). */
- private blockInterrupted(task:Task,message:string,action:string,runningNodes:string[]=[]){
-  const payload=JSON.parse(this.store.get(task.id)!.payload);const nodes=this.store.nodes(task.id) as {key:string;status:string;recovery?:{state?:string}|null}[];
-  if(!runningNodes.length)runningNodes=nodes.filter(n=>n.status==='RUNNING').map(n=>n.key);
-  const outcome=buildOutcome(new StopError(message,{code:'interrupted',retrySafe:false,reconcilable:true,userInputRequired:true,action,cleanupVerified:null,nodes:{partial:runningNodes},details:{runningNodes}}),message,nodes,Date.now());
-  this.store.patch(task.id,'BLOCKED',{...payload,error:message,outcome});
-  this.store.event(task.id,'recovery_blocked',{code:'interrupted',runningNodes,completed:outcome.completedNodes.length,remaining:outcome.remainingNodes.length,note:'completed work is preserved; nothing was replayed'});
- }
  recover(){const orphans=this.store.reconcileReservations(this.instance);for(const t of this.store.tasks().filter(x=>['RUNNING','RECOVERING'].includes(x.status))){try{const n=this.budgetOf(t).reconcile();if(n)this.store.event(t.id,'budget_reconciled',{released:n});}catch{/* the task is handled by the normal recovery below */}}this.guard.restore(orphans.map(o=>({id:o.id,provider:o.provider as Provider,scope:o.scope,five:o.five,weekly:o.weekly,endedAt:o.endedAt})));for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){
    // A STOP/CANCEL requested before or during the restart is applied FIRST: nothing is resumed and no provider call can start for this task.
    const ctl=this.store.pendingControl(task.id);if(ctl){const state=ctl==='pause'?'PAUSED':'CANCELLED';this.store.patch(task.id,state,{...JSON.parse(task.payload),controlledAt:Date.now(),recovery:{appliedPendingStop:ctl,at:Date.now()}});this.store.event(task.id,'control_applied',{action:ctl,by:'recovery',state});continue;}
@@ -1048,6 +893,6 @@ export class Coordinator {
      const fresh=JSON.parse(this.store.get(task.id)!.payload);
      this.store.patch(task.id,'PAUSED',{...fresh,recovery:{interruptedCall:{callId:open.callId,provider:open.provider,model:open.model,effort:open.effort,role:open.role,startedAt:open.startedAt},at:Date.now(),reason:'The worker restarted while a provider call was in flight. The call is not repeated automatically (it may have consumed quota); resume the task manually.'}});
      this.store.event(task.id,'recovery_paused',{phase:pl.phase,callId:open.callId,provider:open.provider,model:open.model,reason:'provider call was in flight at restart; not resumed automatically'});continue;}}
-   const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==this.projectFingerprint(task.cwd)){this.blockInterrupted(task,'Crash checkpoint differs from current files; ambiguous effects require reconciliation. No automatic replay.','The files changed after the last checkpoint, so the effects of the interrupted run cannot be attributed. Review the changes (git diff / the task events), keep or revert them, then retry the task.');continue;}const nodes=this.store.nodes(task.id);if((this.adaptive||JSON.parse(task.payload).adaptive)&&nodes.some(n=>n.status==='RUNNING')){this.blockInterrupted(task,'Interrupted adaptive agents have ambiguous effects; reconciliation required. No automatic replay, even when checkpoint files match.','Agents were running when the worker stopped and their process cleanup was not verified. Completed nodes are preserved. Make sure no provider process of this task is still running, review the project files, then retry the task; nothing was replayed.',nodes.filter(n=>n.status==='RUNNING').map(n=>n.key));continue;}for(const node of nodes.filter(n=>n.status==='RUNNING')){node.status='READY';this.store.saveNode(task.id,node);}this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}
+   const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==this.projectFingerprint(task.cwd))this.store.event(task.id,'checkpoint_mismatch',{phase:JSON.parse(task.payload).phase??null,enforcement:'advisory',note:'the project differs from the last checkpoint (work of the interrupted run, or edits made meanwhile); the task continues on the current files'});this.requeueInterrupted(task);this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}
  async tick(){for(const listed of this.store.tasks().filter(t=>['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(t.status)&&t.next_at<=Date.now())){const task=this.store.get(listed.id);if(task&&['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(task.status))await this.run(task);}}
 }

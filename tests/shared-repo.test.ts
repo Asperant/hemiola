@@ -27,11 +27,12 @@ test('shared repo: safe durable change outside a claim is audited and remains vi
  assert.equal(readFileSync(join(h.cwd,'docs/extra.md'),'utf8'),'documented\n');
 });
 
-test('shared repo: protected credential-like paths remain fail-closed',async t=>{
- const h=harness(t,{nodes:[{key:'writer',goal:'write source',scopes:['src'],readOnly:false,kind:'code',complexity:2}]});
- h.after.node=(_prompt,cwd)=>{write(cwd,'src/index.ts');write(cwd,'.env.local','SECRET=1\n');};
+test('shared repo: credential-LOOKING project files are ordinary files (observed, committed); only Git metadata is a hard path',async t=>{
+ const h=harness(t,{nodes:[{key:'writer',goal:'write source',scopes:['src'],readOnly:false,kind:'code',complexity:2}],cwdSetup:cwd=>{execFileSync('git',['init','-q'],{cwd});execFileSync('git',['config','user.name','Orchestrator Test'],{cwd});execFileSync('git',['config','user.email','orchestrator-test@example.invalid'],{cwd});execFileSync('git',['add','-A'],{cwd});execFileSync('git',['commit','-q','-m','init'],{cwd});}});
+ h.after.node=(_prompt,cwd)=>{write(cwd,'src/index.ts');write(cwd,'.env.local','SECRET=1\n');write(cwd,'src/credentials.ts','export const credentials = {};\n');};
  const id=h.store.submit('write source',h.cwd);await h.coordinator.tick();
- assert.equal(h.store.get(id)!.status,'BLOCKED');assert.ok(h.store.events(id).some((e:any)=>e.type==='scope_violation'));assert.equal(JSON.parse(h.store.get(id)!.payload).commit,undefined);
+ assert.equal(h.store.get(id)!.status,'COMPLETED',JSON.parse(h.store.get(id)!.payload).error);assert.ok(!h.store.events(id).some((e:any)=>e.type==='scope_violation'));
+ assert.ok(h.store.events(id).some((e:any)=>e.type==='scope_audit'&&JSON.stringify(e.payload).includes('.env.local')),'observed');assert.equal(readFileSync(join(h.cwd,'.env.local'),'utf8'),'SECRET=1\n');
 });
 
 test('shared repo: disjoint writers still run in parallel while claims remain scheduler metadata',async t=>{

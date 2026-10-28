@@ -65,7 +65,7 @@ test('doğrulama başarısızlığı: sınıflandırılır; ilk onarım aynı mo
 });
 
 // ---------------------------------------------------------------- recovery, pause, cancel
-test('crash recovery blocks unresolved adaptive agents even when checkpoint files match',async t=>{
+test('crash recovery re-queues agents that were running (fresh session, current files) whether or not the checkpoint files match; completed work is preserved and never replayed',async t=>{
  for(const changed of [false,true]){
   const r=arig(t,{nodes:[node('a'),node('b'),node('c')]});const id=r.store.submit('Resume after crash',r.cwd);
   const plan={nodes:[node('a'),node('b'),node('c')],checks:[]};
@@ -73,13 +73,11 @@ test('crash recovery blocks unresolved adaptive agents even when checkpoint file
   r.store.patch(id,'RUNNING',{phase:'execution',plan,adaptive:{startedAt:Date.now(),expansions:0}});r.store.checkpoint(id,{fingerprint:fingerprint(r.cwd),phase:'execution'});
   if(changed)writeFileSync(join(r.cwd,'half-written.txt'),'partial');
   r.coordinator.recover();
-  assert.equal(r.store.get(id)!.status,'BLOCKED');assert.match(r.payload(id).error,/ambiguous effects/);
-  assert.deepEqual(r.statuses(id),{a:'COMPLETED',b:'RUNNING',c:'READY'},'completed work preserved; nothing replayed');
-  await r.coordinator.tick();assert.equal(r.calls.length,0);
-  if(!changed){assert.equal(r.store.transition(id,['BLOCKED'],'READY'),true);await r.coordinator.tick();assert.equal(r.store.get(id)!.status,'BLOCKED');assert.match(r.payload(id).error,/Interrupted adaptive agents require reconciliation/);assert.equal(r.calls.length,0,'manual retry cannot replay an unresolved agent');}
+  assert.equal(r.store.get(id)!.status,'READY');assert.deepEqual(r.statuses(id),{a:'COMPLETED',b:'READY',c:'READY'},'completed work preserved; the interrupted node is queued again');
+  assert.equal(r.events(id,'checkpoint_mismatch').length,changed?1:0);assert.equal(r.events(id,'node_interrupted').length,1);
+  await r.coordinator.tick();assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.deepEqual(r.calls.filter(c=>c.role==='node').map(c=>/Subtask:\n(.*)\n/.exec(c.prompt)?.[1]).sort(),['do b','do c'],'the completed node was not replayed');
  }
-});
-test('crash recovery resumes a clean graph without interrupted agents and preserves completed work',async t=>{
+});test('crash recovery resumes a clean graph without interrupted agents and preserves completed work',async t=>{
  const r=arig(t);const id=r.store.submit('Resume safe work',r.cwd);
  for(const [key,status] of [['a','COMPLETED'],['b','READY']] as const)r.store.saveNode(id,{...node(key),id:id+':'+key,status,attempts:status==='READY'?0:1});
  r.store.patch(id,'RUNNING',{phase:'execution',plan:{checks:[]},adaptive:{startedAt:Date.now(),expansions:0}});

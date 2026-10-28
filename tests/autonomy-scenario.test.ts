@@ -91,8 +91,7 @@ test('SC3 slow writer: core_checks times out after writing ONE of its files (pro
  const r=base(t,{nodeCall:async(g,input)=>{if(tagOf(g)==='core_checks'&&first){first=false;w(input.cwd,'sensor_audit/checks.py',SRC['sensor_audit/checks.py']!);throw timeoutErr(TERM_OK);}}});
  const {id,done}=r.run('Build the auditor');await done;
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
- const prompts=r.calls.filter(c=>c.role==='node'&&c.prompt.includes('Subtask:\nImplement [core_checks]'));assert.equal(prompts.length,2);assert.ok(!prompts[0]!.prompt.includes('RESUME CONTEXT'));assert.match(prompts[1]!.prompt,/RESUME CONTEXT[\s\S]*sensor_audit\/checks\.py/);
- const rec=r.events(id,'node_partial_recovered');assert.equal(rec.length,1);assert.equal(rec[0].cleanupVerified,true);assert.equal(r.events(id,'task_retry_scheduled').length,0);
+ const prompts=r.calls.filter(c=>c.role==='node'&&c.prompt.includes('Subtask:\nImplement [core_checks]'));assert.equal(prompts.length,2);assert.ok(!prompts[0]!.prompt.includes('RESUME CONTEXT'));assert.match(prompts[1]!.prompt,/sensor_audit\/checks\.py/,'the continuation is told which file already exists (resume context or handoff)');assert.equal(r.events(id,'task_retry_scheduled').length,0);assert.equal(existsSync(join(r.cwd,'sensor_audit/checks.py')),true);
  assert.deepEqual(r.payload(id).report.counts,{verified:6,implemented:0,partial:0,blocked:0,not_attempted:0});assert.ok(r.payload(id).commit);
  assert.equal(r.events(id,'verification')[0].ok,true);
 });
@@ -130,25 +129,21 @@ test('SC6 verification fails (a planted bug): the failure is typed, the repair i
  const repair=r.store.nodes(id).find(n=>n.key==='repair-1')!;assert.ok(!repair.scopes.includes('*'),'not the whole project');assert.ok(repair.scopes.includes('tests')&&repair.scopes.includes('sensor_audit/stats.py'));
  const ver=r.events(id,'verification');assert.equal(ver.length,2);assert.equal(ver[0].ok,false);assert.equal(ver[1].ok,true);assert.ok(r.payload(id).commit);
 });
-test('SC7 retry budget exhausted: with budget.retries=1 a persistent verification failure is repaired once, then the changes are ROLLED BACK (work not left half-done), FAILED, no commit — bounded, never an endless loop',async t=>{
+test('SC7 retry budget exhausted: with budget.retries=1 a persistent verification failure is repaired once, then the task FAILS with the work KEPT (no rollback), no commit — bounded, never an endless loop',async t=>{
  const broken:Record<string,string>={...SRC,'sensor_audit/stats.py':'def mean(values):\n    raise RuntimeError("planted")\n'};
  const r=base(t,{onNode:(g,cwd)=>{const tag=tagOf(g);for(const f of NODE_FILES[tag]??[])w(cwd,f,broken[f]!);}});const head=git(r.cwd,'rev-parse','HEAD');
  const {id,done}=r.run('Build',r.cwd,{budget:{retries:1}});await done;for(let i=0;i<6&&['READY','RUNNING'].includes(r.store.get(id)!.status);i++)await r.coordinator.tick();
- assert.equal(r.store.get(id)!.status,'FAILED');assert.match(r.payload(id).error,/rolled back/);assert.equal(git(r.cwd,'rev-parse','HEAD'),head);assert.equal(r.store.nodes(id).filter(n=>n.key.startsWith('repair-')).length,1,'exactly one repair');
- assert.equal(existsSync(join(r.cwd,'sensor_audit/stats.py')),false,'the task’s own files were removed by the rollback');assert.equal(r.events(id,'rollback_result').length,1);
+ assert.equal(r.store.get(id)!.status,'FAILED');assert.match(r.payload(id).error,/nothing was rolled back/);assert.equal(git(r.cwd,'rev-parse','HEAD'),head);assert.equal(r.store.nodes(id).filter(n=>n.key.startsWith('repair-')).length,1,'exactly one repair');
+ assert.equal(existsSync(join(r.cwd,'sensor_audit/stats.py')),true,'the task’s own files are kept exactly as the agents left them');assert.equal(r.events(id,'rollback_result').length,0);
 });
-test('SC8 interrupted worker: agents were running when the process died — BLOCKED with a typed outcome, completed nodes and files preserved, nothing replayed; after reconciliation the task finishes and completed nodes are not run again',async t=>{
+test('SC8 interrupted worker: agents were running when the process died — the interrupted node is re-queued, completed nodes and files are preserved and not run again, the task finishes',async t=>{
  const r=base(t,{});const id=r.store.submit('Build the auditor',r.cwd);
  // state at the moment of the crash: core_io + core_checks done, core_report was running
  const done1=['core_io','core_checks'];for(const k of done1)writeNode(k,r.cwd);w(r.cwd,'sensor_audit/report.py',SRC['sensor_audit/report.py']!);
  for(const n of GRAPH){const status=done1.includes(n.key)?'COMPLETED':n.key==='core_report'?'RUNNING':'READY';r.store.saveNode(id,{...n,id:id+':'+n.key,status,attempts:status==='READY'?0:1,result:status==='COMPLETED'?'done earlier':undefined});}
- r.store.patch(id,'RUNNING',{phase:'execution',plan:{nodes:GRAPH,checks:CHECKS},adaptive:{startedAt:Date.now(),expansions:0,created:[...NODE_FILES.core_io!,...NODE_FILES.core_checks!]}});r.store.checkpoint(id,{fingerprint:fingerprint(r.cwd),phase:'execution'});
+ r.store.patch(id,'RUNNING',{phase:'execution',plan:{nodes:GRAPH,checks:CHECKS},adaptive:{startedAt:Date.now(),expansions:0}});r.store.checkpoint(id,{fingerprint:fingerprint(r.cwd),phase:'execution'});
  w(r.cwd,'sensor_audit/cli.py','# half written\n');
- r.coordinator.recover();assert.equal(r.store.get(id)!.status,'BLOCKED');const o=r.payload(id).outcome;assert.equal(o.code,'interrupted');assert.deepEqual(o.completedNodes.sort(),['core_checks','core_io']);assert.deepEqual(o.partialNodes,['core_report']);
- await r.coordinator.tick();assert.equal(r.calls.length,0,'nothing was dispatched or replayed');
- // the operator reviews the half-written file, removes it, resets the interrupted node and retries
- rmSync(join(r.cwd,'sensor_audit/cli.py'));rmSync(join(r.cwd,'sensor_audit/report.py'));for(const n of r.store.nodes(id))if(n.status==='RUNNING'){n.status='READY';r.store.saveNode(id,n);}
- r.store.checkpoint(id,{fingerprint:fingerprint(r.cwd),phase:'execution'});r.store.patch(id,'READY',{...r.payload(id),reconciledByUserAt:Date.now()});
+ r.coordinator.recover();assert.equal(r.store.get(id)!.status,'READY');assert.equal(r.events(id,'checkpoint_mismatch').length,1);assert.equal(r.events(id,'node_interrupted').length,1);assert.equal(r.calls.length,0,'recovery itself dispatches nothing');
  await r.coordinator.tick();assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
  const goals=r.calls.filter(c=>c.role==='node').map(c=>tagOf(c.prompt.split('Subtask:\n')[1]?.split('\n')[0]??''));assert.ok(!goals.includes('core_io')&&!goals.includes('core_checks'),'completed nodes were not re-run: '+goals.join(','));assert.ok(goals.includes('core_report'));
 });

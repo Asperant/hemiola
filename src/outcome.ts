@@ -6,7 +6,7 @@ import {StopError,IncompleteWork,BudgetExceeded,type StopCode,type StopFacts} fr
 import {TaskBlocked} from './providers/interaction.js';
 import {classifyFailure,type FailureClass} from './adaptive/escalation.js';
 
-export type NodeView={key:string;status:string;recovery?:{state?:string}|null};
+export type NodeView={key:string;status:string};
 export type StopOutcome={
  schema:1;at:number;code:StopCode;message:string;
  retrySafe:boolean;reconcilable:boolean|null;userInputRequired:boolean;recommendedAction:string;cleanupVerified:boolean|null;
@@ -29,7 +29,7 @@ export function factsOf(e:unknown):StopFacts{
 export function buildOutcome(e:unknown,message:string,nodes:NodeView[],now:number):StopOutcome{
  const f=factsOf(e);
  const completed=nodes.filter(n=>n.status==='COMPLETED').map(n=>n.key);
- const partial=[...new Set([...(f.nodes?.partial??[]),...nodes.filter(n=>n.recovery&&(n.recovery.state==='partial'||n.recovery.state==='unreconciled')).map(n=>n.key)])];
+ const partial=[...new Set(f.nodes?.partial??[])];
  return {schema:1,at:now,code:f.code,message:message.slice(0,500),retrySafe:f.retrySafe,reconcilable:f.reconcilable,userInputRequired:f.userInputRequired,recommendedAction:f.action,
   cleanupVerified:f.cleanupVerified??null,completedNodes:completed,remainingNodes:nodes.filter(n=>n.status!=='COMPLETED').map(n=>n.key),partialNodes:partial,failedNodes:f.nodes?.failed??[],
   files:(f.files??[]).slice(0,50),...(f.details?{details:f.details}:{})};
@@ -47,7 +47,7 @@ export function classifyChecks(results:CheckLike[]):{class:FailureClass|'timeout
 }
 
 export type NodeStatus='verified'|'implemented'|'partial'|'blocked'|'not_attempted';
-export type ReportNode={key:string;status:string;recovery?:{state?:string}|null};
+export type ReportNode={key:string;status:string};
 /**
  * What a finished or stopped task may truthfully claim per node. `verified` needs a passing independent verification (run by the orchestrator, never a
  * model's claim); `implemented` = the node completed but nothing verified it; `partial` = it changed files and stopped; `blocked` = it failed or is blocked;
@@ -57,8 +57,7 @@ export function nodeStatusReport(nodes:ReportNode[],verification:{validated:bool
  const counts:Record<NodeStatus,number>={verified:0,implemented:0,partial:0,blocked:0,not_attempted:0};
  const out=nodes.map(n=>{
   let status:NodeStatus;
-  if(n.recovery&&(n.recovery.state==='unreconciled'||n.recovery.state==='partial'))status='partial';
-  else if(n.status==='COMPLETED')status=verification.validated&&verification.ok?'verified':'implemented';
+  if(n.status==='COMPLETED')status=verification.validated&&verification.ok?'verified':'implemented';
   else if(n.status==='RUNNING')status='partial';
   else if(n.status==='FAILED'||n.status==='BLOCKED')status='blocked';
   else status='not_attempted';
@@ -81,14 +80,13 @@ export function publicOutcome(o:unknown):Record<string,unknown>|null{
 export type FinalReportInput={
  /** why no model call was possible: the budget denial (kind, used, limit, measure, reason) */
  denial:{kind:string;used:number;limit:number;measure?:string;reason:string};
- nodes:{key:string;goal?:string;status:string;result?:string;recovery?:{state?:string}|null}[];
+ nodes:{key:string;goal?:string;status:string;result?:string}[];
  checks:{cmd:string;args:string[];ok:boolean;skipped?:boolean;timedOut?:boolean;exitCode?:number|null}[];
- validated:boolean;commit?:string|null;commitWithheld?:{reasons:string[];files?:string[]}|null;
+ validated:boolean;commit?:string|null;commitWithheld?:{reasons:string[];files?:string[]}|null;/** work the plan deliberately left for later (not done) */remainingWork?:string|null;
 };
 /** Deterministic finalization is allowed only for work that is complete AND independently verified: every node completed, at least one check ran, none failed. */
 export function deterministicEligible(i:Pick<FinalReportInput,'nodes'|'checks'|'validated'>):{ok:boolean;why:string}{
  const open=i.nodes.filter(n=>n.status!=='COMPLETED');if(open.length)return {ok:false,why:`${open.length} node(s) are not completed`};
- const unresolved=i.nodes.filter(n=>n.recovery&&(n.recovery.state==='unreconciled'||n.recovery.state==='partial'));if(unresolved.length)return {ok:false,why:'a node has unresolved partial work'};
  const ran=i.checks.filter(c=>!c.skipped);if(!i.validated||!ran.length)return {ok:false,why:'no independent verification ran'};
  if(ran.some(c=>!c.ok)||i.checks.some(c=>c.skipped))return {ok:false,why:'a verification check did not pass'};
  return {ok:true,why:''};
@@ -108,6 +106,7 @@ export function deterministicFinalReport(i:FinalReportInput):string{
   `Result: ${i.nodes.length} of ${i.nodes.length} node(s) completed; independent verification passed (${i.checks.length} check(s) run by the orchestrator, not by a model).`,
   i.commit?`Local Git commit: ${i.commit}.`:`Local Git commit: none${i.commitWithheld?` — withheld: ${i.commitWithheld.reasons.join('; ')}${i.commitWithheld.files?.length?` (files: ${i.commitWithheld.files.slice(0,10).join(', ')})`:''}; the verified files remain in the working tree, uncommitted`:' (the project is not a Git repository or nothing changed)'}.`,
   '',
+  ...(i.remainingWork?.trim()?[`Remaining work NOT done (left for a later phase): ${i.remainingWork.replace(/\s+/g,' ').trim().slice(0,600)}`,'']:[]),
   'Verification run by the orchestrator:',
   ...i.checks.map(c=>`- ${cmd(c)} -> passed${c.exitCode!==undefined&&c.exitCode!==null?` (exit ${c.exitCode})`:''}`),
   '',

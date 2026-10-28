@@ -9,7 +9,7 @@ import {agentLaunch} from '../sandbox/agent.js';
 import {verifySandbox,verifyAgentSandbox,verifyContainment,waitNamespaceEmpty,processesInPidNamespace} from '../sandbox/verify.js';
 import {probeContainment} from '../sandbox/capability.js';
 import {cleanEvidence,stallInfo} from '../providers/interaction.js';
-export type Invocation={id:string;provider:Provider;cwd:string;prompt:string;model?:string;effort?:string;sessionId?:string;timeout?:number;/** Per-call disposable directory outside the project, mounted only at ORCHESTRATOR_SCRATCH. */scratchDir?:string;/** Controlled cancellation (user STOP/CANCEL): aborting terminates the provider process group and rejects with ProviderAborted. */signal?:AbortSignal;/** The call must not modify the project (read-only node, planner, reporter). With sandbox mode `enforce-readonly` this decides whether the worker is wrapped in bwrap; absent/false = not sandboxed. */readOnly?:boolean;/** Result-contract serialization repair is always a read-only sandboxed call, regardless of the synthetic node metadata. */contractRepair?:boolean;/** Inactivity watchdog (0/absent = off): the call is terminated as `stalled` when the provider shows no progress for this long. Only provider-derived progress resets it; it is suspended while a tool call is in flight; the total `timeout` still applies. */inactivityMs?:number;/** Lifecycle hooks (pid known / termination progress / whether the sandbox was applied). */hooks?:{onSpawn?:(pid:number)=>void;onTerminate?:(info:{signal:'SIGTERM'|'SIGKILL'})=>void;onSandbox?:(info:SandboxReport)=>void;onContainment?:(info:ContainmentReport)=>void}};
+export type Invocation={id:string;provider:Provider;cwd:string;prompt:string;model?:string;effort?:string;sessionId?:string;timeout?:number;/** Per-call disposable directory outside the project, mounted only at ORCHESTRATOR_SCRATCH. */scratchDir?:string;/** Controlled cancellation (user STOP/CANCEL): aborting terminates the provider process group and rejects with ProviderAborted. */signal?:AbortSignal;/** The call must not modify the project (read-only node, planner, reporter). With sandbox mode `enforce-readonly` this decides whether the worker is wrapped in bwrap; absent/false = not sandboxed. */readOnly?:boolean;/** Inactivity watchdog (0/absent = off): the call is terminated as `stalled` when the provider shows no progress for this long. Only provider-derived progress resets it; it is suspended while a tool call is in flight; the total `timeout` still applies. */inactivityMs?:number;/** Lifecycle hooks (pid known / termination progress / whether the sandbox was applied). */hooks?:{onSpawn?:(pid:number)=>void;onTerminate?:(info:{signal:'SIGTERM'|'SIGKILL'})=>void;onSandbox?:(info:SandboxReport)=>void;onContainment?:(info:ContainmentReport)=>void}};
 /** Lifecycle of the OS isolation of one call, reported through `hooks.onSandbox`:
  *  requested   bwrap is about to be started (nothing is running yet)
  *  established the worker was inspected from the host and IS inside the sandbox (only now does it receive its request)
@@ -33,7 +33,7 @@ export type ContainmentReport={state:'requested'|'established'|'failed'|'stopped
  *  - containment unavailable: always false. */
 export class ProviderAborted extends Error{constructor(public readonly confirmed:boolean,public readonly terminatedBy:'SIGTERM'|'SIGKILL'|null,public readonly terminationMs:number,public readonly pid:number|null,public readonly termination?:Termination){super(confirmed?'Provider call stopped on request; process group terminated':'Provider call stop requested; termination NOT confirmed');this.name='ProviderAborted';}}
 /** Provider-reported usage that was available when the call FAILED (partial, never invented): attached to the error by the worker when the SDK had already counted tokens. */
-export type Reply={text:string;sessionId?:string;usage?:any;model?:string;/** How the worker's process tree ended (present for supervised workers). */termination?:Termination;/** True only when a contract-repair call completed in a verified read-only sandbox. */readOnlyEnforced?:boolean;/** Contract repair was attempted once but did not produce strict JSON; the caller may do one bounded node retry. */contractRepairFailed?:boolean;/** Set by the coordinator: what the routing layer actually sent. */routed?:{provider:string;model?:string;effort?:string}};
+export type Reply={text:string;sessionId?:string;usage?:any;model?:string;/** How the worker's process tree ended (present for supervised workers). */termination?:Termination;/** Set by the coordinator: what the routing layer actually sent. */routed?:{provider:string;model?:string;effort?:string}};
 export type Executor=(input:Invocation)=>Promise<Reply>;
 const PROVIDER_WORKER=new URL('./provider-worker.js',import.meta.url);
 type Kind='plain'|'contained'|'sandboxed';
@@ -58,8 +58,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
   cache=c;void c.p.then(r=>{c.ok=r.available;c.at=Date.now();});return c.p;
  };
  return (input)=>new Promise((resolve,reject)=>{
- if(input.contractRepair&&(!sandbox||sandbox.mode==='off')){reject(new SandboxError('Contract-repair calls require the enforced read-only agent sandbox; no unconfined fallback was attempted','contract-repair-sandbox'));return;}
- const readOnly=input.contractRepair===true||input.readOnly===true;
+ const readOnly=input.readOnly===true;
  if(input.signal?.aborted){reject(new ProviderAborted(true,null,0,null));return;}// never spawn after a stop
  if(input.inactivityMs&&input.inactivityMs>0&&containment?.mode!=='pidns-required'){reject(new Error(`Inactivity watchdog refused: it requires processContainment "pidns-required" (verified, fail-closed process-tree termination), not "${containment?.mode??'off'}"; nothing was started`));return;}// a stall report is only truthful when the tree end is verified
  let settled=false;let timedOut=false;let aborting:{at:number;by:'SIGTERM'|'SIGKILL'|null}|null=null;let exited=false;let failing:(Error&{termination?:Termination})|null=null;
@@ -133,7 +132,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
   if(failing){Object.assign(failing,{termination:term});if(!tree.gone)failing.message+=note;finish(failing);return;}
   if(pendingReply!==undefined){
    const r=pendingReply;
-   if(r&&r.ok)finish(undefined,Object.assign(r,{termination:term,...(input.contractRepair?{readOnlyEnforced:true}:{})}));
+   if(r&&r.ok)finish(undefined,Object.assign(r,{termination:term}));
    else finish(Object.assign(new Error(redact(r?.error||'Provider failed')),{sessionId:r?.sessionId,usage:r?.usage,blocked:r?.blocked&&!tree.gone?{...r.blocked,termination:term}:r?.blocked,termination:term}));
    return;
   }

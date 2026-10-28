@@ -34,18 +34,19 @@ const plan=(coreScopes:string[],extra:Record<string,unknown>={})=>JSON.stringify
 
 type Opts=NonNullable<Parameters<typeof arig>[1]>;
 /** the synthetic writers: `core` writes the first 5 of 8 modules and then hits its deadline; a continuation writes only what is missing */
-function agents(log:string[],writes:Map<string,number>,o:{firstOutcome?:'verified-timeout'|'unverified-timeout'|'ok';stopAfter?:number}={}){
+function agents(log:string[],writes:Map<string,number>,o:{firstOutcome?:'verified-timeout'|'unverified-timeout'|'ok';stopAfter?:number;/** a person edits a kept file before the continuation starts */beforeResume?:(cwd:string)=>void}={}){
  const W=(cwd:string,f:string,c:string)=>{mkdirSync(join(cwd,f,'..'),{recursive:true});writeFileSync(join(cwd,f),c);writes.set(f,(writes.get(f)??0)+1);};
  let coreRuns=0;
  return {nodeCall:async(g:string,input:any)=>{
-   const resume=/RESUME CONTEXT/.test(input.prompt);
+   // the continuation is recognised by what a real agent would see: the kept files (and the resume context / handoff when the prompt carries them)
+   const resume=/RESUME CONTEXT/.test(input.prompt)||(/Implement the standard-library/.test(g)&&existsSync(join(input.cwd,'telemetry_audit/__init__.py')));
    const kind=resume?'core-resume':/unittest coverage/.test(g)?'tests':/example CSV/.test(g)?'examples_docs':/Implement the standard-library/.test(g)?'core':'other';
    log.push(kind);
    if(kind==='core'){coreRuns++;const mode=o.firstOutcome??'verified-timeout';
      if(mode==='ok'){for(const m of MODULES)W(input.cwd,`telemetry_audit/${m}.py`,SRC(m));return;}
      for(const m of MODULES.slice(0,o.stopAfter??5))W(input.cwd,`telemetry_audit/${m}.py`,SRC(m));
      throw timeout(mode==='verified-timeout'?TERM_OK:TERM_BAD);}
-   if(kind==='core-resume'){const ctx=/RESUME CONTEXT[\s\S]*/.exec(input.prompt)![0];log.push('resume-names-kept-files:'+MODULES.slice(0,o.stopAfter??5).every(m=>ctx.includes(`telemetry_audit/${m}.py`)));
+   if(kind==='core-resume'){log.push('resume-names-kept-files:'+MODULES.slice(0,o.stopAfter??5).every(m=>input.prompt.includes(`telemetry_audit/${m}.py`)));o.beforeResume?.(input.cwd);
      for(const m of MODULES)if(!existsSync(join(input.cwd,`telemetry_audit/${m}.py`)))W(input.cwd,`telemetry_audit/${m}.py`,SRC(m));}
    if(kind==='tests'){log.push('tests-saw-complete-package:'+MODULES.every(m=>existsSync(join(input.cwd,`telemetry_audit/${m}.py`))));W(input.cwd,'tests/test_smoke.py','import unittest\nfrom telemetry_audit import cli\n\n\nclass SmokeTest(unittest.TestCase):\n    def test_main(self):\n        self.assertEqual(cli.main(), 0)\n');}
    if(kind==='examples_docs'){W(input.cwd,'examples/clean.csv','t,x\n1,2\n');W(input.cwd,'README.md','# Telemetry auditor\n');}
@@ -67,7 +68,7 @@ test('RS1 the whole original scenario in one run: dir/** -> oversized core -> on
  // 4 timeout after partial creation, with verified cleanup
  const to=r.events(id,'provider_timeout');assert.equal(to.length,1);assert.equal(r.events(id,'provider_terminated').length>=0,true);
  // 5 safe continuation: one recovery, told which files exist, nothing rewritten
- const rec=r.events(id,'node_partial_recovered');assert.equal(rec.length,1);assert.equal(rec[0].cleanupVerified,true);assert.equal(rec[0].total,5);assert.ok(log.includes('resume-names-kept-files:true'));
+ assert.ok(log.includes('resume-names-kept-files:true'),'the continuation was told which files exist (resume context or handoff)');
  assert.deepEqual([...writes].filter(([,c])=>c>1).map(([f])=>f),[],'no file was written twice');assert.equal(log.filter(x=>x==='core').length,1,'the original instructions ran exactly once');
  // 6 dependent nodes run only after the writer is complete
  assert.ok(log.indexOf('tests')>log.indexOf('core-resume')&&log.indexOf('examples_docs')>log.indexOf('core-resume'));assert.ok(log.includes('tests-saw-complete-package:true'));
@@ -86,13 +87,13 @@ test('RS2 variant: the refined plan splits the package; one split node times out
  const r=mk(t,{planTexts:[plan(['telemetry_audit/**']),split],nodeCall:async(g,input)=>{
   const m=/group of package modules: config and loader/.test(g)?'m1':/second group/.test(g)?'m2':/command line modules/.test(g)?'m3':null;
   if(!m)return base.nodeCall(g,input);
-  const resume=/RESUME CONTEXT/.test(input.prompt);log.push(m+(resume?'-resume':''));
+  const resume=/RESUME CONTEXT/.test(input.prompt)||(m==='m2'&&!m2first);log.push(m+(resume?'-resume':''));
   for(const f of files[m]!){const path=join(input.cwd,`telemetry_audit/${f}.py`);if(resume&&existsSync(path))continue;mkdirSync(join(path,'..'),{recursive:true});writeFileSync(path,SRC(f));writes.set(path,(writes.get(path)??0)+1);
    if(m==='m2'&&m2first&&f==='stats'){m2first=false;throw timeout(TERM_OK);}}// m2 stops after checks+stats, before report
  }});
  const run=r.run(PROMPT);await run.done;const id=run.id,p=r.payload(id);
  assert.equal(r.store.get(id)!.status,'COMPLETED',p.error);assert.equal(planCalls(r),2);assert.equal(r.events(id,'plan_sizing')[1].oversized.length,0,'the refined plan is within bounds');
- assert.equal(r.events(id,'node_partial_recovered').length,1);assert.deepEqual([...writes].filter(([,c])=>c>1),[]);assert.ok(log.indexOf('m2-resume')>log.indexOf('m2')&&log.indexOf('m3')>log.indexOf('m2-resume'));
+ assert.deepEqual([...writes].filter(([,c])=>c>1),[]);assert.ok(log.indexOf('m2-resume')>log.indexOf('m2')&&log.indexOf('m3')>log.indexOf('m2-resume'));
  assert.equal(r.events(id,'verification')[0].ok,true);assert.ok(p.commit);
 });
 test('RS3 injection: unverified process cleanup after the timeout — NOT continued: BLOCKED, files kept, dependent nodes never run, no commit, no replay',async t=>{
@@ -103,13 +104,12 @@ test('RS3 injection: unverified process cleanup after the timeout — NOT contin
  assert.equal(log.filter(x=>x==='core').length,1);assert.ok(!log.includes('core-resume')&&!log.includes('tests')&&!log.includes('examples_docs'));
  assert.ok(existsSync(join(r.cwd,'telemetry_audit/stats.py')),'partial files preserved');assert.equal(head(r.cwd),before);assert.equal(r.events(id,'verification').length,0);assert.equal(r.calls.filter(c=>c.role==='final').length,0);
 });
-test('RS4 injection: a foreign modification of a retained file between the stop and the continuation — NOT continued, the foreign edit is preserved, dependent nodes never run',async t=>{
- const log:string[]=[],writes=new Map<string,number>();let id='',tampered=false;
- const r=mk(t,{planTexts:[plan(['telemetry_audit/**']),plan(['telemetry_audit/**'])],...agents(log,writes)});
- const cpu=r.res.cpuRatio;Object.defineProperty(r.res,'cpuRatio',{get(){if(id&&!tampered&&r.events(id,'node_partial_recovered').length===1){tampered=true;writeFileSync(join(r.cwd,'telemetry_audit/checks.py'),'# edited by a person\n');}return cpu;},configurable:true});
- const run=r.run(PROMPT);id=run.id;await run.done;
- assert.equal(tampered,true);assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.payload(id).outcome.code,'recovery_ambiguous');assert.match(JSON.stringify(r.payload(id).outcome.files),/telemetry_audit\/checks\.py/);
- assert.ok(!log.includes('core-resume')&&!log.includes('tests')&&!log.includes('examples_docs'));assert.equal(readFileSync(join(r.cwd,'telemetry_audit/checks.py'),'utf8'),'# edited by a person\n');
+test('RS4 injection: a foreign modification of a retained file between the stop and the continuation is NOT a stop — the continuation runs, the foreign edit is preserved, the task completes',async t=>{
+ const log:string[]=[],writes=new Map<string,number>();
+ const r=mk(t,{planTexts:[plan(['telemetry_audit/**']),plan(['telemetry_audit/**'])],...agents(log,writes,{beforeResume:cwd=>writeFileSync(join(cwd,'telemetry_audit/checks.py'),'# edited by a person\n')})});
+ const run=r.run(PROMPT);await run.done;const id=run.id;
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.ok(log.includes('core-resume')&&log.includes('tests'));
+ assert.equal(readFileSync(join(r.cwd,'telemetry_audit/checks.py'),'utf8'),'# edited by a person\n','the foreign edit is preserved');assert.equal(r.events(id,'scope_violation').length,0);
 });
 test('RS5 injection: a call budget that cannot pay for the continuation is respected — the continuation is NOT dispatched, partial work kept, never more calls than the cap',async t=>{
  const log:string[]=[],writes=new Map<string,number>();

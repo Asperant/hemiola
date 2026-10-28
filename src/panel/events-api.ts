@@ -57,7 +57,7 @@ export function eventFacets(store:Store,since:number){
 }
 /** Security feed: only events that carry a protection signal (not every sandbox lifecycle step). */
 export function securityEvents(store:Store,limit=50,since=0){
- const rows=store.db.prepare(`SELECT id,task_id,type,payload,created_at FROM events WHERE created_at>=? AND (type IN ('security_refused','scope_violation','scope_untracked_areas','git_untrusted','commit_withheld','verification_refused')
+ const rows=store.db.prepare(`SELECT id,task_id,type,payload,created_at FROM events WHERE created_at>=? AND (type IN ('security_refused','scope_violation','user_dirty_overwrite','git_untrusted','commit_withheld','verification_refused')
   OR (type='provider_terminated' AND json_extract(payload,'$.confirmed')=0)
   OR (type='worker_containment' AND json_extract(payload,'$.state')='stopped' AND json_extract(payload,'$.termination.treeTerminated')=0)
   OR (type='worker_sandbox' AND json_extract(payload,'$.state') NOT IN ('requested','established','stopped'))) ORDER BY id DESC LIMIT ?`).all(since,limit) as any[];

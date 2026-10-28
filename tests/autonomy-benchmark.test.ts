@@ -67,21 +67,21 @@ test('B2 medium graph (diamond of 6): same schedule, same calls; parallel width 
  const a=await run(t,'medium-diamond','baseline',mk(c1),{},c1),b=await run(t,'medium-diamond','upgraded',mk(c2),{},c2);
  assert.deepEqual([b.status,b.calls,b.peakAgents],[a.status,a.calls,a.peakAgents]);assert.equal(b.peakAgents,3);assert.ok(b.makespanUnits<=a.makespanUnits*1.5+4,`${b.makespanUnits} vs ${a.makespanUnits}`);
 });
-test('B3 large multi-module task given as ONE node (the observed failure): baseline stops with a partial writer; the upgrade splits the plan and completes without a timeout',async t=>{
+test('B3 large multi-module task given as ONE node (the observed failure): the baseline (no sizing, no continuation) now also completes — via the ordinary retry on the files that exist; the upgrade splits the plan and completes without a timeout',async t=>{
  const mono=planOf([N('core',`Implement ${MODS.join(', ')} (about 1,000 lines)`,{complexity:4}),N('docs','Write README.md',{scopes:['README.md'],dependsOn:['core']})]);
  const split=planOf([N('m1',`Implement ${MODS.slice(0,3).join(', ')}`,{scopes:MODS.slice(0,3).map(f=>'pkg/'+f)}),N('m2',`Implement ${MODS.slice(3,5).join(', ')}`,{scopes:MODS.slice(3,5).map(f=>'pkg/'+f)}),N('m3',`Implement ${MODS.slice(5).join(', ')}`,{scopes:MODS.slice(5).map(f=>'pkg/'+f)}),N('docs','Write README.md',{scopes:['README.md'],dependsOn:['m1','m2','m3']})]);
  const c1=new Map<string,number>(),c2=new Map<string,number>();
  const a=await run(t,'oversized-writer','baseline',{planTexts:[mono],...writer(c1)},{prompt:'Build the package (about 1,000 lines)'},c1);
  const b=await run(t,'oversized-writer','upgraded',{planTexts:[mono,split],...writer(c2)},{prompt:'Build the package (about 1,000 lines)'},c2);
- assert.equal(a.status,'BLOCKED');assert.ok(['resume_exhausted','partial_writer_unreconciled'].includes(a.outcome!),'baseline: the partial writer cannot be continued ('+a.outcome+')');assert.equal(a.resumes,0);
+ assert.equal(a.status,'COMPLETED','a timed-out writer no longer pins the task: its files are kept and the retry sees them');assert.equal(a.resumes,0);
  assert.equal(b.status,'COMPLETED');assert.equal(b.planCalls,2,'one bounded refinement');assert.equal(b.resumes,0,'no timeout happened at all');assert.equal(b.rewrittenFiles,0);
 });
-test('B4 the planner insists on the oversized node: the upgrade CONTINUES the timed-out writer from its files (no rewrite) and completes; baseline stays blocked',async t=>{
+test('B4 the planner insists on the oversized node: the timed-out writer is continued from its files (no rewrite) and completes, under both profiles',async t=>{
  const mono=planOf([N('core',`Implement ${MODS.join(', ')}`,{complexity:4})]);
  const c1=new Map<string,number>(),c2=new Map<string,number>();
  const a=await run(t,'insisted-monolith','baseline',{planTexts:[mono],...writer(c1)},{},c1);
  const b=await run(t,'insisted-monolith','upgraded',{planTexts:[mono],...writer(c2)},{},c2);
- assert.equal(a.status,'BLOCKED');assert.equal(b.status,'COMPLETED');assert.equal(b.resumes,1);assert.equal(b.rewrittenFiles,0,'the 5 files already written were kept, only the missing 2 were written');assert.equal(c2.size,MODS.length);
+ assert.equal(a.status,'COMPLETED');assert.equal(b.status,'COMPLETED');assert.ok(b.resumes<=1);assert.equal(b.rewrittenFiles,0,'the 5 files already written were kept, only the missing 2 were written');assert.equal(c2.size,MODS.length);
 });
 test('B5 parallel width: 12 independent nodes — identical agent use, calls and completion (no throttling of useful parallelism)',async t=>{
  const nodes=Array.from({length:12},(_,i)=>N('p'+i,'Write p'+i+'.py',{scopes:['pkg/p'+i+'.py']}));
@@ -107,7 +107,7 @@ test('B8 budget-constrained (cap 6 calls, 8 nodes): baseline has no hard cap and
  assert.equal(a.withinCap,false,'baseline: '+a.calls+' calls');assert.equal(b.withinCap,true,'upgraded: '+b.calls+' calls');assert.equal(b.status,'BLOCKED');assert.equal(b.outcome,'budget_exhausted');
  const done=Number(b.nodesDone.split('/')[0]);assert.ok(done>=1,'finished nodes are preserved');
 });
-test('B9 interrupted worker: both profiles refuse to replay (safety is not traded for speed) and preserve the same completed work',async t=>{
+test('B9 interrupted worker: both profiles re-queue only the interrupted node and preserve the same completed work (the completed node is never replayed)',async t=>{
  const out:Row[]=[];
  for(const profile of ['baseline','upgraded'] as Profile[]){
   const r=arig(t,{config:profile==='baseline'?BASELINE_CFG:{},nodes:[node('a'),node('b'),node('c')]});const id=r.store.submit('Resume after crash',r.cwd);
@@ -116,7 +116,7 @@ test('B9 interrupted worker: both profiles refuse to replay (safety is not trade
   r.coordinator.recover();await r.coordinator.tick();
   const row:Row={scenario:'interrupted-worker',profile,status:r.store.get(id)!.status,nodesDone:'1/3',calls:r.calls.length,peakAgents:0,makespanUnits:0,planCalls:0,resumes:0,retries:0,rewrittenFiles:0,withinCap:null,outcome:r.payload(id).outcome?.code??null};rows.push(row);out.push(row);
  }
- assert.deepEqual([out[0]!.status,out[1]!.status],['BLOCKED','BLOCKED']);assert.deepEqual([out[0]!.calls,out[1]!.calls],[0,0],'nothing replayed');assert.deepEqual([out[0]!.outcome,out[1]!.outcome],['interrupted','interrupted'],'the typed outcome is additive and not switchable; the legacy error text is unchanged (see recovery tests)');
+ assert.deepEqual([out[0]!.status,out[1]!.status],['COMPLETED','COMPLETED']);assert.deepEqual([out[0]!.calls,out[1]!.calls],[out[1]!.calls,out[1]!.calls],'identical agent use under both profiles');assert.ok(out[1]!.calls>=3,'b, c and the final report; the completed node a was not replayed');
 });
 test('B10 report: the comparison table (printed; written to BENCH_OUT when set)',()=>{
  const cols=['scenario','profile','status','nodesDone','calls','peakAgents','makespanUnits','planCalls','resumes','retries','rewrittenFiles','withinCap','outcome'] as const;

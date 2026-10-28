@@ -132,25 +132,22 @@ const gitRepo=(t:any)=>{
 const marker=(t:any)=>join(tmp(t,'pp-marker-'),'ran');
 const script=(path:string,m:string)=>{writeFileSync(path,`#!/bin/sh\necho ran >> '${m}'\n`);chmodSync(path,0o755);};
 
-test('PP10 trusted Git still works: snapshot, diff, automatic commit and rollback are unchanged for an untouched repository',t=>{
+test('PP10 trusted Git still works: snapshot, changed paths and automatic commit are unchanged for an untouched repository',t=>{
  const {dir,backups}=gitRepo(t);const g=new GitManager(dir,backups);const b=g.snapshot();assert.match(b.control!,/^[0-9a-f]{64}$/);
- w(dir,'b.txt','2\n');assert.ok(g.diff().includes('Untracked'));assert.deepEqual(g.changedPaths(b),['b.txt']);assert.equal(g.verifyBaseline(b),false,'a changed file is not a clean baseline');
+ w(dir,'b.txt','2\n');assert.deepEqual(g.changedPaths(b),['b.txt']);
  const sha=g.commit(b,'task');assert.match(sha!,/^[0-9a-f]{40}$/);assert.equal(execFileSync('git',['log','--format=%s','-1'],{cwd:dir,encoding:'utf8'}).trim(),'task');
- // rollback path
- const b2=g.snapshot();w(dir,'c.txt','3\n');g.diff();g.rollback(b2);assert.equal(existsSync(join(dir,'c.txt')),false);
  // a baseline recorded before the control fingerprint existed is not compared (compatibility)
  const legacy={...g.snapshot()};delete (legacy as any).control;assert.equal(g.controlChanged(legacy),false);
 });
-test('PP11 an agent-authored core.fsmonitor program is never executed by the orchestrator, and the tampering is DETECTED: commit and rollback are refused',t=>{
+test('PP11 an agent-authored core.fsmonitor program is never executed by the orchestrator, and the tampering is DETECTED: the commit is refused',t=>{
  const {dir,backups}=gitRepo(t);const m=marker(t);const g=new GitManager(dir,backups);const b=g.snapshot();
  // the "agent" (sandbox off: it can write .git) plants a program that Git would run on index refresh
  const prog=join(dir,'..',`fsmon-${Math.random().toString(36).slice(2)}.sh`);script(prog,m);t.after(()=>rmSync(prog,{force:true}));
  execFileSync('git',['config','core.fsmonitor',prog],{cwd:dir});w(dir,'b.txt','2\n');
- g.diff();g.changedPaths(b);g.verifyBaseline(b);
+ try{g.changedPaths(b);}catch{/* untrusted pin: refused, not executed */}
  assert.equal(existsSync(m),false,'PREVENTION: the hardened trusted commands never ran the planted program');
  assert.equal(g.controlChanged(b),true,'DETECTION: the control files differ from the baseline');
- assert.throws(()=>g.commit(b,'x'),/control files .* changed during the task; automatic commit blocked/);
- assert.throws(()=>g.rollback(b),/rollback blocked/);assert.equal(g.verifyBaseline(b),false);
+ assert.throws(()=>g.commit(b,'x'),/control files .* changed during the task/);
  assert.equal(execFileSync('git',['log','--oneline'],{cwd:dir,encoding:'utf8'}).trim().split('\n').length,1,'no commit was made');
  assert.equal(existsSync(m),false,'still never executed');
  // control: the same planted config, run through UNHARDENED git, does execute it (shows the hardening is what prevented it, not an inert fixture)
@@ -160,7 +157,7 @@ test('PP11 an agent-authored core.fsmonitor program is never executed by the orc
 test('PP12 planted hooks and attributes are detected too (hooks directory entries, info/attributes, config.worktree); creating, editing or removing counts',t=>{
  const {dir,backups}=gitRepo(t);const g=new GitManager(dir,backups);const b=g.snapshot();const m=marker(t);
  script(join(dir,'.git/hooks/reference-transaction'),m);assert.equal(g.controlChanged(b),true);
- assert.throws(()=>g.commit(b,'x'),/automatic commit blocked/);assert.equal(existsSync(m),false,'the reference-transaction hook was not run by a refused commit');
+ assert.throws(()=>g.commit(b,'x'),/control files/);assert.equal(existsSync(m),false,'the reference-transaction hook was not run by a refused commit');
  rmSync(join(dir,'.git/hooks/reference-transaction'));assert.equal(g.controlChanged(b),false,'restoring the exact state is not a change');
  mkdirSync(join(dir,'.git/info'),{recursive:true});writeFileSync(join(dir,'.git/info/attributes'),'* filter=evil\n');assert.equal(g.controlChanged(b),true);
  assert.equal(controlFingerprint([join(dir,'.git')]),controlFingerprint([join(dir,'.git')]),'deterministic');
@@ -168,7 +165,7 @@ test('PP12 planted hooks and attributes are detected too (hooks directory entrie
 test('PP13 hardened commit succeeds even when the repository config names programs, as long as it did not change during the task',t=>{
  const {dir,backups}=gitRepo(t);const m=marker(t);const prog=join(dir,'..',`pre-${Math.random().toString(36).slice(2)}.sh`);script(prog,m);t.after(()=>rmSync(prog,{force:true}));
  execFileSync('git',['config','core.fsmonitor',prog],{cwd:dir});// present BEFORE the task: the baseline accepts it, but the trusted commands still never execute it
- const g=new GitManager(dir,backups);const b=g.snapshot();w(dir,'b.txt','2\n');g.diff();assert.match(g.commit(b,'task')!,/^[0-9a-f]{40}$/);assert.equal(existsSync(m),false);
+ const g=new GitManager(dir,backups);const b=g.snapshot();w(dir,'b.txt','2\n');assert.match(g.commit(b,'task')!,/^[0-9a-f]{40}$/);assert.equal(existsSync(m),false);
 });
 
 test('PP14 full task: an agent that edits .git/config inside its legitimate scope completes its work, the tampering is NOT a scope violation (the ledger cannot see .git) and the AUTOMATIC COMMIT IS WITHHELD with the reason',async t=>{

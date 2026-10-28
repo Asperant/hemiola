@@ -17,7 +17,7 @@
 import {spawn} from 'node:child_process';
 import {existsSync,realpathSync} from 'node:fs';
 import {homedir,userInfo} from 'node:os';
-import {basename,dirname,isAbsolute,join,posix,resolve} from 'node:path';
+import {basename,dirname,join,resolve} from 'node:path';
 import {SandboxError,sandboxEnv,within} from '../sandbox/bwrap.js';
 import {resolveTrustedBwrap,type TrustFs} from '../sandbox/trust.js';
 import {resolveProjectRoot,systemLayout} from '../sandbox/launch.js';
@@ -37,46 +37,9 @@ export type VerifySettings={
  /** TEST SEAMS ONLY (not in the configuration schema; nothing in the service sets them) */
  testing?:{trustedOwners?:number[];trustFs?:TrustFs;mutateArgs?:(args:string[])=>string[];skipProbe?:boolean};
 };
-export type RefusalCode='verification_unavailable'|'verification_unsafe';
-/** The command was not run. `unavailable`: the sandbox cannot be provided; `unsafe`: the command itself is refused. */
+export type RefusalCode='verification_unavailable';
+/** The command was not run because the verification sandbox cannot be provided (there is no host fallback). */
 export class VerifyRefused extends Error{constructor(public readonly code:RefusalCode,message:string){super(message);this.name='VerifyRefused';}}
-
-/** Tools that exist to gain privileges, change mounts/namespaces or escape a sandbox. Refused by name wherever they appear as the command. */
-export const DENIED_COMMANDS:ReadonlySet<string>=new Set(['sudo','su','doas','pkexec','chroot','mount','umount','nsenter','unshare','setpriv','capsh','bwrap','firejail','systemd-run','docker','podman','nc','ncat','socat','telnet','ssh','scp','sftp']);
-const SHELLS=new Set(['sh','bash','dash','zsh','ksh','fish']);
-const DENIED_IN_SCRIPT=/(^|[\s;&|(`$])(sudo|su|doas|pkexec|nsenter|chroot|unshare|setpriv|capsh|bwrap)(\s|$|;|&|\|)/;
-const HARMLESS_DEV=new Set(['/dev/null','/dev/zero','/dev/stdin','/dev/stdout','/dev/stderr']);
-const MAX_ARGS=256,MAX_ARG=8192,MAX_CMD=512;
-
-export type CommandContext={project:string;cwd:string;homes:string[];dataDir:string};
-/** Returns why a command is refused, or null. Pure; the sandbox is the real boundary, this is the early, readable, defence-in-depth check. */
-export function commandProblem(cmd:unknown,args:unknown,ctx:CommandContext):string|null{
- if(typeof cmd!=='string'||!cmd.trim())return 'the command is empty or not a string';
- if(cmd.length>MAX_CMD)return `the command is longer than ${MAX_CMD} characters`;
- if(/[\u0000-\u001f\u007f]/.test(cmd))return 'the command contains control characters';
- if(!Array.isArray(args))return 'the arguments are not a list';
- if(args.length>MAX_ARGS)return `more than ${MAX_ARGS} arguments`;
- for(const a of args){if(typeof a!=='string')return 'an argument is not a string';if(a.length>MAX_ARG)return `an argument is longer than ${MAX_ARG} characters`;if(a.includes('\u0000'))return 'an argument contains a NUL byte';}
- const name=basename(cmd);
- if(DENIED_COMMANDS.has(name))return `"${name}" is a privilege-, namespace- or network-tool and is never run as a verification command`;
- const check=(p:string,what:string):string|null=>{
-  if(HARMLESS_DEV.has(p))return null;
-  const why=sensitiveProblem(p,{homes:ctx.homes,dataDir:ctx.dataDir});return why?`${what} ${JSON.stringify(p.slice(0,120))} is refused: ${why}`:null;
- };
- if(cmd.includes('/')){
-  if(isAbsolute(cmd)){const norm=posix.normalize(cmd);const w=check(norm,'the command path');if(w)return w;}
-  else{const full=resolve(ctx.cwd,cmd);if(!within(full,ctx.project))return `the command path ${JSON.stringify(cmd.slice(0,120))} leaves the project`;}
- }
- for(const a of args){
-  if(a.startsWith('/')){const w=check(posix.normalize(a.split('=')[0]!),'an argument path');if(w)return w;}
-  const eq=a.indexOf('=');if(eq>0&&a.slice(eq+1).startsWith('/')){const w=check(posix.normalize(a.slice(eq+1)),'an argument path');if(w)return w;}
- }
- if(SHELLS.has(name)){// `bash -c "<script>"`: the script text is opaque, so this is only a best-effort scan; the sandbox is what actually contains it
-  const i=(args as string[]).findIndex(a=>a==='-c'||/^-[a-z]*c[a-z]*$/.test(a));
-  if(i>=0&&typeof args[i+1]==='string'&&DENIED_IN_SCRIPT.test(args[i+1] as string))return 'the shell script calls a privilege or namespace tool';
- }
- return null;
-}
 
 const canon=(p:string)=>{try{return realpathSync(p);}catch{return null;}};
 const realUserHome=()=>{try{return realpathSync(userInfo().homedir);}catch{return '';}};
@@ -169,7 +132,7 @@ function spawnCapture(exe:string,args:string[],env:NodeJS.ProcessEnv,timeoutMs:n
 }
 
 /**
- * Runs one command inside the verification sandbox. Throws VerifyRefused (`verification_unsafe` / `verification_unavailable`) BEFORE anything is executed;
+ * Runs one command inside the verification sandbox. Throws VerifyRefused (`verification_unavailable`) BEFORE anything is executed;
  * otherwise resolves with the command's own result (a failing command is a normal result, not an exception).
  */
 export async function runIsolated(cmd:string,args:string[],cwd:string,s:VerifySettings,baseEnv:NodeJS.ProcessEnv=process.env):Promise<IsolatedResult>{
@@ -178,8 +141,6 @@ export async function runIsolated(cmd:string,args:string[],cwd:string,s:VerifySe
   exe=resolveTrustedBwrap(s.bwrapPath,{owners:s.testing?.trustedOwners,fs:s.testing?.trustFs});
   profile=deriveVerifyProfile(cwd,s);
  }catch(e:any){throw new VerifyRefused('verification_unavailable',`Verification sandbox unavailable: ${String(e?.message??e).slice(0,300)}. The command was NOT run (no host fallback).`);}
- const problem=commandProblem(cmd,args,{project:profile.project,cwd:profile.cwd,homes:[profile.home,realUserHome()],dataDir:profile.dataDir});
- if(problem)throw new VerifyRefused('verification_unsafe',`Verification command refused: ${problem}. It was NOT run.`);
  if(!s.testing?.skipProbe){const probe=await probeVerifySandbox(s);if(!probe.ok)throw new VerifyRefused('verification_unavailable',`Verification sandbox unavailable: ${probe.reason}. The command was NOT run (no host fallback).`);}
  let argv=buildVerifyArgs(profile,cmd,args);if(s.testing?.mutateArgs)argv=s.testing.mutateArgs(argv);
  return spawnCapture(exe.realPath,argv,verifyEnv(baseEnv,profile.home),s.timeoutMs,s.killGraceMs??2000,s.outputLimit??1_048_576);

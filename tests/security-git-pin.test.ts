@@ -64,12 +64,12 @@ test('GP5 GitManager is pinned: a shadow repository created after construction c
  const pin=capturePin(d);const g=new GitManager(d,bk,pin);const b=g.snapshot();
  // a task directory below the root gets a shadow repository in it; the file the agent modified is tracked by the REAL repository
  plant(join(d,'sub'),sh);rmSync(marker,{force:true});w(join(d,'a.txt'),'a2\n');
- g.diff();assert.deepEqual(g.changedPaths(b).includes('a.txt'),true);assert.equal(existsSync(marker),false,'no program ran');
+ assert.deepEqual(g.changedPaths(b).includes('a.txt'),true);assert.equal(existsSync(marker),false,'no program ran');
 });
-test('GP6 GitManager with a pin whose control files changed: diff is withheld (never executed), commit/rollback refused, no commit',t=>{
+test('GP6 GitManager with a pin whose control files changed: Git programs are never run (changed paths refused), the commit is refused, no commit',t=>{
  const d=tmp(t,'pin-6-');const bk=tmp(t,'pin-6b-');const {marker,sh}=evil(t);init(d);w(join(d,'f.txt'),'one\n');git(d,'add','-A');git(d,'commit','-qm','init');
  const g=new GitManager(d,bk,capturePin(d));const b=g.snapshot();git(d,'config','filter.evil.clean',sh);w(join(d,'.gitattributes'),'f.txt filter=evil\n');w(join(d,'f.txt'),'two\n');
- assert.match(g.diff(),/^\[diff withheld: .*control files/);assert.throws(()=>g.commit(b,'x'),/control files|blocked/);assert.equal(existsSync(marker),false);
+ assert.throws(()=>g.changedPaths(b),/control files/);assert.throws(()=>g.commit(b,'x'),/control files|blocked/);assert.equal(existsSync(marker),false);
  assert.equal(git(d,'log','--oneline').trim().split('\n').length,1);
 });
 test('GP7 the panel\'s file list uses the pin: shadow repository ignored; no-repository tasks and tampered repositories get an honest "not run" note',t=>{

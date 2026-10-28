@@ -9,7 +9,6 @@ import {createHash} from 'node:crypto';
 import {Store} from '../src/queue/task-store.js';
 import {schema} from '../config/schema.js';
 import {fingerprint} from '../src/execution/checkpoints.js';
-import {FileSnapshotManager,saveManifest,loadManifest} from '../src/execution/file-snapshot.js';
 import {ensureTool,versionAtLeast,type ToolSpec} from '../src/tools/tool-installer.js';
 import {assessQuota} from '../src/updates/provider-health.js';
 import {createPanel} from '../src/panel/server.js';
@@ -144,96 +143,6 @@ test('installers never run inside a project/task directory and never touch its f
 });
 
 // ======================= rollback and file protection =======================
-const rollbackFixture=(t:any)=>{const dir=mkdtempSync(join(tmpdir(),'orchestrator-rollback-'));const project=join(dir,'project');mkdirSync(project);t.after(()=>rmSync(dir,{recursive:true,force:true}));return {dir,project,mgr:(o={})=>new FileSnapshotManager(project,join(dir,'backup'),o)};};
-const wr=(root:string,rel:string,text:string,mode=0o644)=>{const p=join(root,rel);mkdirSync(join(p,'..'),{recursive:true});writeFileSync(p,text,{mode});chmodSync(p,mode);};
-
-test('non-Git rollback restores exactly what the task changed (content, deletions, additions, permissions) and keeps the user\'s earlier edits',t=>{
- const f=rollbackFixture(t);wr(f.project,'keep.txt','user edit before the task\n');wr(f.project,'mod.txt','original\n');wr(f.project,'gone.txt','will be deleted\n');wr(f.project,'run.sh','#!/bin/sh\n',0o755);wr(f.project,'sub/deep.txt','deep\n');
- const m=f.mgr();const base=m.scan(true);assert.equal(base.complete,true);
- // the task
- writeFileSync(join(f.project,'mod.txt'),'changed by task\n');rmSync(join(f.project,'gone.txt'));wr(f.project,'new/created.txt','created by task\n');chmodSync(join(f.project,'run.sh'),0o600);
- const expected=m.scan(false);const log:[string,any][]=[];const r=m.rollback(base,expected,(type,p)=>log.push([type,p]));
- assert.equal(r.status,'restored');assert.deepEqual(r.restored.sort(),['gone.txt','mod.txt','run.sh']);assert.deepEqual(r.deleted,['new/created.txt']);assert.deepEqual(r.removedDirs,['new']);
- assert.equal(readFileSync(join(f.project,'mod.txt'),'utf8'),'original\n');assert.equal(readFileSync(join(f.project,'gone.txt'),'utf8'),'will be deleted\n');assert.equal(statSync(join(f.project,'run.sh')).mode&0o777,0o755);assert.equal(existsSync(join(f.project,'new')),false);
- assert.equal(readFileSync(join(f.project,'keep.txt'),'utf8'),'user edit before the task\n');assert.equal(readFileSync(join(f.project,'sub/deep.txt'),'utf8'),'deep\n');
- assert.ok(['rollback_planned','rollback_restored','rollback_deleted','rollback_removed_dir'].every(k=>log.some(l=>l[0]===k)),'every action is logged');
- assert.equal(m.rollback(base,m.scan(false),()=>undefined).status,'nothing_to_do');
-});
-
-test('rollback stops entirely when a file was changed outside the task after it finished; nothing is overwritten',t=>{
- const f=rollbackFixture(t);wr(f.project,'a.txt','a\n');wr(f.project,'b.txt','b\n');const m=f.mgr();const base=m.scan(true);
- writeFileSync(join(f.project,'a.txt'),'task a\n');writeFileSync(join(f.project,'b.txt'),'task b\n');const expected=m.scan(false);
- writeFileSync(join(f.project,'b.txt'),'EXTERNAL EDIT by the user\n');// happens after the task, before the rollback
- const log:string[]=[];const r=m.rollback(base,expected,type=>log.push(type));
- assert.equal(r.status,'refused');assert.deepEqual(r.conflicts.map(c=>c.path),['b.txt']);assert.match(r.conflicts[0]!.reason,/outside the task/);
- assert.equal(readFileSync(join(f.project,'b.txt'),'utf8'),'EXTERNAL EDIT by the user\n');assert.equal(readFileSync(join(f.project,'a.txt'),'utf8'),'task a\n','all-or-nothing: the other file is not rolled back either');assert.ok(log.includes('rollback_conflict'));
- // an external edit to a file the task did NOT touch is not our business and does not block the rollback
- const g=rollbackFixture(t);wr(g.project,'t.txt','t\n');wr(g.project,'u.txt','u\n');const gm=g.mgr();const gb=gm.scan(true);writeFileSync(join(g.project,'t.txt'),'task\n');const ge=gm.scan(false);writeFileSync(join(g.project,'u.txt'),'user touched later\n');
- assert.equal(gm.rollback(gb,ge).status,'restored');assert.equal(readFileSync(join(g.project,'u.txt'),'utf8'),'user touched later\n');assert.equal(readFileSync(join(g.project,'t.txt'),'utf8'),'t\n');
-});
-
-test('symlinks are restored as links (never followed); unsafe parent symlinks are refused',t=>{
- const f=rollbackFixture(t);const outside=join(f.dir,'outside');mkdirSync(outside);writeFileSync(join(outside,'secret.txt'),'outside data');
- wr(f.project,'real.txt','real\n');symlinkSync('real.txt',join(f.project,'link'));const m=f.mgr();const base=m.scan(true);
- assert.equal(base.files['link']!.kind,'symlink');
- rmSync(join(f.project,'link'));writeFileSync(join(f.project,'link'),'now a file\n');const expected=m.scan(false);
- assert.equal(m.rollback(base,expected).status,'restored');assert.equal(lstatSync(join(f.project,'link')).isSymbolicLink(),true);assert.equal(readlinkSync(join(f.project,'link')),'real.txt');
- // a task that swaps a directory for a symlink to somewhere else: writing through it would escape the project
- const g=rollbackFixture(t);wr(g.project,'d/x.txt','x\n');const gm=g.mgr();const gb=gm.scan(true);rmSync(join(g.project,'d'),{recursive:true});symlinkSync(outside,join(g.project,'d'));
- const ge=gm.scan(false);const r=gm.rollback(gb,ge);assert.equal(r.status,'refused');assert.ok(r.conflicts.some(c=>/unsafe|symlink/i.test(c.reason)||c.path==='d/x.txt'));assert.equal(readFileSync(join(outside,'secret.txt'),'utf8'),'outside data');assert.deepEqual(readdirSync(outside).sort(),['secret.txt']);
-});
-
-test('credential-like files are never copied into backups; changing one makes the rollback refuse instead of pretending',t=>{
- const f=rollbackFixture(t);wr(f.project,'.env','API_KEY=super-secret-value\n');wr(f.project,'ok.txt','ok\n');const m=f.mgr();const base=m.scan(true);
- assert.equal(base.files['.env']!.backed,false);assert.match(base.files['.env']!.note!,/never copied/);
- const stored=readdirSync(join(f.dir,'backup')).map(n=>readFileSync(join(f.dir,'backup',n),'utf8')).join('');assert.ok(!stored.includes('super-secret-value'));
- writeFileSync(join(f.project,'.env'),'API_KEY=changed\n');writeFileSync(join(f.project,'ok.txt'),'changed\n');const r=m.rollback(base,m.scan(false));
- assert.equal(r.status,'refused');assert.ok(r.conflicts.some(c=>c.path==='.env'&&/cannot be restored|no content backup|never copied/.test(c.reason)));assert.equal(readFileSync(join(f.project,'ok.txt'),'utf8'),'changed\n');
-});
-
-test('an incomplete backup (size limits) never yields a rollback guarantee',t=>{
- const f=rollbackFixture(t);wr(f.project,'small.txt','s\n');writeFileSync(join(f.project,'big.bin'),Buffer.alloc(2048,1));
- const m=f.mgr({maxFileBytes:1024});const base=m.scan(true);assert.equal(base.complete,false);assert.match(base.reason!,/big\.bin exceeds/);
- writeFileSync(join(f.project,'small.txt'),'task\n');const r=m.rollback(base,m.scan(false));assert.equal(r.status,'refused');assert.match(r.conflicts[0]!.reason,/incomplete/);assert.equal(readFileSync(join(f.project,'small.txt'),'utf8'),'task\n','no partial/guessed restoration');
- const total=rollbackFixture(t);wr(total.project,'a.bin','a'.repeat(600));wr(total.project,'b.bin','b'.repeat(600));assert.equal(total.mgr({maxTotalBytes:1000}).scan(true).complete,false);
- assert.throws(()=>new FileSnapshotManager(f.project,join(f.project,'backup')),/outside the project/);
- // heavy directories are excluded and reported, not silently ignored
- const e=rollbackFixture(t);wr(e.project,'node_modules/x/index.js','x');wr(e.project,'a.txt','a');const sm=e.mgr().scan(true);assert.ok(sm.skipped.some(s=>s.startsWith('node_modules/')));assert.ok(!Object.keys(sm.files).some(p=>p.startsWith('node_modules')));
-});
-
-/** Drives the task through bounded repair rounds until it reaches a final state (never an unbounded loop). */
-async function settle(h:H,id:string){for(let i=0;i<6;i++){await h.coordinator.tick();if(!['READY','RUNNING','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(h.store.get(id)!.status))return;}}
-function checks(cmd:string){return [{cmd:process.execPath,args:['-e',cmd]}];}
-test('coordinator rolls back a failed task in a NON-Git project, logging every action, and preserves the user\'s files',async t=>{
- const h=harness(t,{caps:[codex],nodes:[{key:'w',goal:'Write files',scopes:['*'],readOnly:false}],checks:checks('process.exit(1)'),cwdSetup:cwd=>{writeFileSync(join(cwd,'user-notes.txt'),'user content\n');}});
- h.after.node=(_p,cwd)=>{writeFileSync(join(cwd,'input.txt'),'MODIFIED BY TASK\n');writeFileSync(join(cwd,'created.txt'),'created\n');rmSync(join(cwd,'user-notes.txt'),{force:true});};
- const id=h.store.submit('Write the files',h.cwd);await settle(h,id);
- const task=h.store.get(id)!;assert.equal(task.status,'FAILED');const payload=JSON.parse(task.payload);assert.equal(payload.rollback.files,'restored');assert.equal(payload.rollback.git,'not a repository');
- assert.equal(readFileSync(join(h.cwd,'input.txt'),'utf8'),'data\n');assert.equal(readFileSync(join(h.cwd,'user-notes.txt'),'utf8'),'user content\n');assert.equal(existsSync(join(h.cwd,'created.txt')),false);
- assert.ok(ev(h,id,'rollback_restored').length>=2&&ev(h,id,'rollback_deleted').length>=1);assert.equal(ev(h,id,'rollback_result').length,1);assert.equal(ev(h,id,'file_snapshot_taken').length,1);
-});
-
-test('coordinator: Git-ignored files are rolled back too, while Git itself handles tracked files; user changes made before the task survive',async t=>{
- const h=harness(t,{caps:[codex],nodes:[{key:'w',goal:'Write files',scopes:['*'],readOnly:false}],checks:checks('process.exit(1)'),cwdSetup:cwd=>{
-  execFileSync('git',['init','-q'],{cwd});writeFileSync(join(cwd,'.gitignore'),'cache.bin\nbuild/\n');writeFileSync(join(cwd,'cache.bin'),'ignored original\n');writeFileSync(join(cwd,'tracked.txt'),'tracked\n');
-  execFileSync('git',['add','-A'],{cwd});execFileSync('git',['-c','user.email=t@t','-c','user.name=t','commit','-q','-m','init'],{cwd});writeFileSync(join(cwd,'tracked.txt'),'user uncommitted edit\n');}});
- h.after.node=(_p,cwd)=>{writeFileSync(join(cwd,'cache.bin'),'ignored changed by task\n');writeFileSync(join(cwd,'extra.txt'),'new untracked\n');};
- const id=h.store.submit('Write files',h.cwd);await settle(h,id);
- const payload=JSON.parse(h.store.get(id)!.payload);assert.equal(h.store.get(id)!.status,'FAILED',payload.error);assert.equal(payload.rollback.git,'restored');assert.equal(payload.rollback.files,'restored');
- assert.equal(readFileSync(join(h.cwd,'cache.bin'),'utf8'),'ignored original\n');assert.equal(existsSync(join(h.cwd,'extra.txt')),false);assert.equal(readFileSync(join(h.cwd,'tracked.txt'),'utf8'),'user uncommitted edit\n','the user\'s earlier uncommitted change is kept');
-});
-
-test('coordinator: an external edit that lands before the rollback stops it (BLOCKED, conflict reported) and is never overwritten',async t=>{
- const external=['process.exit(1)'];
- const h=harness(t,{caps:[codex],nodes:[{key:'w',goal:'Write files',scopes:['*'],readOnly:false}],checks:[{cmd:process.execPath,args:['-e',"require('fs').writeFileSync('input.txt','EXTERNAL USER EDIT\\n');process.exit(1)"]}]});void external;
- h.after.node=(_p,cwd)=>{writeFileSync(join(cwd,'input.txt'),'task output\n');writeFileSync(join(cwd,'other.txt'),'task other\n');};
- const id=h.store.submit('Write files',h.cwd);await settle(h,id);
- const task=h.store.get(id)!;assert.equal(task.status,'BLOCKED');const payload=JSON.parse(task.payload);assert.match(payload.error,/rollback REFUSED|provenance is ambiguous/);assert.ok(!payload.commit);
- assert.equal(readFileSync(join(h.cwd,'input.txt'),'utf8'),'EXTERNAL USER EDIT\n');assert.equal(readFileSync(join(h.cwd,'other.txt'),'utf8'),'task other\n','nothing is restored when a conflict exists');
- const conflict=ev(h,id,'rollback_conflict')[0];const verificationConflict=ev(h,id,'verification_side_effect_conflict')[0];assert.ok(conflict||verificationConflict);if(conflict)assert.equal(conflict.conflicts[0].path,'input.txt');else assert.ok(verificationConflict.files.includes('input.txt'));
-});
-
-// ======================= update gate =======================
 const snaps=(provider:'claude'|'codex',o:Parameters<typeof pq>[1]={})=>pq(provider,o);
 test('update gate: BOTH quota windows must be current and known; one fresh window never makes a provider healthy',()=>{
  const now=Date.now();

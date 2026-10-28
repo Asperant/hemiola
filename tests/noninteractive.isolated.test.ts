@@ -134,10 +134,10 @@ live('E6 an authentication failure is a typed BLOCKED (auth_required) — not a 
  assert.equal((panelView(r,s.id).params as any).blocked.reason,'auth_required');
 });
 
-live('E7 malformed or decorated result lines fail safe to provider_contract: never a completion, never retried',async t=>{
+live('E7 malformed or decorated result lines are NOT a blocker: the formatting problem is observed (result_contract_invalid) and the node result stands; never retried',async t=>{
  for(const node of ['malformed','decorated']){
   const r=await rig(t,{node});const s=await r.run();
-  assert.equal(s.status,'BLOCKED',node);const b=r.payload(s.id).blocked;assert.equal(b.reason,'provider_contract',node);assert.match(b.evidence.join(' '),/malformed result line/);assert.equal(r.starts(),2,node);noEscalation(r,s.id);
+  assert.equal(s.status,'COMPLETED',node+' '+JSON.stringify(r.payload(s.id).error));assert.equal(r.payload(s.id).blocked??null,null,node);assert.equal(r.evs(s.id,'result_contract_invalid').length,1,node);assert.equal(r.starts(),3,node+': planner, ONE node call (no retry) and the final reporter');noEscalation(r,s.id);
  }
 });
 

@@ -150,14 +150,14 @@ test('P13 aşamalı planlama: büyük istekte ilk deneme zaten aşamalı; kalan 
  assert.equal(r.payload(id).plan.remainingWork,undefined);assert.equal(r.payload(id).adaptive.phases,5);
  assert.equal(r.store.nodes(id).filter(n=>n.status!=='COMPLETED').length,0);
 });
-test('P14 aşamalı planlama bütçesi biterse görev COMPLETED OLMAZ: kalan iş korunur, BLOCKED + açık neden',async t=>{
+test('P14 aşamalı planlama bütçesi biterse yapılan iş doğrulanır ve görev tamamlanır; kalan iş korunur ve raporda YAPILMADI olarak yazılır',async t=>{
  let k=0;const w=(cwd:string,f:string)=>{mkdirSync(join(cwd,f,'..'),{recursive:true});writeFileSync(join(cwd,f),'x');};
  const r=arig(t,{nodes:[node('e01',{scopes:['e01'],goal:'E-01 first priority'})],plan:{remainingWork:'E-02..E-20',continuationScopes:['p1','p2','p3','p4','p5']},config:{adaptiveMaxPhases:2},
   continuation:()=>{k++;return JSON.stringify({reason:'next phase of the backlog',nodes:[{key:'q'+k,goal:'phase '+k+' of the staged backlog',dependsOn:[],scopes:['p'+k],acceptance:'done and checked'}],remainingWork:'still more E-xx work'});},
   onNode:(g,cwd)=>{if(g.startsWith('E-01'))w(cwd,'e01/a.txt');const m=/^phase (\d+)/.exec(g);if(m)w(cwd,'p'+m[1]+'/a.txt');}});
  const id=r.store.submit(bigRequest,r.cwd);await r.coordinator.tick();
- const st=r.store.get(id)!.status;assert.equal(st,'BLOCKED');assert.match(r.payload(id).error,/re-planning budget used up \(2\/2 phases\)/);assert.ok(String(r.payload(id).plan.remainingWork||'').length>0,'remaining work is preserved');assert.equal(r.calls.filter(c=>c.role==='continue').length,2);
- assert.notEqual(st,'COMPLETED');
+ const st=r.store.get(id)!.status;assert.equal(st,'COMPLETED',r.payload(id).error);assert.ok(r.events(id,'plan_continuation_blocked').some((e:any)=>/re-planning budget used up \(2\/2 phases\)/.test(e.reason)));assert.ok(String(r.payload(id).plan.remainingWork||'').length>0,'remaining work is preserved');assert.equal(r.calls.filter(c=>c.role==='continue').length,2);
+ assert.match(r.calls.filter(c=>c.role==='final')[0]!.prompt,/left undone.*still more E-xx work/s);
 });
 test('P15 küçük istekte aşamalı planlama KAPALI (geriye dönük uyum): ilk istem eski istem; batch modunda da planlama sınırlı ve STOP çalışır',async t=>{
  const r=arig(t,{nodes:[node('a')]});const {id,done}=r.run();await done;assert.doesNotMatch(plans(r)[0]!.prompt,/STAGED PLANNING/);assert.equal(r.store.get(id)!.status,'COMPLETED');assert.equal(r.events(id,'planning_staged').length,0);

@@ -1,9 +1,8 @@
 /**
  * Phase 4 — gaps found while auditing the recovery paths (M cancellation, L clarification). Mock providers, synthetic projects.
  *
- * REPRODUCED_DEFECT (fixed): a user cancel/stop that terminated a writer AFTER it had changed files (a) left that writer's files unquarantined, so the sibling that was
- * stopped a moment later got a FALSE scope_violation (and a taint), (b) left the sibling node RUNNING although it had changed nothing, and (c) ended with the generic
- * `incomplete_work` outcome. Same class as the failed-writer case fixed earlier; the user-stop branch of the runner had its own early return.
+ * A user cancel/stop that terminated a writer AFTER it had changed files: its files are kept as they are, the sibling stopped a moment later is NOT blamed for them,
+ * every interrupted node goes back to READY and the task ends CANCELLED (no reconciliation block).
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,26 +15,20 @@ import {taskLive} from '../src/panel/live.js';
 const w=(cwd:string,f:string,c='x\n')=>{mkdirSync(join(cwd,f,'..'),{recursive:true});writeFileSync(join(cwd,f),c);};
 const blocked=(reason:string,extra:Record<string,unknown>={})=>Object.assign(new Error('Agent asked: '+reason),{blocked:{reason,evidence:['asked'],...extra}});
 
-test('RC1 user cancel while two writers run and one already changed files: files preserved, NO false scope violation for the sibling, sibling back to READY, typed outcome, nothing replayed, retry refused until reconciled',async t=>{
+test('RC1 user cancel while two writers run and one already changed files: the task is CANCELLED, the writer\'s files are preserved, NO false scope violation for the sibling, both nodes go back to READY, nothing is replayed',async t=>{
  const r=arig(t,{manual:true,nodes:[node('a',{scopes:['pkg'],goal:'Write pkg'}),node('b',{scopes:['other'],goal:'Write other'})],onNode:(g,cwd)=>{if(g==='Write pkg')w(cwd,'pkg/a.py','partial a\n');}});
  const run=r.run();await until(()=>r.running().length===2,'two agents');r.store.requestControl(run.id,'cancel');await run.done;
- const id=run.id,p=r.payload(id);
- assert.equal(r.store.get(id)!.status,'BLOCKED','the partial work needs reconciliation: not silently CANCELLED');assert.equal(r.events(id,'scope_violation').length,0,'the sibling was not blamed for the stopped writer\'s file');
- assert.equal(p.outcome.code,'interrupted');assert.equal(p.outcome.reconcilable,true);assert.equal(p.outcome.retrySafe,false);assert.equal(p.outcome.userInputRequired,true);assert.deepEqual(p.outcome.partialNodes,['a']);assert.ok(p.outcome.files.some((f:any)=>f.path==='pkg/a.py'));
- assert.equal(p.outcome.details.requestedByUser,true);assert.match(p.outcome.recommendedAction,/You stopped the task/);assert.equal(p.outcome.cleanupVerified,null,'no termination evidence was supplied: unknown, never claimed');
- assert.equal(r.statuses(id).a,'RUNNING','the writer stays RUNNING = the do-not-replay marker');assert.equal(r.statuses(id).b,'READY','the sibling changed nothing and is simply interrupted');
- const na=r.store.nodes(id).find(n=>n.key==='a')!;assert.equal(na.recovery.state,'unreconciled');assert.equal(na.recovery.kind,'cancel');assert.equal(na.recovery.files[0].path,'pkg/a.py');
- assert.equal(readFileSync(join(r.cwd,'pkg/a.py'),'utf8'),'partial a\n','preserved untouched');assert.deepEqual(p.recovery.unresolved,['a']);assert.equal(r.events(id,'node_partial_unrecoverable')[0].phase,'cancellation');assert.equal(r.events(id,'node_interrupted').length,1);
- const callsBefore=r.calls.length;
- // a plain retry replays nothing
- assert.equal(r.store.transition(id,['BLOCKED'],'READY'),true);await r.coordinator.tick();assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.calls.length,callsBefore,'no provider call on a retry of an unreconciled writer');
- assert.match(r.payload(id).error,/reconciliation/i);
+ const id=run.id;
+ assert.equal(r.store.get(id)!.status,'CANCELLED','a stop on request is a stop, not a reconciliation block');assert.equal(r.events(id,'scope_violation').length,0,'the sibling was not blamed for the stopped writer\'s file');
+ assert.equal(r.statuses(id).a,'READY');assert.equal(r.statuses(id).b,'READY');assert.equal(r.events(id,'node_interrupted').length,2);assert.equal(r.events(id,'node_interrupted')[0].reason,'stopped on user request');
+ assert.equal(readFileSync(join(r.cwd,'pkg/a.py'),'utf8'),'partial a\n','preserved untouched');assert.equal(r.events(id,'node_partial_unrecoverable').length,0);
+ const callsBefore=r.calls.length;await r.coordinator.tick();assert.equal(r.calls.length,callsBefore,'nothing is replayed');
 });
-test('RC2 the panel shows the cancel-with-partial-work state truthfully (typed outcome, recovery state of the node)',async t=>{
+test('RC2 the panel shows the cancelled task truthfully (CANCELLED, the node back to READY, no recovery outcome invented)',async t=>{
  const r=arig(t,{manual:true,nodes:[node('a',{scopes:['pkg'],goal:'Write pkg'})],onNode:(g,cwd)=>w(cwd,'pkg/a.py')});
  const run=r.run();await until(()=>r.running().length===1,'one agent');r.store.requestControl(run.id,'cancel');await run.done;
- const v=taskLive(r.store,run.id,null,Date.now()) as any;assert.equal(v.task.status,'BLOCKED');assert.equal(v.task.outcome.code,'interrupted');assert.deepEqual(v.task.outcome.partialNodes,['a']);
- assert.equal(v.planning.dag.nodes[0].recovery.state,'unreconciled');
+ const v=taskLive(r.store,run.id,null,Date.now()) as any;assert.equal(v.task.status,'CANCELLED');assert.equal(v.task.outcome??null,null);
+ assert.equal(v.planning.dag.nodes[0].status,'READY');assert.equal(v.planning.dag.nodes[0].recovery??null,null);
 });
 test('RC3 a cancel with no file effects is unchanged: CANCELLED, finished work kept, nothing blamed',async t=>{
  const r=arig(t,{manual:true,nodes:[node('a'),node('b')]});const run=r.run();await until(()=>r.running().length===2,'two');

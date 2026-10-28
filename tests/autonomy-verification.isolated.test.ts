@@ -9,11 +9,11 @@ const w=(cwd:string,f:string,c='x\n')=>{mkdirSync(join(cwd,f,'..'),{recursive:tr
 const nodeCheck=(js:string)=>({cmd:process.execPath,args:['-e',js]});
 const ENFORCE={verificationIsolation:'enforce'};
 
-test('X1 a task verifies inside the sandbox: the check passes, the result records the isolation, and disposable output is cleaned',async t=>{
+test('X1 a task verifies inside the sandbox: the check passes, the result records the isolation, and its output is observed, not cleaned up',async t=>{
  const r=arig(t,{git:true,config:ENFORCE,nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck("require('fs').writeFileSync('pkg/from-check.txt','written by the check');process.exit(0)")],onNode:(g,cwd)=>w(cwd,'pkg/a.py')});
  const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
  const ver=r.events(id,'verification')[0];assert.equal(ver.results[0].isolation,'bwrap');assert.equal(ver.ok,true);
- assert.equal(existsSync(join(r.cwd,'pkg/from-check.txt')),false,'verification output is disposable after the check');assert.ok(r.payload(id).commit);
+ assert.equal(existsSync(join(r.cwd,'pkg/from-check.txt')),true,'verification output is observed (event), never deleted');assert.ok(r.events(id,'verification_side_effects')[0].files.includes('pkg/from-check.txt'));assert.ok(r.payload(id).commit);
 });
 test('X2 a check cannot read host secrets or reach the network: it exits non-zero (failing the verification) if either succeeds, and the task completes',async t=>{
  const secret=join(process.env.HOME??'/root','.ssh','id_rsa');

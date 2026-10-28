@@ -26,8 +26,8 @@ test('W1 classifyChecks types each failed check; a timeout outranks everything; 
  assert.equal(classifyChecks([f({output:'x'.repeat(1000),cmd:'c'.repeat(500),args:['a'.repeat(500)]})]).checks[0]!.cmd.length,200,'bounded');
 });
 test('W2 nodeStatusReport: verified needs passing independent verification; partial/blocked/not attempted are distinguished',()=>{
- const nodes=[{key:'a',status:'COMPLETED'},{key:'b',status:'COMPLETED'},{key:'c',status:'RUNNING'},{key:'d',status:'FAILED'},{key:'e',status:'READY'},{key:'f',status:'BLOCKED',recovery:{state:'unreconciled'}},{key:'g',status:'READY'}];
- const v=nodeStatusReport(nodes,{validated:true,ok:true});assert.deepEqual(v.nodes.map(n=>n.status),['verified','verified','partial','blocked','not_attempted','partial','not_attempted']);assert.deepEqual(v.counts,{verified:2,implemented:0,partial:2,blocked:1,not_attempted:2});
+ const nodes=[{key:'a',status:'COMPLETED'},{key:'b',status:'COMPLETED'},{key:'c',status:'RUNNING'},{key:'d',status:'FAILED'},{key:'e',status:'READY'},{key:'f',status:'BLOCKED'},{key:'g',status:'READY'}];
+ const v=nodeStatusReport(nodes,{validated:true,ok:true});assert.deepEqual(v.nodes.map(n=>n.status),['verified','verified','partial','blocked','not_attempted','blocked','not_attempted']);assert.deepEqual(v.counts,{verified:2,implemented:0,partial:1,blocked:2,not_attempted:2});
  assert.equal(nodeStatusReport(nodes,{validated:false,ok:true}).nodes[0]!.status,'implemented','no verification available: implemented, never verified');
  assert.equal(nodeStatusReport(nodes,{validated:true,ok:false}).nodes[0]!.status,'implemented');
 });
@@ -58,12 +58,12 @@ test('W5 bounded retest: after a repair that did not help, the failing check run
  assert.deepEqual(ver[1].results.map((x:any)=>[x.ok,!!x.skipped]),[[false,false],[false,true]],'failing check first; the other one skipped, never reported as passed');
  assert.equal(ver[1].ok,false);assert.equal(r.store.get(id)!.status,'FAILED');
 });
-test('W6 verification-only generated output is isolated before commit',async t=>{
+test('W6 verification-only generated output is OBSERVED and left in place; the validated commit is not withheld',async t=>{
  const r=arig(t,{git:true,nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck("require('fs').writeFileSync('generated.log','by the test run');process.exit(0)")],onNode:(g,cwd)=>w(cwd,'pkg/a.py')});
  const head=gitHead(r.cwd);const {id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.notEqual(gitHead(r.cwd),head,'only the task candidate was committed');assert.ok(r.payload(id).commit);assert.equal(r.payload(id).commitWithheld,undefined);
- assert.ok(existsSync(join(r.cwd,'pkg/a.py')),'work preserved');assert.equal(existsSync(join(r.cwd,'generated.log')),false,'verification output was deleted');
- const iso=r.events(id,'verification_side_effects_isolated')[0];assert.equal(iso.detected,1);assert.equal(iso.deleted,1);assert.equal(iso.restored,0);assert.equal(r.events(id,'commit_withheld').length,0);assert.doesNotMatch(finalPrompt(r),/WITHHELD/);
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.notEqual(gitHead(r.cwd),head);assert.ok(r.payload(id).commit);assert.equal(r.payload(id).commitWithheld,undefined);
+ assert.ok(existsSync(join(r.cwd,'pkg/a.py')),'work preserved');assert.equal(existsSync(join(r.cwd,'generated.log')),true,'verification output is never deleted');
+ const iso=r.events(id,'verification_side_effects')[0];assert.deepEqual(iso.files,['generated.log']);assert.equal(r.events(id,'commit_withheld').length,0);assert.doesNotMatch(finalPrompt(r),/WITHHELD/);
 });
 test('W7 a normal verified task still commits exactly once, and the final report lists every node as verified',async t=>{
  const r=arig(t,{git:true,nodes:[node('a',{scopes:['a.txt']}),node('b',{scopes:['b.txt'],dependsOn:['a']})],onNode:(g,cwd)=>{w(cwd,g==='do a'?'a.txt':'b.txt');}});
@@ -85,42 +85,35 @@ test('W9 FAIL CLOSED at task level: an unavailable verification sandbox does not
  const nodeCallsBefore=r.calls.filter(c=>c.role==='node').length;
  // the operator deliberately chooses the legacy host verification and retries
  assert.equal(r.store.transition(id,['BLOCKED'],'READY'),true);await r.coordinatorWith({verificationIsolation:'off'}).tick();
- assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.calls.filter(c=>c.role==='node').length,nodeCallsBefore,'no node was re-executed: the retry resumed at verification');assert.equal(existsSync(join(r.cwd,marker)),false,'verification output is disposable and cleaned after retry');
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.calls.filter(c=>c.role==='node').length,nodeCallsBefore,'no node was re-executed: the retry resumed at verification');assert.equal(existsSync(join(r.cwd,marker)),true,'verification output is observed, not cleaned up');
 });
-test('W10 an unsafe planner-chosen check (privilege tool / secret path) blocks the task before anything runs',async t=>{
- for(const bad of [{cmd:'sudo',args:['true']},{cmd:'cat',args:['/root/.ssh/id_rsa']}]){
-  const r=arig(t,{config:{verificationIsolation:'enforce'},nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck(`require('fs').writeFileSync('safe-ran.txt','x')`),bad],onNode:(g,cwd)=>w(cwd,'pkg/a.py')});
-  const {id,done}=r.run();await done;
-  assert.equal(r.store.get(id)!.status,'BLOCKED');const o=r.payload(id).outcome;assert.equal(o.code,'verification_unsafe');assert.ok(!existsSync(join(r.cwd,'safe-ran.txt')),'not even the safe sibling check ran');assert.ok(existsSync(join(r.cwd,'pkg/a.py')));
-  assert.equal(r.calls.filter(c=>c.role==='final').length,0);
- }
-});
-test('W12 tracked verification output is restored to the pre-verification state',async t=>{
+test('W12 tracked verification output stays as verification left it (observed in the event and the Git diff), nothing is restored',async t=>{
  const r=arig(t,{git:true,setup:cwd=>{mkdirSync(join(cwd,'dist'),{recursive:true});writeFileSync(join(cwd,'dist/known.js'),'original\n');execFileSync('git',['add','dist/known.js'],{cwd});execFileSync('git',['commit','-q','-m','fixture'],{cwd});},nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck("require('fs').writeFileSync('dist/known.js','verification\\n')")],onNode:(g,cwd)=>w(cwd,'pkg/a.py')});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify(r.payload(id)));assert.ok(r.payload(id).commit);assert.equal(readFileSync(join(r.cwd,'dist/known.js'),'utf8'),'original\n');const iso=r.events(id,'verification_side_effects_isolated')[0];assert.equal(iso.restored,1);assert.equal(iso.deleted,0);assert.equal(r.payload(id).commitWithheld,undefined);
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify(r.payload(id)));assert.ok(r.payload(id).commit);assert.equal(readFileSync(join(r.cwd,'dist/known.js'),'utf8'),'verification\n');assert.ok(r.events(id,'verification_side_effects')[0].files.includes('dist/known.js'));assert.equal(r.payload(id).commitWithheld,undefined);
 });
-test('W13 large verification output is disposable without an arbitrary file-count block',async t=>{
+test('W13 large verification output is simply observed: no file-count limit, nothing deleted',async t=>{
  const r=arig(t,{git:true,nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck("const fs=require('fs');for(let i=0;i<1100;i++)fs.writeFileSync('generated-'+i+'.log','x');")],onNode:(g,cwd)=>w(cwd,'pkg/a.py')});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.ok(r.payload(id).commit);assert.equal(readdirSync(r.cwd).filter(x=>x.startsWith('generated-')).length,0);const iso=r.events(id,'verification_side_effects_isolated')[0];assert.equal(iso.detected,1100);assert.equal(iso.deleted,1100);
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.ok(r.payload(id).commit);assert.equal(readdirSync(r.cwd).filter(x=>x.startsWith('generated-')).length,1100);assert.equal(r.events(id,'verification_side_effects')[0].total,1100);
 });
-test('W14 task-owned generated-looking path remains a normal candidate',async t=>{
+test('W14 a task-owned and a verification-created path under dist/ are both ordinary project files',async t=>{
  const r=arig(t,{git:true,nodes:[node('impl',{scopes:['dist']})],checks:[nodeCheck("require('fs').writeFileSync('dist/verify.js','check\\n')")],onNode:(g,cwd)=>w(cwd,'dist/task.js','task\n')});
- const head=gitHead(r.cwd);const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify(r.payload(id)));assert.notEqual(gitHead(r.cwd),head);assert.equal(readFileSync(join(r.cwd,'dist/task.js'),'utf8'),'task\n');assert.equal(existsSync(join(r.cwd,'dist/verify.js')),false);assert.equal(r.payload(id).commitWithheld,undefined);
+ const head=gitHead(r.cwd);const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify(r.payload(id)));assert.notEqual(gitHead(r.cwd),head);assert.equal(readFileSync(join(r.cwd,'dist/task.js'),'utf8'),'task\n');assert.equal(existsSync(join(r.cwd,'dist/verify.js')),true);assert.equal(r.payload(id).commitWithheld,undefined);
 });
-test('W15 verification changing a task candidate is observable and remains in the candidate review',async t=>{
+test('W15 verification changing a task file is observed (side-effect event) and the task still completes',async t=>{
  const r=arig(t,{git:true,nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck("require('fs').appendFileSync('pkg/a.py','verification\\n')")],onNode:(g,cwd)=>w(cwd,'pkg/a.py','task\n')});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify(r.payload(id)));assert.ok(r.payload(id).commit);assert.equal(r.events(id,'verification_side_effect_conflict').length,1);assert.equal(r.events(id,'verification_side_effect_conflict')[0].enforcement,'advisory');
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify(r.payload(id)));assert.ok(r.payload(id).commit);assert.deepEqual(r.events(id,'verification_side_effects')[0].files,['pkg/a.py']);
 });
-test('W16 pre-existing dirty user file is restored to its own pre-verification state',async t=>{
- const r=arig(t,{git:true,setup:cwd=>writeFileSync(join(cwd,'user.txt'),'user edit\n'),nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck("require('fs').writeFileSync('user.txt','verification\\n')")],onNode:(g,cwd)=>w(cwd,'pkg/a.py')});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify(r.payload(id)));assert.equal(readFileSync(join(r.cwd,'user.txt'),'utf8'),'user edit\n');assert.ok(r.payload(id).commit);assert.equal(r.payload(id).commitWithheld,undefined);
+test('W16 HARD PROTECTION: a verification run that overwrites the user\'s start-dirty file stops the task (typed, copy kept); nothing is restored automatically',async t=>{
+ const r=arig(t,{git:true,setup:cwd=>writeFileSync(join(cwd,'input.txt'),'user edit\n'),nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck("require('fs').writeFileSync('input.txt','verification\\n')")],onNode:(g,cwd)=>w(cwd,'pkg/a.py')});
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.payload(id).outcome.code,'user_data_protected');assert.equal(r.events(id,'user_dirty_overwrite')[0].node,'verification');
+ assert.equal(readFileSync(join(r.cwd,'input.txt'),'utf8'),'verification\n','nothing is restored by the orchestrator');assert.equal(r.payload(id).commit??null,null);
 });
-test('W17 durable out-of-scope source change before verification still withholds commit',async t=>{
+test('W17 an out-of-scope source change before verification no longer withholds the commit: it is observed and committed with the rest',async t=>{
  const r=arig(t,{git:true,nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck('process.exit(0)')],onNode:(g,cwd)=>{w(cwd,'pkg/a.py');w(cwd,'outside.ts','durable\n')}});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.payload(id).commit,null);assert.ok(r.payload(id).commitWithheld);assert.ok(r.payload(id).commitWithheld.files.includes('outside.ts'));assert.ok(existsSync(join(r.cwd,'outside.ts')));
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.ok(r.payload(id).commit);assert.equal(r.payload(id).commitWithheld,undefined);assert.equal(execFileSync('git',['show','HEAD:outside.ts'],{cwd:r.cwd,encoding:'utf8'}),'durable\n');assert.ok(JSON.stringify(r.events(id,'scope_audit')).includes('outside.ts'));
 });
-test('W11 isolation off (the default) leaves verification, repair budget and rollback behaviour exactly as before',async t=>{
+test('W11 isolation off (the default): a persistently failing check FAILS the task after the bounded repair budget, work kept',async t=>{
  const r=arig(t,{config:{maxRetries:0},nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck("process.exit(1)")],onNode:(g,cwd)=>w(cwd,'pkg/a.py')});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'FAILED');assert.match(r.payload(id).error,/rolled back/);assert.equal(r.events(id,'verification_refused').length,0);
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'FAILED');assert.match(r.payload(id).error,/nothing was rolled back/);assert.equal(r.events(id,'verification_refused').length,0);
 });
 void readFileSync;

@@ -76,18 +76,17 @@ test('scopes: [] is accepted only for readOnly nodes; a writer can never use it,
  assert.equal(ex({scopes:[],readOnly:true}),true);assert.equal(ex({scopes:[]}),false);assert.equal(ex({scopes:[],readOnly:false}),false);
 });
 
-test('end to end with the real response: one planning call, both nodes run, deferred work blocks completion and nothing runs unverified',async t=>{
+test('end to end with the real response: one planning call, both nodes run, the deferred work is stated (not done) and the finished work IS verified',async t=>{
  const r=arig(t,{git:true,planText:FIXTURE,config:{adaptiveMaxNodes:60}});
  const {id,done}=r.run();await done;
  assert.equal(r.calls.filter(c=>c.role==='plan').length,1,'exactly the one recorded planning call; no re-planning');
  const repaired=r.events(id,'plan_repaired');assert.equal(repaired.length,1);assert.equal(repaired[0].source,'planning');
  assert.deepEqual(repaired[0].repairs.map((x:any)=>x.rule).sort(),['readonly_node_without_scopes','remaining_work_list_joined']);
- assert.deepEqual(r.statuses(id),{'e01-artifact-validation':'COMPLETED','e01-independent-review':'COMPLETED'});
- assert.deepEqual(r.calls.map(c=>c.role),['plan','node','node','continue'],'writer, then the dependent reviewer, then the one continuation request');
- assert.equal(r.store.get(id)!.status,'BLOCKED','31 deferred items: never COMPLETED');
- assert.match(r.payload(id).error,/Incomplete task/);
+ assert.equal(r.statuses(id)['e01-artifact-validation'],'COMPLETED');assert.equal(r.statuses(id)['e01-independent-review'],'COMPLETED');
+ assert.deepEqual(r.calls.map(c=>c.role).slice(0,4),['plan','node','node','continue'],'writer, then the dependent reviewer, then the one continuation request');
+ assert.equal(r.events(id,'plan_continuation_blocked').length,1,'the unreadable continuation only ends further phases');
  assert.equal(r.payload(id).plan.remainingWork.split('\n').length,31,'all deferred work is still recorded');
- assert.equal(r.events(id,'verification').length,0,'no checks ran and nothing was committed');
+ assert.ok(r.events(id,'verification').length>=1,'the finished work is verified although work remains');
  assert.equal(r.events(id,'scope_violation').length,0);
 });
 
@@ -97,13 +96,13 @@ test('a scope-less read-only node cannot write, and only a read-only node may be
   const {id,done}=r.run();await done;
   assert.equal(r.store.get(id)!.status,'COMPLETED',target);assert.equal(r.events(id,'scope_audit').length>=1,true,target);
  }
- // a writer with no scopes can only reach the runner through corrupted state: it is refused before any provider call
+ // a writer with no scopes can only reach the runner through persisted state: it takes the whole project exclusively and runs
  const w=arig(t,{git:true});
  const id=w.store.submit('Execute the persisted adaptive graph',w.cwd);
  w.store.saveNode(id,{...node('w',{scopes:[]}),id:id+':w',status:'READY',attempts:0});
  w.store.patch(id,'READY',{phase:'execution',plan:{nodes:[],checks:[]},adaptive:{startedAt:Date.now(),expansions:0}});w.store.checkpoint(id,{fingerprint:fingerprint(w.cwd),phase:'execution'});
  await w.coordinator.tick();
- assert.equal(w.store.get(id)!.status,'BLOCKED');assert.match(w.payload(id).error,/no file scopes and is not read-only/);assert.equal(w.calls.length,0);assert.equal(w.started.length,0);
+ assert.equal(w.store.get(id)!.status,'COMPLETED',w.payload(id).error);assert.ok(w.started.length>=1,'it runs (alone, as a whole-project writer) instead of stopping the task');
 });
 
 test('a scope-less read-only node is scheduled as a shared whole-project reader: never beside a writer, freely beside readers',async t=>{
@@ -116,46 +115,44 @@ test('a scope-less read-only node is scheduled as a shared whole-project reader:
  assert.equal(r.events(id,'scope_violation').length,0);
 });
 
-test('a scope-less read-only node adds nothing to the continuation envelope: a continuation cannot write outside the declared areas',async t=>{
+test('a scope-less read-only node adds nothing to the continuation envelope: a continuation outside the declared areas is rejected (observed) and the finished work still completes',async t=>{
  const next=(scopes:string[])=>JSON.stringify({reason:'phase two',nodes:[{key:'p2',goal:'implement the second phase now',dependsOn:['a'],scopes}]});
- for(const [scopes,status] of [[['phase2'],'COMPLETED'],[['elsewhere'],'BLOCKED']] as const){
+ for(const [scopes,status] of [[['phase2'],'COMPLETED'],[['elsewhere'],'COMPLETED']] as const){
   const r=arig(t,{nodes:[node('a',{scopes:['a.txt']}),node('rv',{goal:'review it',scopes:[],readOnly:true,dependsOn:['a']})],plan:{remainingWork:['phase two'],continuationScopes:['phase2']},continuation:()=>next([...scopes]),onNode:(g,cwd)=>{if(g==='implement the second phase now'){mkdirSync(join(cwd,'phase2'));writeFileSync(join(cwd,'phase2','x.txt'),'x');}else if(g==='do a')writeFileSync(join(cwd,'a.txt'),'a');}});
   const {id,done}=r.run();await done;
   assert.equal(r.store.get(id)!.status,status,scopes.join());
-  if(status==='BLOCKED')assert.equal(r.events(id,'plan_expansion_rejected').length,1);
+  if(scopes[0]==='elsewhere')assert.equal(r.events(id,'plan_expansion_rejected').length,1);
  }
 });
 
-test('a list-valued remainingWork in a continuation reply is repaired too, and the remainder still blocks completion',async t=>{
+test('a list-valued remainingWork in a continuation reply is repaired too, and the remainder is preserved (stated in the report) without blocking completion',async t=>{
  const r=arig(t,{nodes:[node('a',{scopes:['a.txt']})],plan:{remainingWork:'phase two and three'},
   continuation:p=>p.includes('item three')?'{}':JSON.stringify({reason:'phase two',nodes:[{key:'p2',goal:'implement the second phase',dependsOn:['a'],scopes:[],readOnly:true}],remainingWork:['item three','item four']}),
   onNode:(_g,cwd)=>writeFileSync(join(cwd,'a.txt'),'a')});
  const {id,done}=r.run();await done;
  assert.equal(r.events(id,'plan_repaired').filter((e:any)=>e.source==='continuation').length,1);
  assert.equal(r.events(id,'plan_expanded').length,1);
- assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.payload(id).plan.remainingWork,'item three\nitem four');
- assert.match(r.payload(id).error,/Incomplete task/);
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.payload(id).plan.remainingWork,'item three\nitem four');
 });
 
-test('repaired responses are still subject to path and symlink protection: nothing runs',async t=>{
+test('repaired responses: a scope behind a symlink is only a scheduling claim (the node runs); a traversal scope is still rejected at PLAN time',async t=>{
  const r=arig(t,{planText:JSON.stringify({nodes:[{key:'w',goal:'write through a link',dependsOn:[],scopes:['link/file.txt']},reader({dependsOn:['w']})],remainingWork:['later 1','later 2'],checks:[]}),
   setup:cwd=>{mkdirSync(join(cwd,'..','outside'));symlinkSync('../outside',join(cwd,'link'));}});
  const {id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED');assert.match(r.payload(id).error,/Unsafe file scope/);
- assert.equal(r.started.length,0,'no agent started');assert.equal(r.calls.filter(c=>c.role==='plan').length,1);
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.ok(r.started.length>=1,'the writer ran: the link target is not reachable for writes beyond what the sandbox allows, and the claim is only scheduling');assert.equal(r.calls.filter(c=>c.role==='plan').length,1);
  const bad=arig(t,{planText:JSON.stringify({nodes:[{key:'w',goal:'escape',dependsOn:[],scopes:['../escape']}],remainingWork:['later']})});
  const b=bad.run();await b.done;assert.equal(bad.store.get(b.id)!.status,'BLOCKED');assert.equal(bad.started.length,0);
 });
 
-test('batch scheduler: scope-less read-only nodes run alone and read-only enforcement is kept; list remainingWork blocks completion',async t=>{
+test('batch scheduler: scope-less read-only nodes run alone; a read-only node that writes is observed, not stopped; list remainingWork does not block completion',async t=>{
  const r=arig(t,{git:true,config:{schedulerMode:'batch'},nodes:[node('a',{scopes:['a.txt']}),node('rv',{goal:'review it',scopes:[],readOnly:true,dependsOn:['a']})],onNode:(g,cwd)=>{if(g==='do a')writeFileSync(join(cwd,'a.txt'),'a');}});
  const {id,done}=r.run();await done;
  assert.equal(r.store.get(id)!.status,'COMPLETED');
  const batches=r.events(id,'batch_scheduled').map((e:any)=>e.nodes);assert.deepEqual(batches,[['a'],['rv']],'a read-only node is never batched with a writer');
  const w=arig(t,{git:true,config:{schedulerMode:'batch'},nodes:[node('a',{scopes:['a.txt']}),node('rv',{goal:'review it',scopes:[],readOnly:true,dependsOn:['a']})],onNode:(g,cwd)=>{writeFileSync(join(cwd,g==='review it'?'stray.txt':'a.txt'),'x');}});
- const x=w.run();await x.done;assert.notEqual(w.store.get(x.id)!.status,'COMPLETED','a read-only node that writes is never accepted');
+ const x=w.run();await x.done;assert.equal(w.store.get(x.id)!.status,'COMPLETED',w.payload(x.id).error);assert.ok(JSON.stringify(w.events(x.id,'scope_audit')).includes('stray.txt'),'the write is observed');
  const l=arig(t,{git:true,config:{schedulerMode:'batch'},nodes:[node('a',{scopes:['a.txt']})],plan:{remainingWork:['x','y']},onNode:(_g,cwd)=>writeFileSync(join(cwd,'a.txt'),'a')});
- const y=l.run();await y.done;assert.equal(l.store.get(y.id)!.status,'BLOCKED');assert.equal(l.payload(y.id).plan.remainingWork,'x\ny');
+ const y=l.run();await y.done;assert.equal(l.store.get(y.id)!.status,'COMPLETED',l.payload(y.id).error);assert.equal(l.payload(y.id).plan.remainingWork,'x\ny');
 });
 
 test('SQLite history stays compatible: scope-less nodes and long remainingWork round-trip, legacy rows still load, no schema change',async t=>{

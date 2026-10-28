@@ -16,7 +16,7 @@ const n=(x:unknown):number|null=>typeof x==='number'&&Number.isFinite(x)?x:null;
 
 /** Concurrency profile from node start/settle events: peak, time-weighted average and busy time. */
 export function concurrency(events:EventRow[]):{peak:number;busyMs:number;spanMs:number;avg:number|null;utilization:number|null}{
- const SETTLE=new Set(['node_accepted','node_failed','node_retry','node_blocked','node_interrupted','node_partial_recovered','node_partial_unrecoverable']);
+ const SETTLE=new Set(['node_accepted','node_failed','node_retry','node_blocked','node_interrupted','node_partial_recovered']);
  const marks:{at:number;d:number}[]=[];const open=new Map<string,number>();
  for(const e of events){
   const p=parse(e.payload);const key=String(p.node??'');
@@ -36,7 +36,7 @@ export function concurrency(events:EventRow[]):{peak:number;busyMs:number;spanMs
  * node_started minus that instant. This is an approximation derived from existing events (no separate ready event is written) and is labelled as such.
  */
 export function nodeTimings(events:EventRow[],nodes:NodeRow[]):{executionMs:{count:number;avg:number|null;max:number|null};queueWaitMs:{count:number;avg:number|null;max:number|null;approximate:true}}{
- const SETTLE=new Set(['node_accepted','node_failed','node_retry','node_blocked','node_interrupted','node_partial_recovered','node_partial_unrecoverable']);
+ const SETTLE=new Set(['node_accepted','node_failed','node_retry','node_blocked','node_interrupted','node_partial_recovered']);
  const accepted=new Map<string,number>(),started=new Map<string,number>(),exec:number[]=[];const open=new Map<string,number>();
  let firstDecision:number|null=null;
  for(const e of events){
@@ -81,7 +81,7 @@ export function computeTaskMetrics(i:MetricsInput){
   cleanup:(()=>{const stopped=list('worker_containment').filter(c=>c.state==='stopped');const t=(c:any)=>c.termination?.treeTerminated;const forced=list('provider_terminated');return {stopped:stopped.length,treeVerified:stopped.filter(c=>t(c)===true).length,notVerified:stopped.filter(c=>t(c)===false).length,unknown:stopped.filter(c=>t(c)!==true&&t(c)!==false).length,forced:forced.length,forcedTreeVerified:forced.filter(c=>c.treeTerminated===true).length,forcedNotVerified:forced.filter(c=>c.treeTerminated!==true).length};})(),
   planning:{attempts:list('planning_attempt').length,repairs:list('plan_repaired').length,refinements:list('plan_refinement_requested').length,refinementsDiscarded:list('plan_refinement_discarded').length,fragmentsMerged:list('plan_fragments_merged').length,rejected:list('plan_rejected').length},
   nodes:{total:i.nodes.length,completed:nodeStatus('COMPLETED'),failed:nodeStatus('FAILED'),blocked:nodeStatus('BLOCKED'),running:nodeStatus('RUNNING'),
-   repairNodes:i.nodes.filter(x=>x.key.startsWith('repair-')).length,retried:list('node_retry').length,resumed:list('node_partial_recovered').length,unrecoverable:list('node_partial_unrecoverable').length,violations:list('scope_violation').length},
+   repairNodes:i.nodes.filter(x=>x.key.startsWith('repair-')).length,retried:list('node_retry').length,resumed:list('node_partial_recovered').length,violations:list('scope_violation').length},
   concurrency:{peak:conc.peak,average:conc.avg,utilization:conc.utilization,decisions:list('agent_selection').length},
   retries:{task:n(i.payload.retries)??0,verificationRepairs:n(i.payload.repairs)??0,resumes:n(i.payload.recovery?.resumes)??0},
   tokens:{reported:i.tokens.reportedTokens,estimated:i.tokens.estimatedTokens,callsWithUsage:reportedCalls,

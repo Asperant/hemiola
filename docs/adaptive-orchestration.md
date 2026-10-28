@@ -2,6 +2,8 @@
 
 Status: implemented on branch `feat/adaptive-multi-agent` (based on `4aff996`). **Opt-in**: the default `schedulerMode` is `batch` and the batch scheduler is unchanged. Nothing described here runs until `"schedulerMode": "adaptive"` is set in `config.json` and the services are restarted.
 
+> **Superseded in part.** The sections dated 2026-10-25 below (generated output / bounded scope-violation recovery, scope closure, fresh-session recovery retries and the acceptance guard) and every statement that a change outside a claim, a malformed result contract, a partial writer, a missing checkpoint match or `remainingWork` stops the task describe the earlier fail-closed model. The current model is in [observe-first.md](observe-first.md).
+
 ## 1. What was examined and what was kept
 
 | Area | Finding in the previous design | Decision |

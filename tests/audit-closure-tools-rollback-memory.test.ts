@@ -6,7 +6,6 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {Store} from '../src/queue/task-store.js';
 import {ensureTool,CATALOG,type ToolSpec} from '../src/tools/tool-installer.js';
-import {FileSnapshotManager,type Manifest} from '../src/execution/file-snapshot.js';
 import {Memory,projectKey,deriveProjectFacts,extractConstraints} from '../src/memory/memory.js';
 import {codex,harness,ev} from './hardening-helpers.js';
 import type {CommandRunner} from '../src/tools/tool-registry.js';
@@ -132,96 +131,6 @@ test('B9 verified tools keep working: present tools are untouched; an unowned pa
 });
 
 // ======================= Finding C: snapshot completeness and rollback safety =======================
-const rb=(t:any)=>{const dir=mkdtempSync(join(tmpdir(),'orchestrator-rollback-audit-'));const project=join(dir,'project');mkdirSync(project);t.after(()=>{try{execFileSync('chmod',['-R','u+rwx',dir]);}catch{/* ignore */}rmSync(dir,{recursive:true,force:true});});return {dir,project,mgr:(o:any={})=>new FileSnapshotManager(project,join(dir,'backup'),o)};};
-const put=(root:string,rel:string,text:string)=>{const p=join(root,rel);mkdirSync(join(p,'..'),{recursive:true});writeFileSync(p,text);};
-const root=process.getuid?.()===0;
-const untouched=(project:string,expect:Record<string,string>)=>{for(const [rel,text] of Object.entries(expect))assert.equal(readFileSync(join(project,rel),'utf8'),text,rel+' must be untouched');};
-
-test('C1 an incomplete BASELINE gives no rollback guarantee and restores nothing',t=>{
- const f=rb(t);put(f.project,'a.txt','a');writeFileSync(join(f.project,'big.bin'),Buffer.alloc(3000,1));const m=f.mgr({maxFileBytes:1000});const base=m.scan(true);assert.equal(base.complete,false);
- put(f.project,'a.txt','task');const r=m.rollback(base,m.scan(false));assert.equal(r.status,'refused');assert.match(r.conflicts[0]!.reason,/baseline .* incomplete/);untouched(f.project,{'a.txt':'task'});
-});
-
-test('C2 an incomplete TASK-OUTPUT snapshot (limit exceeded during the task) refuses the rollback; nothing is restored from a partial picture',t=>{
- const f=rb(t);put(f.project,'a.txt','a');const m=f.mgr({maxFileBytes:1000});const base=m.scan(true);assert.equal(base.complete,true);
- put(f.project,'a.txt','task changed');writeFileSync(join(f.project,'grown.bin'),Buffer.alloc(5000,2));// the task produced a file over the limit
- const after=m.scan(false);assert.equal(after.complete,false);assert.match(after.reason!,/grown\.bin exceeds/);
- const r=m.rollback(base,after);assert.equal(r.status,'refused');assert.match(r.conflicts[0]!.reason,/task-output \(after the task\) snapshot is incomplete/);untouched(f.project,{'a.txt':'task changed'});assert.ok(existsSync(join(f.project,'grown.bin')));
-});
-
-test('C3 if the pre-rollback scan fails (unreadable directory) nothing is overwritten',{skip:root},t=>{
- const f=rb(t);put(f.project,'a.txt','a');put(f.project,'locked/b.txt','b');const m=f.mgr();const base=m.scan(true);
- put(f.project,'a.txt','task');const after=m.scan(false);chmodSync(join(f.project,'locked'),0o000);
- const r=m.rollback(base,after);chmodSync(join(f.project,'locked'),0o755);assert.equal(r.status,'refused');assert.match(r.conflicts[0]!.reason,/pre-rollback \(current\) snapshot is incomplete \(cannot list directory locked/);untouched(f.project,{'a.txt':'task'});
-});
-
-test('C4 a hash/read failure marks the snapshot incomplete instead of being skipped',{skip:root},t=>{
- const f=rb(t);put(f.project,'ok.txt','ok');put(f.project,'secret-data.txt','x');chmodSync(join(f.project,'secret-data.txt'),0o000);
- const base=f.mgr().scan(true);chmodSync(join(f.project,'secret-data.txt'),0o644);
- assert.equal(base.complete,false);assert.ok(base.errors.some(e=>/cannot read\/hash secret-data\.txt/.test(e)),base.errors.join('|'));assert.ok(!('secret-data.txt' in base.files),'a file that could not be hashed is not pretended to be captured');
-});
-
-test('C5 a failing listing of Git-ignored files is an incomplete snapshot, not an empty one',t=>{
- const f=rb(t);put(f.project,'a.txt','a');
- const failing=f.mgr({scope:()=>{throw new Error('git ls-files exited 128');}});const base=failing.scan(true);assert.equal(base.complete,false);assert.match(base.reason!,/listing the in-scope files failed: git ls-files exited 128/);assert.deepEqual(Object.keys(base.files),[]);
- const ok=f.mgr().scan(true);put(f.project,'a.txt','task');const r=failing.rollback(ok,failing.scan(false));assert.equal(r.status,'refused');untouched(f.project,{'a.txt':'task'});
- // and a file that vanishes while it is being scanned is reported, not ignored
- const g=rb(t);put(g.project,'x.txt','x');const m=g.mgr({scope:()=>['x.txt','vanished.txt']});const s=m.scan(true);assert.equal(s.complete,false);assert.ok(s.errors.some(e=>/cannot stat vanished\.txt: ENOENT \(file vanished during the scan\)/.test(e)));
-});
-
-test('C6 out-of-scope paths are reported: excluded directories, over-limit and credential-like files',t=>{
- const f=rb(t);put(f.project,'node_modules/lib/index.js','x');put(f.project,'.env','TOKEN=abc');put(f.project,'a.txt','a');writeFileSync(join(f.project,'huge.bin'),Buffer.alloc(3000,1));
- const m=f.mgr({maxFileBytes:1000});const base=m.scan(true);
- assert.ok(base.skipped.some(s=>s.startsWith('node_modules/')));assert.ok(base.skipped.some(s=>s.startsWith('.env')&&/credential-like/.test(s)));assert.ok(base.skipped.some(s=>s.startsWith('huge.bin')&&/over the per-file limit/.test(s)));
- // a task that only touches an in-scope file is rolled back, and the result says what the rollback could not cover
- const small=rb(t);put(small.project,'node_modules/lib/index.js','x');put(small.project,'.env','TOKEN=abc');put(small.project,'a.txt','a');const sm=small.mgr();const sb=sm.scan(true);put(small.project,'a.txt','task');put(small.project,'node_modules/lib/index.js','changed by task');
- const r=sm.rollback(sb,sm.scan(false));assert.equal(r.status,'restored');assert.equal(readFileSync(join(small.project,'a.txt'),'utf8'),'a');assert.equal(readFileSync(join(small.project,'node_modules/lib/index.js'),'utf8'),'changed by task','excluded directories are NOT rolled back');
- assert.ok(r.outOfScope.some(s=>s.startsWith('node_modules/'))&&r.outOfScope.some(s=>s.startsWith('.env')));
- const backups=readdirSync(join(small.dir,'backup')).map(n=>{try{return readFileSync(join(small.dir,'backup',n),'utf8');}catch{return '';}}).join('');assert.ok(!backups.includes('TOKEN=abc'),'credential content is never backed up');
-});
-
-test('C7 a file changed outside the task between the task and the rollback stops the whole rollback',t=>{
- const f=rb(t);put(f.project,'a.txt','a');put(f.project,'b.txt','b');const m=f.mgr();const base=m.scan(true);put(f.project,'a.txt','task a');put(f.project,'b.txt','task b');const after=m.scan(false);put(f.project,'b.txt','USER EDIT');
- const r=m.rollback(base,after);assert.equal(r.status,'refused');assert.deepEqual(r.conflicts.map(c=>c.path),['b.txt']);untouched(f.project,{'a.txt':'task a','b.txt':'USER EDIT'});
-});
-
-test('C8 symlink and path traversal attempts are refused; nothing is written outside the project',t=>{
- const f=rb(t);const outside=join(f.dir,'outside');mkdirSync(outside);writeFileSync(join(outside,'victim.txt'),'outside');put(f.project,'d/x.txt','x');const m=f.mgr();const base=m.scan(true);
- rmSync(join(f.project,'d'),{recursive:true});symlinkSync(outside,join(f.project,'d'));const after=m.scan(false);const r=m.rollback(base,after);assert.equal(r.status,'refused');assert.equal(readFileSync(join(outside,'victim.txt'),'utf8'),'outside');assert.deepEqual(readdirSync(outside),['victim.txt']);
- // a tampered manifest naming a path outside the root cannot make the manager touch it
- const g=rb(t);put(g.project,'a.txt','a');const gm=g.mgr();const gb=gm.scan(true);const evil:Manifest={...gb,files:{...gb.files,'../escape.txt':{...gb.files['a.txt']!}}};const ge:Manifest={...gb,files:{...gb.files}};
- const gr=gm.rollback(evil,ge);assert.equal(gr.status,'refused');assert.ok(!existsSync(join(g.dir,'escape.txt')));
-});
-
-test('C9 a failure while restoring is never reported as success: applied changes are reverted and the exact state is reported',t=>{
- const f=rb(t);put(f.project,'a.txt','a0');put(f.project,'b.txt','b0');put(f.project,'c.txt','c0');
- let boom=false;const m=f.mgr({hooks:{beforeCommit:(_p:string,i:number)=>{if(boom&&i===2)throw new Error('disk error while committing');}}});const base=m.scan(true);
- put(f.project,'a.txt','a task');put(f.project,'b.txt','b task');put(f.project,'c.txt','c task');const after=m.scan(false);boom=true;const log:[string,any][]=[];
- const r=m.rollback(base,after,(type,p)=>log.push([type,p]));
- assert.equal(r.status,'failed');assert.match(r.failure!.error,/disk error/);assert.deepEqual(r.failure!.reverted.sort(),['a.txt','b.txt']);assert.deepEqual(r.failure!.notReverted,[]);assert.deepEqual(r.restored,[],'nothing is claimed as restored');
- untouched(f.project,{'a.txt':'a task','b.txt':'b task','c.txt':'c task'});assert.ok(log.some(l=>l[0]==='rollback_failed'));assert.ok(!readdirSync(f.project).some(n=>/restore|undo/.test(n)),'no staging leftovers');
- // when even the revert fails the report names the files that could not be put back, and the journal is kept for recovery
- const g=rb(t);put(g.project,'a.txt','a0');put(g.project,'b.txt','b0');let step=0;const gm=g.mgr({hooks:{beforeCommit:(_p:string,i:number)=>{if(i===1)throw new Error('commit failed');},beforeRevert:()=>{throw new Error('revert failed');}}});const gb=gm.scan(true);put(g.project,'a.txt','a task');put(g.project,'b.txt','b task');void step;
- const gr=gm.rollback(gb,gm.scan(false));assert.equal(gr.status,'failed');assert.equal(gr.failure!.notReverted.length,1);assert.ok(readdirSync(g.dir.length?join(g.dir,'backup'):'').some(n=>n.startsWith('rollback-journal-')),'the undo journal is retained');
-});
-
-test('C10 a successful rollback brings back the exact original contents (files, links, deletions) and removes only task-created files',t=>{
- const f=rb(t);put(f.project,'a.txt','original a');put(f.project,'dir/b.txt','original b');symlinkSync('a.txt',join(f.project,'ln'));put(f.project,'keep.txt','keep');const m=f.mgr();const base=m.scan(true);
- put(f.project,'a.txt','task a');rmSync(join(f.project,'dir/b.txt'));rmSync(join(f.project,'ln'));put(f.project,'new/n.txt','n');const after=m.scan(false);
- const r=m.rollback(base,after);assert.equal(r.status,'restored');untouched(f.project,{'a.txt':'original a','dir/b.txt':'original b','keep.txt':'keep'});assert.equal(lstatSync(join(f.project,'ln')).isSymbolicLink(),true);assert.equal(existsSync(join(f.project,'new')),false);assert.deepEqual(readdirSync(f.project).sort(),['a.txt','dir','keep.txt','ln']);
- assert.ok(!readdirSync(join(f.dir,'backup')).some(n=>n.startsWith('rollback-journal-')),'the journal is removed after success');
-});
-
-test('C11 a failed preflight changes nothing: stage failure leaves no visible change and no leftovers; conflicts block everything',t=>{
- const f=rb(t);put(f.project,'a.txt','a0');put(f.project,'b.txt','b0');const m=f.mgr({hooks:{beforeStage:(p:string)=>{if(p==='b.txt')throw new Error('cannot stage b');}}});const base=m.scan(true);
- put(f.project,'a.txt','a task');put(f.project,'b.txt','b task');const after=m.scan(false);const r=m.rollback(base,after);
- assert.equal(r.status,'failed');untouched(f.project,{'a.txt':'a task','b.txt':'b task'});assert.deepEqual(readdirSync(f.project).sort(),['a.txt','b.txt'],'staged temp files were cleaned up');
- const g=rb(t);put(g.project,'a.txt','a0');put(g.project,'b.txt','b0');const gm=g.mgr();const gb=gm.scan(true);put(g.project,'a.txt','a task');put(g.project,'b.txt','b task');const ga=gm.scan(false);mkdirSync(join(g.project,'zzz'));
- rmSync(join(g.project,'b.txt'));mkdirSync(join(g.project,'b.txt'));// a directory now occupies a restore target (also an external change)
- assert.equal(gm.rollback(gb,ga).status,'refused');untouched(g.project,{'a.txt':'a task'});
-});
-
-// ======================= Finding F: project memory scope =======================
 const gitRepo=(root:string)=>{execFileSync('git',['init','-q'],{cwd:root});execFileSync('git',['-c','user.email=t@t','-c','user.name=t','add','-A'],{cwd:root});execFileSync('git',['-c','user.email=t@t','-c','user.name=t','commit','-q','--allow-empty','-m','init'],{cwd:root});};
 const projectFiles=(cwd:string,over:{desc?:string;readme?:string}={})=>{writeFileSync(join(cwd,'package.json'),JSON.stringify({name:'demo',description:over.desc??'Syncs invoices between two accounting systems',engines:{node:'>=24'},dependencies:{zod:'4.0.0',pino:'10.0.0'},devDependencies:{typescript:'5.0.0'},scripts:{test:'node --test'}}));writeFileSync(join(cwd,'tsconfig.json'),'{}');if(over.readme!==undefined)writeFileSync(join(cwd,'README.md'),over.readme);mkdirSync(join(cwd,'src'));writeFileSync(join(cwd,'src/index.ts'),'export {}');mkdirSync(join(cwd,'tests'));};
 
@@ -342,39 +251,6 @@ test('F12 the plan schema carries structured decisions: they are optional, bound
 });
 
 // ======================= round 2: special files in snapshots =======================
-import {createServer} from 'node:net';
-const fifo=(p:string)=>execFileSync('mkfifo',[p]);
-
-test('C12 special files (FIFO, socket) are represented as unsupported and out of scope: the snapshot stays usable but the rollback guarantee is PARTIAL and says what was not rolled back',async t=>{
- const f=rb(t);put(f.project,'a.txt','a0');fifo(join(f.project,'pipe'));
- const sock=createServer();const sockPath=join(f.project,'agent.sock');await new Promise<void>(res=>sock.listen(sockPath,()=>res()));t.after(()=>{sock.close();});
- const m=f.mgr();const base=m.scan(true);
- assert.deepEqual(base.unsupported.map(u=>`${u.path}:${u.type}`).sort(),['agent.sock:socket','pipe:fifo']);assert.ok(base.skipped.some(s=>/^pipe \(unsupported fifo: not snapshotted, not restorable\)$/.test(s)));assert.ok(!('pipe' in base.files)&&!('agent.sock' in base.files));assert.equal(base.complete,true,'scan integrity is unchanged: this is a coverage gap, not a scan failure');
- put(f.project,'a.txt','a task');const after=m.scan(false);const log:[string,any][]=[];const r=m.rollback(base,after,(type,p)=>log.push([type,p]));
- assert.equal(r.status,'restored','the meaning of restored/refused/failed is unchanged');assert.equal(readFileSync(join(f.project,'a.txt'),'utf8'),'a0');
- assert.equal(r.guarantee,'partial');assert.ok(r.outOfScope.some(s=>s.startsWith('pipe (unsupported fifo')));assert.ok(r.outOfScope.some(s=>s.startsWith('agent.sock (unsupported socket')));assert.ok(r.notes.some(n=>/rollback coverage is PARTIAL: 2 path\(s\) are out of scope and were NOT rolled back/.test(n)));
- assert.equal(lstatSync(join(f.project,'pipe')).isFIFO(),true,'the FIFO is untouched');
- // a project without special files keeps a full guarantee
- const g=rb(t);put(g.project,'x.txt','x');const gm=g.mgr();const gb=gm.scan(true);put(g.project,'x.txt','t');const gr=gm.rollback(gb,gm.scan(false));assert.equal(gr.status,'restored');assert.equal(gr.guarantee,'full');assert.deepEqual(gr.outOfScope,[]);
-});
-
-test('C13 with special files present, a failing preflight still changes nothing and the refusal reports the partial coverage',t=>{
- const f=rb(t);put(f.project,'a.txt','a0');put(f.project,'b.txt','b0');fifo(join(f.project,'pipe'));const m=f.mgr();const base=m.scan(true);
- put(f.project,'a.txt','a task');put(f.project,'b.txt','b task');const after=m.scan(false);put(f.project,'b.txt','USER EDIT');
- const r=m.rollback(base,after);assert.equal(r.status,'refused');assert.equal(r.guarantee,'partial');untouched(f.project,{'a.txt':'a task','b.txt':'USER EDIT'});assert.equal(lstatSync(join(f.project,'pipe')).isFIFO(),true);
- // an incomplete snapshot plus a FIFO: still refused, nothing restored
- const g=rb(t);put(g.project,'a.txt','a');fifo(join(g.project,'p'));writeFileSync(join(g.project,'big'),Buffer.alloc(3000));const gm=g.mgr({maxFileBytes:1000});const gb=gm.scan(true);put(g.project,'a.txt','task');const gr=gm.rollback(gb,gm.scan(false));assert.equal(gr.status,'refused');untouched(g.project,{'a.txt':'task'});
-});
-
-test('C14 coordinator: a failed task in a project containing a FIFO is rolled back for supported files, and the result states the rollback was PARTIAL',async t=>{
- const h=harness(t,{caps:[codex],nodes:[{key:'w',goal:'Write files',scopes:['*'],readOnly:false}],checks:[{cmd:process.execPath,args:['-e','process.exit(1)']}],cwdSetup:cwd=>{fifo(join(cwd,'pipe'));}});
- h.after.node=(_p,cwd)=>{writeFileSync(join(cwd,'input.txt'),'MODIFIED BY TASK\n');};
- const id=h.store.submit('Write the files',h.cwd);for(let i=0;i<6;i++){await h.coordinator.tick();if(!['READY','RUNNING'].includes(h.store.get(id)!.status))break;}
- const task=h.store.get(id)!;const payload=JSON.parse(task.payload);assert.equal(task.status,'FAILED');assert.equal(payload.rollback.files,'restored');assert.equal(payload.rollback.guarantee,'partial');assert.match(payload.error,/rollback coverage is PARTIAL: 1 excluded, over-limit, credential-like or unsupported special-file path\(s\) were NOT rolled back/);
- assert.equal(readFileSync(join(h.cwd,'input.txt'),'utf8'),'data\n');const result=ev(h,id,'rollback_result')[0];assert.equal(result.files.guarantee,'partial');assert.ok(result.files.outOfScope.some((s:string)=>s.startsWith('pipe (unsupported fifo')));
-});
-
-// ======================= round 3: absent vs explicitly empty decisions =======================
 test('F13 an absent decisions field is UNKNOWN, an explicit empty list is "stated none" — never the same report, and nothing is invented either way',async t=>{
  // absent (the planner never answered): unknown, no decision recorded, and the report does not claim the plan stated none
  const absent=harness(t,{caps:[codex],cwdSetup:gitProject});const a=absent.store.submit('Inspect',absent.cwd);await absent.coordinator.tick();

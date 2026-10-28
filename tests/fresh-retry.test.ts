@@ -31,10 +31,9 @@ test('shared-repo fixture: stray files are audited and no recovery replay remove
  assert.equal(existsSync(join(r.cwd,'src/index.ts')),true);assert.equal(existsSync(join(r.cwd,'scratch/testStats.ts')),true);
  const nodeCalls=r.calls.filter(c=>c.role==='node');
  for(const g of ['scaffold the project','write the analyzer']){const calls=nodeCalls.filter(c=>c.prompt.includes('Subtask:\n'+g));assert.equal(calls.length,1,g);assert.equal(calls[0]!.sessionId,undefined,g+': no replay was needed');}
- assert.equal(r.events(id,'node_retry').filter((e:any)=>e.class==='scope_violation').length,0);
- assert.equal(r.events(id,'node_outputs_missing').length,0);assert.equal(r.events(id,'scope_violation').length,0);assert.ok(r.events(id,'scope_audit').length>=2);
+ assert.equal(r.events(id,'node_retry').length,0);assert.equal(r.events(id,'scope_violation').length,0);assert.ok(r.events(id,'scope_audit').length>=2);
 });
-test('ACCEPTANCE GUARD: required outputs are still checked when no cleanup occurred',async t=>{
+test('a node whose attempt wrote its files completes once (no replay is needed)',async t=>{
  const attempt=new Map<string,number>();
  const r=arig(t,{nodes:[node('lib',{goal:'write the library',scopes:['src/a.ts','src/b.ts']})],onNode:(g,cwd)=>{
   const n=(attempt.get(g)??0)+1;attempt.set(g,n);
@@ -42,7 +41,7 @@ test('ACCEPTANCE GUARD: required outputs are still checked when no cleanup occur
  }});
  const {id,done}=r.run();await done;
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.statuses(id).lib,'COMPLETED');
- assert.equal(r.events(id,'node_outputs_missing').length,0);assert.equal(attempt.get('write the library'),1);assert.equal(r.events(id,'node_accepted').length,1);
+ assert.equal(attempt.get('write the library'),1);assert.equal(r.events(id,'node_accepted').length,1);
 });
 test('a partial-looking shared-repo result keeps every produced file and is audited once',async t=>{
  const attempt=new Map<string,number>();
@@ -54,23 +53,7 @@ test('a partial-looking shared-repo result keeps every produced file and is audi
  }});
  const {id,done}=r.run();await done;
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(readFileSync(join(r.cwd,'src/a.ts'),'utf8'),'a1\n');assert.equal(readFileSync(join(r.cwd,'src/b.ts'),'utf8'),'b1\n');
- assert.equal(r.events(id,'scope_violation').length,0);assert.equal(r.events(id,'node_outputs_missing').length,0);assert.ok(r.events(id,'scope_audit').length>=1);
-});
-test('SAFE zero-change acceptance: when every required output already exists, a retry with changed:0 is accepted; a required output that is absent is not',async t=>{
- // 'pre' runs first and plants the clean-up bookkeeping on its dependent 'n' (READY, not yet loaded by the pool) — the state a scope-violation clean-up leaves behind
- const mk=(required:string[])=>{const rig:ReturnType<typeof arig>=arig(t,{nodes:[node('pre',{goal:'prepare',scopes:['pre.txt']}),node('n',{goal:'check the file',scopes:['a.txt'],dependsOn:['pre']})],setup:cwd=>w(cwd,'a.txt','present\n'),
-  onNode:(g,cwd)=>{if(g==='prepare'){w(cwd,'pre.txt','p\n');const id=rig.store.tasks()[0]!.id;for(const n of rig.store.nodes(id) as any[])if(n.key==='n')rig.store.saveNode(id,{...n,requiredOutputs:required});}}});return rig;};
- const ok=mk(['a.txt']);const a=ok.run();await a.done;assert.equal(ok.store.get(a.id)!.status,'COMPLETED',ok.payload(a.id).error);assert.equal(ok.events(a.id,'node_outputs_missing').length,0);assert.equal(ok.events(a.id,'node_accepted').find((e:any)=>e.node==='n')!.changed,0);
- const bad=mk(['gone.txt']);const b=bad.run();await b.done;assert.equal(bad.store.get(b.id)!.status,'BLOCKED');assert.equal(bad.events(b.id,'node_outputs_missing')[0].missing[0],'gone.txt');assert.notEqual(bad.statuses(b.id).n,'COMPLETED');
-});
-test('package-manager by-products are not "required outputs": a lockfile removed by a clean-up does not fail a retry that (rightly) does not reinstall',async t=>{
- const attempt=new Map<string,number>();
- const r=arig(t,{nodes:[node('foundation',{goal:'set up the project',scopes:['package.json','src']})],onNode:(g,cwd)=>{
-  const n=(attempt.get(g)??0)+1;attempt.set(g,n);
-  w(cwd,'package.json','{"n":'+n+'}\n');w(cwd,'src/a.ts','a\n');
-  if(n===1){w(cwd,'package-lock.json','{}\n');w(cwd,'stray.txt','s\n');}// npm install ran only in the first attempt
- }});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.events(id,'node_outputs_missing').length,0);
+ assert.equal(r.events(id,'scope_violation').length,0);assert.ok(r.events(id,'scope_audit').length>=1);
 });
 test('NORMAL session resume is unchanged: a requester that reruns after a repair (no clean-up) still RESUMES its provider session; only recovery retries drop it',async t=>{
  const nodes=[node('impl',{goal:'implement',scopes:['src/x.ts']}),node('tests',{goal:'write the tests',scopes:['tests'],dependsOn:['impl']})];

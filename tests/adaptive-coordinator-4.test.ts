@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -18,10 +19,14 @@ test('bekleyen ajan güncel dosya durumuyla çalışır: çakışan önceki ajan
  const {id,done}=r.run();await until(()=>r.running().length===1,'first');await sleep(20);assert.deepEqual(r.running(),['do first'],'second waits for the file');r.finish('do first');await until(()=>r.running().includes('do second'),'second');r.finish('do second');await done;
  assert.equal(seen,'content from first\n','the waiting agent started on the CURRENT state of the file');assert.equal(readFileSync(join(r.cwd,'shared.txt'),'utf8'),'content from first\nand second\n');assert.equal(r.store.get(id)!.status,'COMPLETED');
 });
-test('kullanıcının eşzamanlı değişikliği audit edilir; mevcut dirty state korunur',async t=>{
+test('kullanıcının kaydedilmemiş (başlangıçta dirty) dosyası görev sırasında değişirse — ajan mı kullanıcı mı ayırt edilemez — görev bir kez durur, özgün kopya saklanır, yeniden deneme devam eder ve kullanıcının dosyası commit edilmez',async t=>{
  const r=arig(t,{git:true,nodes:[node('a'),node('b')],manual:true,setup:cwd=>w(cwd,'notes.md','my own notes\n')});const {id,done}=r.run();await until(()=>r.running().length===2,'both');
- writeFileSync(join(r.cwd,'notes.md'),'edited by the user while agents run\n');r.finish('do a');r.finish('do b');await done;
- assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.events(id,'scope_violation').length,0);assert.equal(r.events(id,'scope_audit').length>=1,true);assert.equal(readFileSync(join(r.cwd,'notes.md'),'utf8'),'edited by the user while agents run\n','the user\'s edit is neither overwritten nor rolled back');assert.ok(r.payload(id).commitWithheld,'pre-existing dirty state is preserved rather than folded into the task commit');
+ writeFileSync(join(r.cwd,'notes.md'),'edited while agents run\n');r.finish('do a');r.finish('do b');await done;
+ assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.payload(id).outcome.code,'user_data_protected');const ev=r.events(id,'user_dirty_overwrite');assert.equal(ev.length,1);assert.deepEqual(ev[0].files,[{path:'notes.md',backup:true}]);
+ assert.equal(readFileSync(join(r.cwd,'notes.md'),'utf8'),'edited while agents run\n','nothing is reset or restored');
+ // the user has decided: the retry is not stopped again for the same change, and the user's file stays out of the task commit
+ assert.equal(r.store.transition(id,['BLOCKED'],'READY'),true);const again=r.coordinator.tick();let fin=false;void again.then(()=>{fin=true;});while(!fin){for(const g of r.running())try{r.finish(g);}catch{/* finished */}await sleep(4);}await again;
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.events(id,'user_dirty_overwrite').length,1,'reported once');assert.equal(execFileSync('git',['ls-tree','-r','--name-only','HEAD'],{cwd:r.cwd,encoding:'utf8'}).includes('notes.md'),false);
 });
 test('operatör üst sınırı: adaptiveMaxAgents toplam eşzamanlı ajanı sınırlar; kaynak/sağlayıcı daha fazlasına izin verse bile',async t=>{
  const r=arig(t,{nodes:Array.from({length:10},(_,i)=>node('n'+String(i).padStart(2,'0'),{complexity:2})),manual:true,config:{adaptiveMaxAgents:3,providerPolicy:{claude:{maxConcurrency:4},codex:{maxConcurrency:4},antigravity:{maxConcurrency:4}}}});const {done}=r.run();

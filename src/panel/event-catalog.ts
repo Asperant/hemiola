@@ -29,34 +29,25 @@ add('planning','info','planning_attempt','planning_staged','plan_quality','plan_
 add('planning','warning','plan_rejected','plan_expansion_rejected','plan_continuation_blocked');
 add('planning','error','planning_circuit_breaker');
 // verification
-add('verification','info','verification','pre_verification_task_diff','verification_side_effects_isolated');
-add('verification','warning','verification_side_effect_conflict');
+add('verification','info','verification','verification_side_effects');
 add('verification','warning','verification_failure_typed');
 add('verification','error','verification_refused');
 // recovery
-add('recovery','info','node_partial_recovered','failed_call_diff_inspected','recovery_safe','recovery_quarantine','recovery_restore','fresh_retry','fresh_session_required');
-add('recovery','warning','recovery_unsafe');
+add('recovery','info','node_partial_recovered','fresh_session_required');
 add('recovery','warning','recovery_paused','node_interrupted');
-add('recovery','error','recovery_blocked','node_partial_unrecoverable');
 // git / files
-add('git','info','file_snapshot_taken','rollback_result');
-add('git','warning','commit_withheld','git_untrusted','file_snapshot_unavailable','file_snapshot_incomplete','file_snapshot_after_incomplete','file_snapshot_after_failed');
+add('git','info','git_diff_observed');
+add('git','warning','commit_withheld','git_untrusted');
 // security
 add('security','info','worker_sandbox','worker_containment');
 add('security','info','scratch_audit');
-add('security','warning','scope_untracked_areas','scope_violation_cleanup','scope_violation_cleanup_failed');
 add('security','info','scope_audit');
-add('security','error','preexisting_change_conflict');
-add('git','info','generated_output');
+add('security','error','user_dirty_overwrite');
 add('recovery','info','node_repair_requested');
 add('recovery','info','node_repair_redirected');
 add('recovery','warning','repair_owner_ambiguity');
-add('recovery','info','result_contract_repair_started','result_contract_repaired');
-add('recovery','warning','result_contract_invalid','result_contract_repair_advisory');
-add('recovery','error','result_contract_repair_failed');
-add('scheduler','info','scope_closure');
-add('recovery','warning','node_outputs_missing');
-add('recovery','error','node_repair_refused');
+add('recovery','warning','result_contract_invalid','node_repair_refused','checkpoint_mismatch');
+add('planning','info','planner_changed_project','final_reporter_changed_project');
 add('security','error','security_refused','scope_violation');
 add('system','info','tool_check');
 
@@ -74,4 +65,4 @@ export function classify(type:string,payload?:any):Classified{
 export const typesOf=(f:{category?:string[];severity?:string[]}):string[]=>Object.entries(T).filter(([,[c,s]])=>(!f.category?.length||f.category.includes(c))&&(!f.severity?.length||f.severity.includes(s))).map(([t])=>t);
 export const KNOWN_TYPES=Object.keys(T);
 /** Event types that make up the security feed. */
-export const SECURITY_FEED_TYPES=['security_refused','scope_violation','scope_untracked_areas','git_untrusted','commit_withheld','verification_refused','provider_terminated','worker_containment','worker_sandbox'];
+export const SECURITY_FEED_TYPES=['security_refused','scope_violation','user_dirty_overwrite','git_untrusted','commit_withheld','verification_refused','provider_terminated','worker_containment','worker_sandbox'];

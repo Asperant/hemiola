@@ -14,7 +14,7 @@ const walk=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(
 test('Turkish dictionaries are complete: every StopCode, every emitted event type, every config key',async()=>{
  const i18n=await load('core/i18n.js');const cat=await load('core/settings-catalog.js');
  const errors=readFileSync(join(SOURCE,'src/errors.ts'),'utf8');const union=errors.slice(errors.indexOf('export type StopCode='),errors.indexOf('export type StopFacts'));
- const codes=[...union.matchAll(/'([a-z_]+)'/g)].map(m=>m[1]!);assert.ok(codes.length>=25);
+ const codes=[...union.matchAll(/'([a-z_]+)'/g)].map(m=>m[1]!);assert.ok(codes.length>=20);
  for(const c of codes){assert.ok(i18n.STOP[c],'missing stop code text: '+c);const x=i18n.STOP[c];assert.ok(x.title&&x.explain&&x.action,c);}
  assert.equal(i18n.stopInfo('never_seen').tone,'unk','unknown codes degrade to an honest "no reason recorded"');
  // event types emitted anywhere in src/ (excluding the panel UI) must be classified on the server AND have a Turkish label

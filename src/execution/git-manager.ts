@@ -1,23 +1,30 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { GIT_HARDENING, GIT_NO_EXEC_DIFF, controlFingerprint, gitEnv } from './git-safe.js';
-import { assertTrusted, isPinned, pinnedArgs, GitUntrusted, type GitPin } from './git-pin.js';
+import { hashFileStreaming } from './checkpoints.js';
+import { assertTrusted, isPinned, pinnedArgs, type GitPin } from './git-pin.js';
 
 /** Git commands that read or write objects/refs/the index without invoking clean/smudge filters, textconv or external programs. */
 const NON_EXEC = new Set(['rev-parse', 'ls-files', 'update-ref', 'read-tree', 'write-tree', 'commit-tree', 'cat-file']);
-type FileState = { hash: string; mode: number; kind: 'file' | 'symlink'; backup: string };
+/** A copy of a user-dirty file is kept only up to these bounds; a larger one is still hash-protected, just not recoverable from the copy. */
+const MAX_BACKUP_FILE = 10 * 1024 * 1024, MAX_BACKUP_TOTAL = 100 * 1024 * 1024;
+/**
+ * State of one path that was dirty (uncommitted work of the user) when the task started. `backup` = file holding the content at that moment (null: too large / not a regular file / absent).
+ * Nothing else in the repository is snapshotted: a clean tracked file is ordinary agent-editable source.
+ */
+export type DirtyState = { hash: string; mode: number; kind: 'file' | 'symlink' | 'absent' | 'other'; backup: string | null };
 export interface Baseline {
-  version: 1; root: string; head: string | null; index: string; dirtyPaths: string[];
-  files: Record<string, FileState>; id: string;
-  /** Digest of the repository control files (config, hooks, attributes) at the baseline; absent in baselines recorded before this check existed. */
+  version: 2; root: string; head: string | null; index: string;
+  /** Paths dirty at the start (staged, unstaged or untracked-not-ignored) with the state they were in. */
+  dirty: Record<string, DirtyState>; id: string;
+  /** Digest of the repository control files (config, hooks, attributes) at the baseline. */
   control?: string;
 }
 
 /** Requires an exclusive project lock. Never stages into the user's real index. */
 export class GitManager {
-  private observed?: { head: string | null; index: string; files: Record<string, FileState> };
   private readonly cwd: string;
   private readonly backupDir: string;
   /** `pin`: the repository recorded when the task started. Every command is bound to it (no repository discovery), and programs-capable commands run only while the pin is usable. */
@@ -44,75 +51,66 @@ export class GitManager {
   private control(): string { return controlFingerprint(this.gitDirs()); }
   /** True when the config/hooks/attributes changed since the baseline. A baseline recorded before this check existed cannot be compared and is reported as unchanged. */
   controlChanged(b: Baseline): boolean { return b.control !== undefined && b.control !== this.control(); }
-  private assertControl(b: Baseline, what: string): void {
-    if (this.controlChanged(b)) throw new Error(`Repository control files (.git/config, hooks, attributes) changed during the task; ${what} blocked`);
-  }
   private head(): string | null { try { return this.git(['rev-parse', '--verify', 'HEAD']).trim(); } catch { return null; } }
   private index(): string {
     const path = resolve(this.cwd, this.git(['rev-parse', '--git-path', 'index']).trim());
-    return existsSync(path) ? readFileSync(path).toString('base64') : '';
+    try { return readFileSync(path).toString('base64'); } catch { return ''; }
   }
-  private safe(path: string): string {
+  private list(args: string[]): string[] { return this.git(args).split('\0').filter(Boolean); }
+  /** Content/mode state of one working-tree path. Never throws: whatever cannot be read is recorded as such. */
+  private stateOf(path: string, backup?: { dir: string; total: number }): DirtyState {
     const full = resolve(this.cwd, path);
-    const rel = relative(this.cwd, full);
-    if (!rel || rel.startsWith('../') || isAbsolute(rel) || rel.split('/').includes('.git')) throw new Error('Unsafe repository path');
-    // Parent symlinks could redirect writes outside the repository.
-    let parent = dirname(full);
-    while (parent !== this.cwd) {
-      if (existsSync(parent) && lstatSync(parent).isSymbolicLink()) throw new Error('Symlink parent is unsupported');
-      parent = dirname(parent);
-    }
-    return full;
+    let st; try { st = lstatSync(full); } catch { return { hash: '', mode: 0, kind: 'absent', backup: null }; }
+    try {
+      if (st.isSymbolicLink()) return { hash: createHash('sha256').update(readlinkSync(full)).digest('hex'), mode: st.mode & 0o777, kind: 'symlink', backup: null };
+      if (!st.isFile()) return { hash: '', mode: st.mode & 0o777, kind: 'other', backup: null };
+      const hash = hashFileStreaming(full, st.mode).hash;
+      let copy: string | null = null;
+      if (backup && st.size <= MAX_BACKUP_FILE && backup.total + st.size <= MAX_BACKUP_TOTAL) {
+        copy = resolve(backup.dir, createHash('sha256').update(path).digest('hex'));
+        writeFileSync(copy, readFileSync(full), { mode: 0o600 }); chmodSync(copy, 0o600); backup.total += st.size;
+      }
+      return { hash, mode: st.mode & 0o777, kind: 'file', backup: copy };
+    } catch { return { hash: '', mode: st.mode & 0o777, kind: 'other', backup: null }; }
   }
-  private files(save: boolean): Record<string, FileState> {
-    const paths = [...new Set(this.git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter(Boolean))].sort();
-    const result: Record<string, FileState> = Object.create(null);
-    let total = 0;
-    for (const path of paths) {
-      if (/(^|\/)(\.env(?:\..*)?|credentials(?:\..*)?|auth\.json|[^/]+\.(?:pem|key|p12|pfx))$/i.test(path)) throw new Error(`Credential-like path cannot be snapshotted: ${path}`);
-      const full = this.safe(path);
-      let stat;
-      try { stat = lstatSync(full); } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue; throw err; }
-      if (!stat.isFile() && !stat.isSymbolicLink()) throw new Error(`Unsupported file type: ${path}`);
-      if (stat.size > 10 * 1024 * 1024 || (total += stat.size) > 100 * 1024 * 1024) throw new Error('Git baseline size limit exceeded');
-      const content = stat.isSymbolicLink() ? Buffer.from(readlinkSync(full)) : readFileSync(full);
-      const hash = createHash('sha256').update(content).digest('hex');
-      const backup = resolve(this.backupDir, hash);
-      if (save && !existsSync(backup)) writeFileSync(backup, content, { mode: 0o600, flag: 'wx' });
-      if (save) chmodSync(backup, 0o600);
-      result[path] = { hash, mode: stat.mode & 0o777, kind: stat.isSymbolicLink() ? 'symlink' : 'file', backup };
-    }
-    return result;
+  private same(a: DirtyState, b: DirtyState): boolean { return a.kind === b.kind && a.hash === b.hash && a.mode === b.mode; }
+  /** Paths that differ from HEAD right now: staged, unstaged and untracked (not ignored). */
+  private dirtyNow(head: string | null): string[] {
+    const paths = new Set<string>();
+    for (const args of [head ? ['diff', ...GIT_NO_EXEC_DIFF, '--name-only', '-z', 'HEAD', '--'] : ['ls-files', '-z', '--cached'], ['ls-files', '--others', '--exclude-standard', '-z']]) for (const p of this.list(args)) paths.add(p);
+    return [...paths].sort();
   }
-  private equal(a: FileState | undefined, b: FileState | undefined): boolean { return a?.hash === b?.hash && a?.mode === b?.mode && a?.kind === b?.kind; }
-  private changes(a: Record<string, FileState>, b: Record<string, FileState>): string[] { return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(p => !this.equal(a[p], b[p])); }
   snapshot(): Baseline {
     const head = this.head();
-    const dirtyPaths = new Set<string>();
-    for (const args of [['diff', '--name-only', '-z'], ['diff', '--cached', '--name-only', '-z'], ['ls-files', '--others', '--exclude-standard', '-z']]) {
-      for (const path of this.git(args).split('\0').filter(Boolean)) dirtyPaths.add(path);
-    }
-    const b: Baseline = { version: 1, root: this.cwd, head, index: this.index(), dirtyPaths: [...dirtyPaths], files: this.files(true), id: randomUUID(), control: this.control() };
-    this.observed = undefined;
-    return b;
+    const backup = { dir: this.backupDir, total: 0 };
+    const dirty: Record<string, DirtyState> = Object.create(null);
+    // staged-vs-HEAD and unstaged-vs-index both count as the user's own uncommitted work
+    const paths = new Set<string>(this.dirtyNow(head));
+    for (const args of [['diff', ...GIT_NO_EXEC_DIFF, '--name-only', '-z'], ...(head ? [['diff', ...GIT_NO_EXEC_DIFF, '--cached', '--name-only', '-z']] : [])]) for (const p of this.list(args)) paths.add(p);
+    for (const p of [...paths].sort()) dirty[p] = this.stateOf(p, backup);
+    return { version: 2, root: this.cwd, head, index: this.index(), dirty, id: randomUUID(), control: this.control() };
   }
-  diff(): string {
-    this.observed = { head: this.head(), index: this.index(), files: this.files(false) };
-    try { return this.git(this.head() ? ['diff', ...GIT_NO_EXEC_DIFF, 'HEAD', '--'] : ['diff', ...GIT_NO_EXEC_DIFF, '--']).concat('\nUntracked:\n', this.git(['ls-files', '--others', '--exclude-standard'])); }
-    catch (e) { if (e instanceof GitUntrusted) return `[diff withheld: ${e.message}]`; throw e; }
+  /** Dirty-at-start paths whose content the task changed or removed (the user's uncommitted work was overwritten). Read-only. */
+  userDirtyChanged(b: Baseline): string[] {
+    return Object.keys(b.dirty).filter(p => !this.same(b.dirty[p]!, this.stateOf(p))).sort();
   }
-  /** Paths (relative to the repository root) whose content, mode or kind differs from the baseline; read-only, used to decide whether an automatic commit is allowed. */
-  changedPaths(b: Baseline): string[] { return this.changes(b.files, this.files(false)).sort(); }
-  verifyBaseline(b: Baseline): boolean {
-    return b.root === this.cwd && b.head === this.head() && b.index === this.index() && !this.controlChanged(b) && this.changes(b.files, this.files(false)).length === 0;
+  /** Paths (relative to the repository root) the task changed: everything that differs from HEAD, except the user's dirty-at-start paths that are still exactly as they were. Read-only. */
+  changedPaths(b: Baseline): string[] {
+    return this.dirtyNow(this.head()).filter(p => !(b.dirty[p] && this.same(b.dirty[p]!, this.stateOf(p))));
   }
+  /**
+   * Commits only the task's paths with a temporary index; the user's real index and working tree are not touched. Throws (the caller turns that into `commit_withheld`) when a safe commit
+   * is not possible: HEAD/index moved since the baseline, repository control files changed, the task changed a user-dirty path, or the repository changed while committing.
+   */
   commit(b: Baseline, message: string): string | null {
-    if (b.root !== this.cwd || b.head !== this.head() || b.index !== this.index()) throw new Error('Repository HEAD/index changed since baseline');
-    this.assertControl(b, 'automatic commit');
-    const now = this.files(false);
-    const paths = this.changes(b.files, now);
+    if (b.root !== this.cwd || b.head !== this.head() || b.index !== this.index()) throw new Error('Repository HEAD/index changed since the task started');
+    if (this.controlChanged(b)) throw new Error('Repository control files (.git/config, hooks, attributes) changed during the task');
+    const touched = this.userDirtyChanged(b);
+    if (touched.length) throw new Error(`the task changed ${touched.length} file(s) that had uncommitted user changes when it started`);
+    const paths = this.changedPaths(b);
     if (!paths.length) return null;
-    if (paths.some(p => b.dirtyPaths.includes(p))) throw new Error('Task touched preexisting user changes; automatic commit blocked');
+    const stamp = () => paths.map(p => p + '\0' + this.stateOf(p).hash).join('\n');
+    const before = stamp();
     const temporaryIndex = resolve(this.backupDir, `index-${randomUUID()}`);
     const env = { GIT_INDEX_FILE: temporaryIndex };
     try {
@@ -121,42 +119,19 @@ export class GitManager {
       for (const path of paths) this.git(['--literal-pathspecs', 'add', '-A', '--', path], env);
       const tree = this.git(['write-tree'], env).trim();
       const commit = this.git(['commit-tree', tree, ...(b.head ? ['-p', b.head] : []), '-m', message], env).trim();
-      if (this.changes(now, this.files(false)).length || b.index !== this.index()) throw new Error('Concurrent repository modification detected');
+      if (stamp() !== before || b.index !== this.index()) throw new Error('Concurrent repository modification detected');
       this.git(['update-ref', 'HEAD', commit, b.head ?? '0000000000000000000000000000000000000000']);
       // Only paths proven clean at baseline may be reconciled in the real index.
       for (const path of paths) this.git(['--literal-pathspecs', 'reset', '-q', commit, '--', path]);
       return commit;
     } finally { rmSync(temporaryIndex, { force: true }); }
   }
-  rollback(b: Baseline): void {
-    if (b.root !== this.cwd || b.head !== this.head() || b.index !== this.index()) throw new Error('Rollback refused: repository HEAD/index changed');
-    this.assertControl(b, 'rollback');
-    const observed = this.observed;
-    const now = this.files(false);
-    if (!observed || observed.head !== this.head() || observed.index !== this.index() || this.changes(observed.files, now).length) throw new Error('Rollback refused: missing or stale task checkpoint; call diff() after task execution');
-    const changed = this.changes(b.files, now);
-    // Validate every restoration before changing any working file.
-    for (const path of changed) {
-      this.safe(path);
-      const original = b.files[path];
-      if (!original) continue;
-      const backup = resolve(original.backup);
-      if (dirname(backup) !== this.backupDir) throw new Error('Invalid baseline backup path');
-      if (createHash('sha256').update(readFileSync(backup)).digest('hex') !== original.hash) throw new Error('Corrupt baseline backup');
-    }
-    for (const path of changed) {
-      const full = this.safe(path);
-      const original = b.files[path];
-      if (!original) { rmSync(full, { force: true }); continue; }
-      const backup = resolve(original.backup);
-      if (dirname(backup) !== this.backupDir) throw new Error('Invalid baseline backup path');
-      const content = readFileSync(backup);
-      if (createHash('sha256').update(content).digest('hex') !== original.hash) throw new Error('Corrupt baseline backup');
-      mkdirSync(dirname(full), { recursive: true });
-      rmSync(full, { force: true });
-      if (original.kind === 'symlink') symlinkSync(content.toString(), full);
-      else writeFileSync(full, content, { mode: original.mode });
-    }
-    this.observed = undefined;
+  /** The baseline after the user was told about `paths`: they count as dirty-at-start in their CURRENT state, so a retry is not stopped again for the same change. The copy of the original content is kept. */
+  acknowledge(b: Baseline, paths: string[]): Baseline {
+    const dirty: Record<string, DirtyState> = Object.assign(Object.create(null), b.dirty);
+    for (const p of paths) dirty[p] = { ...this.stateOf(p), backup: b.dirty[p]?.backup ?? null };
+    return { ...b, dirty };
   }
+  /** Where the content copy of a user-dirty path lives (for the recovery hint of a hard stop), or null. */
+  backupOf(b: Baseline, path: string): string | null { return b.dirty[path]?.backup ?? null; }
 }

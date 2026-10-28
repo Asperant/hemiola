@@ -102,21 +102,22 @@ test('kaynağı belirsiz güvenli değişiklik shared-repo modunda audit edilir;
  w(r.cwd,'stray.txt','who wrote me?\n');r.finish('do a');await sleep(20);r.finish('do b');
  let fin=false;void done.then(()=>{fin=true;});while(!fin){for(const g of r.running())try{r.finish(g);}catch{/* finished */}await sleep(4);}await done;
  assert.equal(r.events(id,'scope_violation').length,0);
- const audit=r.events(id,'scope_audit')[0];assert.deepEqual(audit.files,[{path:'stray.txt',change:'added'}]);
+ const audit=r.events(id,'scope_audit')[0];assert.deepEqual(audit.files,[{path:'stray.txt',change:'added',reason:'outside_all_claims'}]);
  assert.equal(existsSync(join(r.cwd,'stray.txt')),true,'safe shared-repo side effects remain visible for final diff review');
  assert.equal(r.events(id,'scope_violation_cleanup').length,0);
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.deepEqual(r.statuses(id),{a:'COMPLETED',b:'COMPLETED'});
 });
-test('tek ajan çalışırken pre-existing kapsam dışı değişiklik hard boundary olarak korunur',async t=>{
+test('tek ajan çalışırken mevcut (temiz) dosyalardaki kapsam dışı değişiklik normal proje davranışıdır: gözlenir, görev durmaz',async t=>{
  const r=arig(t,{nodes:[node('only')],manual:true});const {id,done}=r.run();await until(()=>r.running().length===1,'agent');w(r.cwd,'input.txt','tampered\n');w(r.cwd,'evil.py','print(1)\n');r.finish('do only');await done;
- const v=r.events(id,'preexisting_change_conflict')[0];assert.ok(v);assert.deepEqual(v.files,['input.txt']);assert.equal(v.enforcement,'hard-boundary');assert.equal(r.store.get(id)!.status,'BLOCKED');assert.deepEqual(r.statuses(id),{only:'RUNNING'});
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.deepEqual(r.statuses(id),{only:'COMPLETED'});assert.equal(r.events(id,'preexisting_change_conflict').length,0);
+ const audit=JSON.stringify(r.events(id,'scope_audit'));assert.ok(audit.includes('input.txt')&&audit.includes('evil.py'),'both are observed');assert.equal(readFileSync(join(r.cwd,'input.txt'),'utf8'),'tampered\n','nothing is reset');
 });
 test('taşıma/yeniden adlandırma ve silme: güvenli provenance belirsizliği audit edilir',async t=>{
  const mv=arig(t,{nodes:[node('src',{scopes:['a.txt']}),node('dst',{scopes:['b.txt']})],manual:true,setup:cwd=>w(cwd,'a.txt','payload\n')});const m=mv.run();await until(()=>mv.running().length===2,'both');
  renameSync(join(mv.cwd,'a.txt'),join(mv.cwd,'b.txt'));mv.finish('do src');await sleep(20);mv.finish('do dst');await m.done;
  const v=mv.events(m.id,'scope_audit')[0];assert.ok(v,'cross-scope move is observable');assert.equal(mv.store.get(m.id)!.status,'COMPLETED');
  const del=arig(t,{nodes:[node('x')],manual:true});const d=del.run();await until(()=>del.running().length===1,'x');rmSync(join(del.cwd,'input.txt'));del.finish('do x');await d.done;
- assert.equal(del.store.get(d.id)!.status,'BLOCKED');assert.equal(del.events(d.id,'preexisting_change_conflict').length,1);
+ assert.equal(del.store.get(d.id)!.status,'COMPLETED',del.payload(d.id).error);assert.ok(JSON.stringify(del.events(d.id,'scope_audit')).includes('input.txt'));
  // a rename INSIDE one agent's scope is fine
  const ok=arig(t,{nodes:[node('dir',{scopes:['pkg']})],manual:true,setup:cwd=>w(cwd,'pkg/old.txt','k\n')});const o=ok.run();await until(()=>ok.running().length===1,'dir');renameSync(join(ok.cwd,'pkg/old.txt'),join(ok.cwd,'pkg/new.txt'));ok.finish('do dir');await o.done;assert.equal(ok.store.get(o.id)!.status,'COMPLETED');
 });

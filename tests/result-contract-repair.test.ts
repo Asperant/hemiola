@@ -20,68 +20,33 @@ test('valid and fenced REPAIR_REQUESTs use the strict parser without contract re
  assert.equal(r.events(run.id,'result_contract_invalid').length,0);
 });
 
-test('malformed explicit repair intent gets one format-only repair then follows owner-directed repair',async t=>{
- const r=arig(t,{config:{adaptiveMaxAgents:1,resultContract:'on'},setup:cwd=>w(cwd,'README.md','BUG\n'),nodes:[node('docs',{goal:'write the README',scopes:['README.md']}),node('checks',{goal:'run checks',scopes:['tests'],dependsOn:['docs']})],reply:(goal,attempt,prompt)=>{
-  if(prompt.includes('RESULT_CONTRACT_REPAIR'))return req(['README.md'],'checks found a README defect');
-  if(goal==='run checks'&&attempt===1)return malformed;
-  return undefined;
- },onNode:(goal,cwd)=>{if(goal==='write the README')w(cwd,'README.md','FIXED\n');if(goal==='run checks')w(cwd,'tests/result.txt');}});
+test('a malformed REPAIR_REQUEST costs no extra provider call and is no failure: the node result stands, the problem is an event, final verification judges the work',async t=>{
+ const r=arig(t,{config:{adaptiveMaxAgents:1,resultContract:'on'},setup:cwd=>w(cwd,'README.md','BUG\n'),nodes:[node('docs',{goal:'write the README',scopes:['README.md']}),node('checks',{goal:'run checks',scopes:['tests'],dependsOn:['docs']})],reply:(goal)=>goal==='run checks'?malformed:undefined,
+  onNode:(goal,cwd)=>{if(goal==='write the README')w(cwd,'README.md','FIXED\n');if(goal==='run checks')w(cwd,'tests/result.txt');}});
  const run=r.run();await run.done;
  assert.equal(r.store.get(run.id)!.status,'COMPLETED',r.payload(run.id).error);
- assert.equal(r.events(run.id,'result_contract_invalid').length,1);
- assert.equal(r.events(run.id,'result_contract_repair_started').length,1);
- assert.equal(r.events(run.id,'result_contract_repaired').length,1);
- assert.equal(r.events(run.id,'result_contract_repair_failed').length,0);
- assert.equal(r.calls.filter(c=>c.prompt.includes('RESULT_CONTRACT_REPAIR')).length,1);
- assert.equal(r.events(run.id,'node_repair_redirected').length,1);
- assert.equal(r.store.nodes(run.id).filter(n=>n.key.startsWith('repair-')).length,0);
+ assert.equal(r.events(run.id,'result_contract_invalid').length,1);assert.equal(r.events(run.id,'result_contract_invalid')[0].enforcement,'advisory');
+ assert.equal(r.calls.filter(c=>c.prompt.includes('RESULT_CONTRACT_REPAIR')).length,0,'no format-repair model call exists any more');
+ assert.equal(r.calls.filter(c=>c.prompt.includes('Subtask:\nrun checks\n')).length,1,'the node was not re-run');assert.equal(r.store.nodes(run.id).filter(n=>n.key.startsWith('repair-')).length,0);
 });
 
-test('invalid repaired contract gets one bounded node rerun and remains fail-closed when malformed again',async t=>{
- const r=arig(t,{config:{adaptiveMaxAgents:1,resultContract:'on'},nodes:[node('checks',{goal:'run checks',scopes:['tests']})],reply:(goal,attempt,prompt)=>{
-  if(prompt.includes('RESULT_CONTRACT_REPAIR'))return 'REPAIR_REQUEST: {"files":["tests/result.txt"]';
-  if(goal==='run checks')return 'REPAIR_REQUEST: malformed';
-  return undefined;
- }});
+test('a malformed REPAIR_REQUEST that stays malformed on every attempt never fails the task',async t=>{
+ const r=arig(t,{config:{adaptiveMaxAgents:1,resultContract:'on'},nodes:[node('checks',{goal:'run checks',scopes:['tests']})],reply:(goal)=>goal==='run checks'?'REPAIR_REQUEST: malformed':undefined,onNode:(g,cwd)=>w(cwd,'tests/result.txt')});
  const run=r.run();await run.done;
- assert.equal(r.store.get(run.id)!.status,'BLOCKED',r.payload(run.id).error);
- assert.equal(r.events(run.id,'result_contract_invalid').length,1);
- assert.equal(r.events(run.id,'result_contract_repair_started').length,1);
- assert.equal(r.events(run.id,'result_contract_repair_failed').length,1);
- assert.equal(r.calls.filter(c=>c.prompt.includes('RESULT_CONTRACT_REPAIR')).length,1);
- assert.equal(r.events(run.id,'node_retry').filter((e:any)=>e.class==='result_contract_repair').length,1);
- assert.match(r.payload(run.id).error,/invalid (REPAIR_REQUEST|result contract)/i);
+ assert.equal(r.store.get(run.id)!.status,'COMPLETED',r.payload(run.id).error);assert.equal(r.events(run.id,'result_contract_invalid').length,1);assert.equal(r.events(run.id,'node_retry').length,0);
 });
 
-test('repaired protected target is still rejected by normal repair validation',async t=>{
- const r=arig(t,{config:{adaptiveMaxAgents:1,resultContract:'on'},nodes:[node('checks',{goal:'run checks',scopes:['tests']})],reply:(goal,attempt,prompt)=>{
-  if(prompt.includes('RESULT_CONTRACT_REPAIR'))return req(['.env'],'the checks need credentials');
-  if(goal==='run checks'&&attempt===1)return malformed;
-  return undefined;
- }});
+test('a valid repair request whose target is Git metadata is refused as a REQUEST (observed): no repair node, the requester completes; a name that merely looks sensitive (.env, credentials.ts) is an ordinary target',async t=>{
+ const r=arig(t,{config:{adaptiveMaxAgents:1,resultContract:'on'},nodes:[node('checks',{goal:'run checks',scopes:['tests']})],reply:(goal,attempt)=>goal==='run checks'&&attempt===1?req(['.git/config'],'the checks need another hook'):undefined,onNode:(g,cwd)=>w(cwd,'tests/result.txt')});
  const run=r.run();await run.done;
- assert.equal(r.store.get(run.id)!.status,'BLOCKED',r.payload(run.id).error);
- assert.equal(r.events(run.id,'result_contract_repaired').length,1);
- assert.equal(r.events(run.id,'node_repair_refused').length,1);
+ assert.equal(r.store.get(run.id)!.status,'COMPLETED',r.payload(run.id).error);assert.equal(r.events(run.id,'node_repair_refused').length,1);assert.equal(r.events(run.id,'node_repair_refused')[0].enforcement,'advisory');
  assert.equal(r.store.nodes(run.id).filter(n=>n.key.startsWith('repair-')).length,0);
+ const ok=arig(t,{config:{adaptiveMaxAgents:1,resultContract:'on'},nodes:[node('checks',{goal:'run checks',scopes:['tests']})],reply:(goal,attempt)=>goal==='run checks'&&attempt===1?req(['src/credentials.ts','src/legit.ts'],'the checks need these two files fixed'):undefined,onNode:(g,cwd)=>w(cwd,'tests/result.txt')});
+ const o=ok.run();await o.done;assert.equal(ok.store.get(o.id)!.status,'COMPLETED',ok.payload(o.id).error);assert.ok(ok.events(o.id,'node_repair_refused').every((e:any)=>!/protected|credential/i.test(e.reason)),'never refused because of the NAME');assert.ok(ok.events(o.id,'node_repair_requested').length+ok.events(o.id,'node_repair_redirected').length>=1,'routed like any other target');
 });
 
-test('ordinary implementation failure does not trigger contract repair',async t=>{
+test('ordinary implementation failure does not produce contract events',async t=>{
  const r=arig(t,{nodes:[node('impl',{goal:'implement code',scopes:['impl.txt']})],fail:goal=>goal==='implement code'?new Error('provider timeout'):null});
  const run=r.run();await run.done;
- assert.equal(r.events(run.id,'result_contract_repair_started').length,0);
  assert.equal(r.events(run.id,'result_contract_invalid').length,0);
-});
-
-test('contract repair is read-only and project mutation fails closed',async t=>{
- const r=arig(t,{config:{adaptiveMaxAgents:1,resultContract:'on'},nodes:[node('checks',{goal:'run checks',scopes:['tests']})],reply:(goal,attempt,prompt)=>{
-  if(prompt.includes('RESULT_CONTRACT_REPAIR'))return req(['tests/result.txt']);
-  if(goal==='run checks'&&attempt===1)return malformed;
-  return undefined;
- },nodeCall:async (goal,input)=>{if(input.prompt.includes('RESULT_CONTRACT_REPAIR')){assert.equal(input.readOnly,true);assert.equal(input.contractRepair,true);writeFileSync(join(input.cwd,'contract-repair-must-not-write.txt'),'unexpected\n');}}});
- const run=r.run();await run.done;
- assert.equal(r.store.get(run.id)!.status,'BLOCKED',r.payload(run.id).error);
- assert.equal(r.events(run.id,'result_contract_repair_failed').length,1);
- assert.match(r.events(run.id,'result_contract_repair_failed')[0].reason,/changed project files/);
- assert.equal(r.events(run.id,'node_repair_refused').length,0);
 });

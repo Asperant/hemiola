@@ -140,29 +140,29 @@ test('fault injection: transient failures stop after bounded retry budget',async
  assert.ok(['BLOCKED','FAILED'].includes(f.store.get(id)!.status),`Expected terminal failure, got ${f.store.get(id)!.status}`);assert.ok(calls<=2,`Expected at most two invocations, got ${calls}`);
 });
 
-test('resume after quota wait blocks external edits and preserves append-only events',async t=>{
+test('resume after quota wait observes external edits (checkpoint_mismatch) and continues on the current files; events stay append-only',async t=>{
  const f=fixture(t);let calls=0;const fake:Executor=async input=>{calls++;return reply(input);};
  for(const cap of caps)f.store.setProvider(cap.provider,{blockedUntil:Date.now()+100000,healthy:false});
  const id=f.store.submit('Continue safely after quota',f.cwd);const coordinator=new Coordinator(f.store,config(),caps,f.data,fake,async()=>[],idleResources);
  await coordinator.tick();assert.equal(f.store.get(id)?.status,'WAITING_FOR_QUOTA');const eventCount=f.store.events(id).length;
  writeFileSync(join(f.cwd,'input.txt'),'External user edit during wait\n');for(const cap of caps)f.store.setProvider(cap.provider,{blockedUntil:0,healthy:true});f.store.db.prepare('UPDATE tasks SET next_at=0 WHERE id=?').run(id);
- await coordinator.tick();assert.equal(f.store.get(id)?.status,'BLOCKED');assert.equal(calls,0);assert.ok(f.store.events(id).length>eventCount);
+ await coordinator.tick();assert.notEqual(f.store.get(id)?.status,'BLOCKED');assert.ok(calls>0,'the task continued');assert.ok(f.store.events(id).length>eventCount);assert.equal(f.store.events(id).filter((e:any)=>e.type==='checkpoint_mismatch').length,1);
  assert.throws(()=>f.store.db.prepare('DELETE FROM events WHERE task_id=?').run(id),/append only/);
 });
 
-test('recovery readies unchanged checkpoint but blocks ambiguous changed files',t=>{
+test('recovery readies an unchanged checkpoint and, for changed files, readies it too while observing the difference',t=>{
  const f=fixture(t);const unchanged=f.store.submit('Continue safe step',f.cwd);f.store.patch(unchanged,'RUNNING',{phase:'execution'});f.store.checkpoint(unchanged,{fingerprint:fingerprint(f.cwd),phase:'execution'});f.store.saveNode(unchanged,{...node('active'),id:unchanged+':active',status:'RUNNING',attempts:1});
  const coordinator=new Coordinator(f.store,config(),caps,f.data,async input=>reply(input),async()=>[],idleResources);coordinator.recover();assert.equal(f.store.get(unchanged)?.status,'READY');assert.equal(f.store.nodes(unchanged)[0]?.status,'READY');
- f.store.patch(unchanged,'RUNNING',{phase:'execution'});writeFileSync(join(f.cwd,'input.txt'),'Partial side effect\n');coordinator.recover();assert.equal(f.store.get(unchanged)?.status,'BLOCKED');assert.match(JSON.parse(f.store.get(unchanged)!.payload).error,/ambiguous|differs/);
+ f.store.patch(unchanged,'RUNNING',{phase:'execution'});writeFileSync(join(f.cwd,'input.txt'),'Partial side effect\n');coordinator.recover();assert.equal(f.store.get(unchanged)?.status,'READY');assert.equal(f.store.events(unchanged).filter((e:any)=>e.type==='checkpoint_mismatch').length,1);
 });
 
-test('recovery treats permission changes and symlink replacement as ambiguous effects',t=>{
+test('recovery observes permission changes and symlink replacement (checkpoint_mismatch) and continues',t=>{
  const f=fixture(t);const coordinator=new Coordinator(f.store,config(),caps,f.data,async input=>reply(input),async()=>[],idleResources);
  for(const change of ['permissions','symlink']){
   const link=join(f.cwd,'current');if(change==='symlink')symlinkSync('input.txt',link);
   const id=f.store.submit('Recover '+change,f.cwd);f.store.patch(id,'RUNNING',{phase:'execution'});f.store.checkpoint(id,{phase:'execution',fingerprint:fingerprint(f.cwd)});
   if(change==='permissions')chmodSync(join(f.cwd,'input.txt'),0o700);else{unlinkSync(link);symlinkSync('another.txt',link);}
-  coordinator.recover();assert.equal(f.store.get(id)?.status,'BLOCKED',change);assert.match(JSON.parse(f.store.get(id)!.payload).error,/ambiguous|differs/);
+  coordinator.recover();assert.equal(f.store.get(id)?.status,'READY',change);assert.equal(f.store.events(id).filter((e:any)=>e.type==='checkpoint_mismatch').length,1,change);
  }
 });
 

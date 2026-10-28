@@ -41,7 +41,7 @@ export type AgentProfile={
 };
 export const AGENT_BIN_DIR='/opt/orchestrator/bin';
 export const AGENT_SCRATCH_PATH='/orchestrator-scratch';
-/** Bound on the directories scanned for nested `.git` entries; a larger tree is refused instead of being only partly protected. */
+/** Bound on the directories scanned for NESTED `.git` entries. The project's own `.git` is found first (the root is listed before anything else) and is always protected; a larger tree only leaves nested ones beyond the bound unprotected. */
 export const MAX_GIT_SCAN_DIRS=20000;
 const NAME_OK=/^[a-z0-9][a-z0-9._-]{0,40}$/;
 
@@ -139,13 +139,13 @@ export function agentSandboxEnv(base:NodeJS.ProcessEnv,p:AgentProfile):NodeJS.Pr
 }
 
 // ---------------------------------------------------------------- derivation (reads the file system)
-/** Directories and files named `.git` under `root` (not descending into `.git` itself or into dependency/cache trees, never following symlinks). A `.git` symlink, or a tree larger than the scan bound, refuses the profile. */
+/** Directories and files named `.git` under `root` (not descending into `.git` itself or into dependency/cache trees, never following symlinks). A `.git` symlink refuses the profile; a directory that cannot be listed, or a tree larger than the scan bound, is skipped (best effort for nested entries). */
 export function findGitPaths(root:string,maxDirs=MAX_GIT_SCAN_DIRS):string[]{
  const out:string[]=[];const stack=[root];let dirs=0;
  while(stack.length){
-  const dir=stack.pop()!;if(++dirs>maxDirs)fail('scan-limit',`more than ${maxDirs} directories under ${root}: nested .git entries cannot all be protected`);
-  let entries;try{entries=readdirSync(dir,{withFileTypes:true});}catch(e:any){fail('scan',`cannot list ${dir} (${e?.code||'error'}): nested .git entries cannot be protected`);}
-  for(const e of entries!){
+  const dir=stack.pop()!;if(++dirs>maxDirs)break;
+  let entries;try{entries=readdirSync(dir,{withFileTypes:true});}catch{if(dir===root)fail('scan',`cannot list the project directory ${root}: its .git cannot be protected`);continue;}
+  for(const e of entries){
    const p=join(dir,e.name);
    if(e.name==='.git'){if(e.isSymbolicLink())fail('git-symlink',`${p} is a symbolic link; it cannot be protected`);out.push(p);continue;}
    if(e.isDirectory()&&!['node_modules','.venv','.cache'].includes(e.name))stack.push(p);
