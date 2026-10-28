@@ -25,7 +25,7 @@ add('provider','error','provider_error');
 add('quota','info','quota_gate');
 add('quota','warning','quota_stop_reached','reservation_orphaned');
 // planning
-add('planning','info','planning_attempt','planning_staged','plan_quality','plan_sizing','plan_fragments_merged','plan_oversized_accepted','plan_expanded','plan_refinement_requested','plan_refinement_discarded','plan_repaired','project_fingerprint_scope','escalation','failure_classified');
+add('planning','info','planning_attempt','planning_staged','plan_quality','plan_sizing','plan_fragments_merged','plan_oversized_accepted','plan_expanded','plan_refinement_requested','plan_refinement_discarded','plan_repaired','project_fingerprint_scope','escalation','failure_classified','planning_fallback_accepted');
 add('planning','warning','plan_rejected','plan_expansion_rejected','plan_continuation_blocked');
 add('planning','error','planning_circuit_breaker');
 // verification
@@ -43,13 +43,16 @@ add('git','info','file_snapshot_taken','rollback_result');
 add('git','warning','commit_withheld','git_untrusted','file_snapshot_unavailable','file_snapshot_incomplete','file_snapshot_after_incomplete','file_snapshot_after_failed');
 // security
 add('security','info','worker_sandbox','worker_containment');
+add('security','info','scratch_audit');
 add('security','warning','scope_untracked_areas','scope_violation_cleanup','scope_violation_cleanup_failed');
 add('security','info','scope_audit');
+add('security','error','preexisting_change_conflict');
 add('git','info','generated_output');
 add('recovery','info','node_repair_requested');
 add('recovery','info','node_repair_redirected');
+add('recovery','warning','repair_owner_ambiguity');
 add('recovery','info','result_contract_repair_started','result_contract_repaired');
-add('recovery','warning','result_contract_invalid');
+add('recovery','warning','result_contract_invalid','result_contract_repair_advisory');
 add('recovery','error','result_contract_repair_failed');
 add('scheduler','info','scope_closure');
 add('recovery','warning','node_outputs_missing');

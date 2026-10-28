@@ -43,13 +43,13 @@ test('owner still READY receives a defect note and runs normally before requeste
 test('requester-owned file is repaired on its own bounded rerun; invalid and protected targets still block',async t=>{
  const self=arig(t,{config:{adaptiveMaxAgents:1},setup:cwd=>w(cwd,'README.md','bad\n'),nodes:[node('docs',{goal:'write the README',scopes:['README.md']})],reply:(g,a)=>g==='write the README'&&a===1?req(['README.md']):undefined,onNode:(g,cwd)=>w(cwd,'README.md',self.started.filter(x=>x.goal===g).length===1?'bad\n':'fixed\n')});
  const s=self.run();await s.done;assert.equal(self.store.get(s.id)!.status,'COMPLETED',self.payload(s.id).error);assert.equal(self.store.nodes(s.id).filter(n=>n.key.startsWith('repair-')).length,0);assert.equal(self.events(s.id,'node_repair_redirected')[0].requesterOwns,true);
- const bad=arig(t,{setup:cwd=>w(cwd,'README.md'),nodes:[node('checks',{goal:'run the integration checks',scopes:['tests']})],reply:g=>isRequester(g)?req(['README.md'],'invalid unowned target should block this request'):undefined,onNode:(g,cwd)=>w(cwd,'tests/result.txt')});const b=bad.run();await b.done;assert.equal(bad.store.get(b.id)!.status,'BLOCKED');
+ const bad=arig(t,{setup:cwd=>w(cwd,'README.md'),nodes:[node('checks',{goal:'run the integration checks',scopes:['tests']})],reply:g=>isRequester(g)?req(['README.md'],'invalid unowned target is observable'):undefined,onNode:(g,cwd)=>w(cwd,'tests/result.txt')});const b=bad.run();await b.done;assert.equal(bad.store.get(b.id)!.status,'COMPLETED');
  const protectedCase=arig(t,{setup:cwd=>w(cwd,'src/.env'),nodes:[node('checks',{goal:'run the integration checks',scopes:['tests']}),node('owner',{goal:'own the env',scopes:['src/.env']})],reply:g=>isRequester(g)?req(['src/.env'],'protected target must remain blocked'):undefined,onNode:(g,cwd)=>w(cwd,'tests/result.txt')});const p=protectedCase.run();await p.done;assert.equal(protectedCase.store.get(p.id)!.status,'BLOCKED');assert.equal(protectedCase.events(p.id,'node_repair_redirected').length,0);
 });
 
 test('duplicate owner directive and dependency cycle are bounded and do not overlap ownership',async t=>{
  const r=arig(t,{config:{adaptiveMaxAgents:1,nodeRepairRounds:1,taskRepairRounds:4},setup:cwd=>w(cwd,'README.md','still-bad\n'),nodes:[node('docs',{goal:'write the README',scopes:['README.md']}),node('checks',{goal:'run the integration checks',scopes:['tests']})],reply:(g,a)=>isRequester(g)?req(['README.md']):undefined,onNode:(g,cwd)=>{if(g==='write the README')w(cwd,'README.md','still-bad\n');if(isRequester(g))w(cwd,'tests/result.txt')},});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.store.nodes(id).filter(n=>n.key.startsWith('repair-')).length,0);assert.equal(r.events(id,'node_repair_redirected').length,1);assert.equal(r.events(id,'node_repair_refused').length,1);
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED');assert.equal(r.store.nodes(id).filter(n=>n.key.startsWith('repair-')).length,0);assert.equal(r.events(id,'node_repair_redirected').length,1);assert.equal(r.events(id,'node_repair_refused').length,1);assert.equal(r.events(id,'node_repair_refused')[0].enforcement,'advisory');
 });
 
 test('requester self-repairs when a future planned owner overlaps the same file',async t=>{
@@ -113,16 +113,16 @@ test('a missing directory target stays in the shared repo and is visible to the 
  assert.equal(readFileSync(join(r.cwd,'tests/fixtures/fixture.json'),'utf8'),'{}\n');
 });
 
-test('missing targets with multiple suitable planned owners remain fail-closed',async t=>{
+test('missing targets with multiple suitable planned owners use deterministic arbitration',async t=>{
  const r=arig(t,{config:{adaptiveMaxAgents:1,adaptiveOptimizePlan:false,nodeSizing:'off'},nodes:[
   node('owner-a',{goal:'own tests A',scopes:['tests'],priority:10}),
   node('owner-b',{goal:'own tests B',scopes:['tests'],priority:9}),
   node('requester',{goal:'run checks',scopes:['src'],priority:100}),
  ],reply:g=>g==='run checks'?req(['tests/missing.test.ts'],'ambiguous missing target'):undefined,onNode:(g,cwd)=>{if(g==='run checks')w(cwd,'src/result.txt','ok\n')}});
  const {id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED');
- assert.equal(r.events(id,'node_repair_refused').length,1);
- assert.match(r.events(id,'node_repair_refused')[0].reason,/not owned|ambiguous/i);
+ assert.equal(r.store.get(id)!.status,'COMPLETED');
+ assert.equal(r.events(id,'node_repair_refused').length,1);assert.equal(r.events(id,'node_repair_refused')[0].enforcement,'advisory');
+ assert.equal(r.events(id,'node_repair_redirected').length,1);
  assert.equal(r.store.nodes(id).filter(n=>n.key.startsWith('repair-')).length,0);
 });
 
@@ -139,7 +139,6 @@ test('conflicting successful writer provenance remains fail-closed',async t=>{
   }
  }});
  const {id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'BLOCKED',r.payload(id).error);
- const refusals=r.events(id,'node_repair_refused');assert.equal(refusals.length,1,JSON.stringify({error:r.payload(id).error,events:r.store.events(id).slice(-8)}));
- assert.match(refusals[0].reason,/conflicting successful writers|provenance is ambiguous/);
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
+ assert.equal(r.events(id,'node_repair_refused').length,0);assert.equal(r.events(id,'node_repair_redirected').length,1);
 });

@@ -126,11 +126,11 @@ test('R14 sibling work is preserved: a completed node stays COMPLETED with its f
  const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');
  const o=r.payload(id).outcome;assert.deepEqual(o.completedNodes,['good']);assert.deepEqual(o.partialNodes,['bad']);assert.ok(existsSync(join(r.cwd,'good/ok.py')));assert.ok(existsSync(join(r.cwd,'bad/half.py')));
 });
-test('R15 a timeout with a new safe stray is inspected and remains blocked without quarantine or replay',async t=>{
+test('R15 a timeout with a new safe stray is inspected, quarantined and retried fresh',async t=>{
  let first=true;const r=arig(t,{nodes:[node('core',{scopes:['pkg'],goal:'Build the package pkg'})],nodeCall:async(_g,input)=>{if(first){first=false;w(input.cwd,'pkg/a.py','partial\n');w(input.cwd,'outside.txt','stray\n');throw timeout();}w(input.cwd,'pkg/b.py','done\n');}});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED',r.payload(id).error);
- assert.equal(nodePrompts(r,'Build the package pkg').length,1);assert.equal(existsSync(join(r.cwd,'outside.txt')),true);
- assert.equal(r.events(id,'failed_call_diff_inspected').length,1);assert.equal(r.events(id,'recovery_quarantine').length,0);assert.equal(r.events(id,'fresh_retry').length,0);assert.ok(r.events(id,'recovery_unsafe').length>=1);assert.equal(r.events(id,'node_partial_unrecoverable').length,0);
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
+ assert.equal(nodePrompts(r,'Build the package pkg').length,2);assert.equal(existsSync(join(r.cwd,'outside.txt')),false);
+ assert.equal(r.events(id,'failed_call_diff_inspected').length,1);assert.equal(r.events(id,'recovery_quarantine').length,1);assert.equal(r.events(id,'fresh_retry').length,1);assert.equal(r.events(id,'node_partial_unrecoverable').length,0);
 });
 test('R21 an existing out-of-scope modification without a complete pre-call snapshot stays BLOCKED',async t=>{
  const r=arig(t,{nodes:[node('core',{scopes:['pkg'],goal:'Build the package pkg'})],setup:cwd=>{for(let i=0;i<201;i++)w(cwd,`aa${String(i).padStart(3,'0')}.txt`,'baseline\n');w(cwd,'src/parser.ts','original\n');},nodeCall:async(_g,input)=>{w(input.cwd,'src/parser.ts','changed by writer\n');throw timeout();}});

@@ -107,16 +107,16 @@ test('kaynağı belirsiz güvenli değişiklik shared-repo modunda audit edilir;
  assert.equal(r.events(id,'scope_violation_cleanup').length,0);
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.deepEqual(r.statuses(id),{a:'COMPLETED',b:'COMPLETED'});
 });
-test('tek ajan çalışırken kapsam dışı güvenli yazma audit edilir ve final diff review için korunur',async t=>{
+test('tek ajan çalışırken pre-existing kapsam dışı değişiklik hard boundary olarak korunur',async t=>{
  const r=arig(t,{nodes:[node('only')],manual:true});const {id,done}=r.run();await until(()=>r.running().length===1,'agent');w(r.cwd,'input.txt','tampered\n');w(r.cwd,'evil.py','print(1)\n');r.finish('do only');await done;
- const v=r.events(id,'scope_audit')[0];assert.deepEqual(v.files.map((f:any)=>f.path).sort(),['evil.py','input.txt']);assert.equal(r.store.get(id)!.status,'COMPLETED');assert.deepEqual(r.statuses(id),{only:'COMPLETED'});
+ const v=r.events(id,'preexisting_change_conflict')[0];assert.ok(v);assert.deepEqual(v.files,['input.txt']);assert.equal(v.enforcement,'hard-boundary');assert.equal(r.store.get(id)!.status,'BLOCKED');assert.deepEqual(r.statuses(id),{only:'RUNNING'});
 });
-test('taşıma/yeniden adlandırma ve silme: bir ajanın dosyasını başkasının kapsamına taşıması ve kapsam dışı silme algılanır',async t=>{
+test('taşıma/yeniden adlandırma ve silme: güvenli provenance belirsizliği audit edilir',async t=>{
  const mv=arig(t,{nodes:[node('src',{scopes:['a.txt']}),node('dst',{scopes:['b.txt']})],manual:true,setup:cwd=>w(cwd,'a.txt','payload\n')});const m=mv.run();await until(()=>mv.running().length===2,'both');
  renameSync(join(mv.cwd,'a.txt'),join(mv.cwd,'b.txt'));mv.finish('do src');await sleep(20);mv.finish('do dst');await m.done;
- const v=mv.events(m.id,'scope_violation')[0];assert.ok(v,'cross-scope move detected');assert.ok(v.reasons.cross_scope_move>=1);assert.equal(mv.store.get(m.id)!.status,'BLOCKED');
+ const v=mv.events(m.id,'scope_audit')[0];assert.ok(v,'cross-scope move is observable');assert.equal(mv.store.get(m.id)!.status,'COMPLETED');
  const del=arig(t,{nodes:[node('x')],manual:true});const d=del.run();await until(()=>del.running().length===1,'x');rmSync(join(del.cwd,'input.txt'));del.finish('do x');await d.done;
- assert.equal(del.store.get(d.id)!.status,'COMPLETED');assert.deepEqual(del.events(d.id,'scope_audit')[0].files,[{path:'input.txt',change:'deleted'}]);
+ assert.equal(del.store.get(d.id)!.status,'BLOCKED');assert.equal(del.events(d.id,'preexisting_change_conflict').length,1);
  // a rename INSIDE one agent's scope is fine
  const ok=arig(t,{nodes:[node('dir',{scopes:['pkg']})],manual:true,setup:cwd=>w(cwd,'pkg/old.txt','k\n')});const o=ok.run();await until(()=>ok.running().length===1,'dir');renameSync(join(ok.cwd,'pkg/old.txt'),join(ok.cwd,'pkg/new.txt'));ok.finish('do dir');await o.done;assert.equal(ok.store.get(o.id)!.status,'COMPLETED');
 });
@@ -127,13 +127,12 @@ test('dosya kimliği eski içerik özetiyle eşleşmezse provenance bilinmiyor k
  const current=manifest(r.cwd);assert.ok(captureProvenance(r.cwd,current)['a.txt']);
  rmSync(join(r.cwd,'a.txt'));assert.equal(captureProvenance(r.cwd,current)['a.txt'],undefined,'removed files have unknown provenance');
 });
-test('aynı içerikli bağımsız delete/create taşıma olarak suçlanmaz, işlem atfı olmadan belirsizlik BLOCKED kalır',async t=>{
+test('aynı içerikli bağımsız delete/create taşıma olarak suçlanmaz, provenance belirsizliği audit edilir',async t=>{
  const r=arig(t,{nodes:[node('src',{scopes:['a.txt']}),node('dst',{scopes:['b.txt']})],manual:true,setup:cwd=>w(cwd,'a.txt','same payload\n')});
  const {id,done}=r.run();await until(()=>r.running().length===2,'both independent writers');
  // Distinct identities disprove a rename, but cannot rule out a cross-scope copy+delete by either actor.
  w(r.cwd,'b.txt','same payload\n');rmSync(join(r.cwd,'a.txt'));r.finish('do src');r.finish('do dst');await done;
- const violation=r.events(id,'scope_violation')[0];assert.equal(violation.reasons.cross_scope_move,undefined);assert.equal(violation.reasons.ambiguous_move,2);
- assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.payload(id).commit,undefined);assert.deepEqual(r.statuses(id),{src:'READY',dst:'READY'});
+ const audit=r.events(id,'scope_audit')[0];assert.ok(audit);assert.equal(r.store.get(id)!.status,'COMPLETED');assert.deepEqual(r.statuses(id),{src:'COMPLETED',dst:'COMPLETED'});
  assert.equal(readFileSync(join(r.cwd,'b.txt'),'utf8'),'same payload\n');
 });
 test('farklı içerikli bağımsız delete/create kapsamları içinde kabul edilir',async t=>{

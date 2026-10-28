@@ -33,9 +33,9 @@ test('protected and credential-like paths still fail closed without rollback',as
  const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.ok(r.events(id,'scope_violation').length>=1);assert.equal(readFileSync(join(r.cwd,'.env.local'),'utf8'),'TOKEN=dummy\n');
 });
 
-test('failed writer with safe out-of-scope effects is inspected and remains blocked without blind rollback',async t=>{
+test('failed writer with safe out-of-scope effects is inspected and quarantined before retry',async t=>{
  const r=arig(t,{nodes:[node('writer',{scopes:['src/a.ts']})],nodeCall:async(_g,input)=>{w(input.cwd,'src/a.ts','partial\n');w(input.cwd,'docs/extra.md','side effect\n');throw Object.assign(new Error('Provider timeout'),{name:'TimeoutError'});}});
- const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.events(id,'failed_call_diff_inspected').length,1);assert.ok(r.events(id,'recovery_unsafe').length>=1);assert.equal(readFileSync(join(r.cwd,'docs/extra.md'),'utf8'),'side effect\n');
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.events(id,'failed_call_diff_inspected').length,1);assert.equal(r.events(id,'recovery_unsafe').length,0);assert.equal(r.events(id,'recovery_quarantine').length,1);assert.equal(existsSync(join(r.cwd,'docs/extra.md')),false);
 });
 
 test('gitignore parser and generated classifier stay conservative',t=>{
@@ -54,5 +54,5 @@ test('cleanup utility remains safe and independent of task correctness',t=>{
 test('normal repository changes are advisory, while overlapping writers remain violations',t=>{
  const root=tmp(t,'ledger-');const claim={path:'src/a.ts',exclusive:false} as any;const report=new Ledger({}).settle({'docs/extra.md':'x','src/a.ts':'a'},[{key:'w',write:true,claims:[claim],startedAt:0}],'w');
  assert.deepEqual(report.accepted.map(x=>x.path),['src/a.ts']);assert.deepEqual(report.advisory.map(x=>x.path),['docs/extra.md']);assert.deepEqual(report.violations,[]);
- const a={path:'src/a*',exclusive:false} as any,b={path:'src/a*',exclusive:false} as any;const conflict=new Ledger({}).settle({'src/ax':'x'},[{key:'a',write:true,claims:[a],startedAt:0},{key:'b',write:true,claims:[b],startedAt:0}],'a');assert.equal(conflict.violations[0]?.reason,'ambiguous_owner');void root;
+ const a={path:'src/a*',exclusive:false} as any,b={path:'src/a*',exclusive:false} as any;const conflict=new Ledger({}).settle({'src/ax':'x'},[{key:'a',write:true,claims:[a],startedAt:0},{key:'b',write:true,claims:[b],startedAt:0}],'a');assert.equal(conflict.advisory[0]?.reason,'ambiguous_owner');void root;
 });

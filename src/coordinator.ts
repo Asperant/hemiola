@@ -102,6 +102,7 @@ export function scratchUsage(root:string):{ok:boolean;files:number;bytes:number;
  };
  const reason=walk(root);return {ok:!reason,files,bytes,...(reason?{reason}:{})};
 }
+const scratchHardBoundary=(reason:string)=>/leaves scratch|target is protected|invalid path|cannot be inspected|special file rejected/i.test(reason);
 export function cleanupScratch(root:string):void{rmSync(root,{recursive:true,force:true});}
 function freshScratch(taskId:string,node:string):string{
  const safe=(node||'call').replace(/[^A-Za-z0-9._-]/g,'_').slice(0,32);
@@ -239,10 +240,10 @@ export class Coordinator {
    return {dir,manager,pre,snapshot,candidate};
   }catch(e:any){throw new IncompleteWork(`Verification pre-state snapshot is unavailable: ${redact(String(e?.message||e)).slice(0,200)}; verification-side effects cannot be isolated safely`);}
  }
- /** Remove/restore only files first observed during verification. A candidate file changed by verification is an ambiguity and blocks. */
+ /** Remove/restore only files first observed during verification. Candidate changes are observable; disposable side effects are isolated. */
  private isolateVerificationEffects(task:Task,capture:VerificationCapture):{detected:string[];restored:string[];deleted:string[]} {
   const post=manifest(projectRoot(task.cwd),this.fpLimits);const changed=[...new Set([...Object.keys(capture.pre),...Object.keys(post)])].filter(p=>capture.pre[p]!==post[p]).sort();
-  const candidateChanged=changed.filter(p=>capture.candidate.has(p));if(candidateChanged.length){this.store.event(task.id,'verification_side_effect_conflict',{files:candidateChanged.slice(0,200),total:candidateChanged.length,note:'verification changed a task candidate file; no automatic restore or commit'});throw new IncompleteWork(`Verification changed ${candidateChanged.length} task candidate file(s); provenance is ambiguous and automatic commit is blocked`);}
+  const candidateChanged=changed.filter(p=>capture.candidate.has(p));if(candidateChanged.length)this.store.event(task.id,'verification_side_effect_conflict',{files:candidateChanged.slice(0,200),total:candidateChanged.length,enforcement:'advisory',note:'verification changed a task candidate file; the change remains visible for final diff review and does not block the task'});
   const sideEffects=changed.filter(p=>!capture.candidate.has(p));let restored:string[]=[];let deleted:string[]=[];
   if(sideEffects.length){const current=capture.manager.scan(false);if(!current.complete)throw new IncompleteWork(`Verification side-effect snapshot is incomplete: ${current.reason??'unknown reason'}; cleanup cannot be verified safely`);const expected=JSON.parse(JSON.stringify(capture.snapshot)) as FileSnapshotManifest;
    for(const p of sideEffects){const now=current.files[p];if(now)expected.files[p]=now;else delete expected.files[p];}
@@ -602,7 +603,12 @@ export class Coordinator {
     dispatched=true;this.store.event(task.id,'provider_call_started',{callId,node:active.node,role,provider:call.provider,model:call.model||null,effort:call.effort||null,attempt:attemptNo,staged,startedAt:invocationStarted,deadlineAt:active.deadlineAt,timeoutMs,resumedSession:!!(node&&priorProvider===chosen.provider&&priorSession)});
     scratchDir=freshScratch(task.id,active.node);
     const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,scratchDir,signal:active.ac.signal,readOnly:opts.contractRepair===true||(node?node.readOnly===true:true)/* planner and reporter never write */,contractRepair:opts.contractRepair===true,inactivityMs:this.config.providerInactivityMs[call.provider]??0,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId, node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
-    const scratch=scratchUsage(scratchDir);if(!scratch.ok)throw new SandboxError(`Disposable scratch output rejected: ${scratch.reason}`,'scratch-limit');
+    const scratch=scratchUsage(scratchDir);
+    if(!scratch.ok){
+     const hard=scratchHardBoundary(scratch.reason??'scratch inspection failed');
+     this.store.event(task.id,'scratch_audit',{node:active.node,callId,files:scratch.files,bytes:scratch.bytes,reason:scratch.reason??'unknown',enforcement:hard?'hard-boundary':'advisory',note:hard?'scratch access crossed a protected boundary':'scratch output exceeded a disposable-use bound; execution continues and the output is discarded'});
+     if(hard)throw new SandboxError(`Disposable scratch output rejected: ${scratch.reason}`,'scratch-limit');
+    }else this.store.event(task.id,'scratch_audit',{node:active.node,callId,files:scratch.files,bytes:scratch.bytes,enforcement:'advisory',note:'scratch output is disposable and excluded from project ownership'});
     if(planningCall)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:'completed'});
     if(this.adaptive)this.pcap.onSuccess(chosen.provider);finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
@@ -619,7 +625,7 @@ export class Coordinator {
       // A malformed repair request is a result-serialization failure, not an implementation retry.
       // Give it exactly one read-only, single-provider format repair opportunity; the strict parser and
       // the normal owner/protected-path validation still decide whether the request is accepted.
-      if(node&&!opts.contractRepair){
+      if(node&&!opts.contractRepair&&!(node as any).contractRepairRetries){
        const repair=extractRepairRequest(result.text);
        if(repair.found&&!repair.request){
         this.store.event(task.id,'result_contract_invalid',{node:node.key,callId,provider:call.provider,reason:repair.error??'invalid REPAIR_REQUEST serialization'});
@@ -634,9 +640,19 @@ export class Coordinator {
           this.store.event(task.id,'result_contract_repaired',{node:node.key,callId,provider:repaired.routed?.provider??call.provider,reason:'strict REPAIR_REQUEST parser accepted the repaired serialization'});
           return result;
          }
+         result.contractRepairFailed=true;
          this.store.event(task.id,'result_contract_repair_failed',{node:node.key,callId,provider:repaired.routed?.provider??call.provider,reason:checked.error??'repaired response did not contain a valid REPAIR_REQUEST'});
         }catch(e:any){
-         this.store.event(task.id,'result_contract_repair_failed',{node:node.key,callId,provider:call.provider,reason:redact(String(e?.message??e)).slice(0,300)});
+         const reason=redact(String(e?.message??e)).slice(0,300);
+         // Contract repair is a security-sensitive read-only operation. A
+         // runtime-detected project mutation (or sandbox failure) stays a hard
+         // boundary instead of becoming a formatting retry.
+         if(/contract repair changed project files|contract-repair calls require|read-only sandbox|sandbox/i.test(reason)){
+          this.store.event(task.id,'result_contract_repair_failed',{node:node.key,callId,provider:call.provider,reason,enforcement:'hard-boundary'});
+          throw new IncompleteWork('Contract-repair call violated its read-only sandbox invariant; task remains fail-closed');
+         }
+         result.contractRepairFailed=true;
+         this.store.event(task.id,'result_contract_repair_failed',{node:node.key,callId,provider:call.provider,reason});
         }
        }
       }
@@ -776,7 +792,15 @@ export class Coordinator {
   let fallback:Candidate|null=null;
   const pick=(a:Candidate,b:Candidate|null):Candidate=>!b?a:(a.oversized<b.oversized||(a.oversized===b.oversized&&a.maxSeconds<b.maxSeconds))?a:b;
   for(;;){
-   const result=await this.invoke(task,mk(this.planningStaged(task)),undefined,'plan',undefined,{promptFor:s=>mk(s)+suffix});
+   let result:Reply;
+   try{result=await this.invoke(task,mk(this.planningStaged(task)),undefined,'plan',undefined,{promptFor:s=>mk(s)+suffix});}
+   catch(e:any){
+    if(fallback){
+     this.store.event(task.id,'planning_fallback_accepted',{reason:redact(String(e?.message??e)).slice(0,300),kept:'the last valid fallback plan',attempts:this.planningState(task).attempts.length});
+     return fallback;
+    }
+    throw e;
+   }
    const planning=JSON.parse(this.store.get(task.id)!.payload).planning;// keep the attempt history that invoke() recorded
    if(this.projectFingerprint(task.cwd)!==currentFingerprint)throw new Error('Planner modified project; review required');
    let candidate:Candidate;

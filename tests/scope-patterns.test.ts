@@ -131,7 +131,7 @@ test('overlapping pattern writers are ambiguous owners; disjoint pattern writers
  const r=new Ledger({}).settle({'src/ax/f.txt':'1','src/bx/f.txt':'2'},[{key:'A',write:true,claims:[a],startedAt:0},{key:'B',write:true,claims:[b],startedAt:0}],'A');
  assert.deepEqual(r.accepted.map(x=>x.path),['src/ax/f.txt']);assert.deepEqual(r.deferred.map(x=>x.path),['src/bx/f.txt']);assert.equal(r.violations.length,0);
  const amb=new Ledger({}).settle({'src/ab/f.txt':'1'},[{key:'A',write:true,claims:[a],startedAt:0},{key:'C',write:true,claims:[c],startedAt:0}],'A');
- assert.deepEqual(amb.violations.map(v=>v.reason),['ambiguous_owner'],'a file claimed by two running writers has no provable owner');
+ assert.deepEqual(amb.advisory.map(v=>v.reason),['ambiguous_owner'],'a file claimed by two running writers remains observable; scheduler still serialises it');
 });
 
 // ---------------------------------------------------------------- symlinks

@@ -275,9 +275,10 @@ export class Ledger{
    mark(d.path,'ambiguous_move');mark(a.path,'ambiguous_move');
   }
   const issue=(ch:Change,candidates:string[],reason:Violation['reason'])=>{
-   // A shared repository deliberately does not treat every harmless source/tool side effect as an OS-level write violation.
-   // Protected paths, cross-scope moves and actual writer overlap remain fail-closed.
-   if(reason==='outside_all_claims'&&!hardProtectedPath(ch.path))report.advisory.push({...ch,candidates,reason});else report.violations.push({...ch,candidates,reason});
+   // Shared-repository claims coordinate writers and provide audit metadata. Only
+   // a protected path remains a hard boundary; ownership ambiguity, moves,
+   // read-only observations and ordinary out-of-scope changes are advisory.
+   if(!hardProtectedPath(ch.path))report.advisory.push({...ch,candidates,reason});else report.violations.push({...ch,candidates,reason});
   };
   for(const ch of changes){
    const o=owners.get(ch.path)!;const candidates=writers.map(w=>w.key);

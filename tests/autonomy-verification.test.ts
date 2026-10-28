@@ -107,9 +107,9 @@ test('W14 task-owned generated-looking path remains a normal candidate',async t=
  const r=arig(t,{git:true,nodes:[node('impl',{scopes:['dist']})],checks:[nodeCheck("require('fs').writeFileSync('dist/verify.js','check\\n')")],onNode:(g,cwd)=>w(cwd,'dist/task.js','task\n')});
  const head=gitHead(r.cwd);const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify(r.payload(id)));assert.notEqual(gitHead(r.cwd),head);assert.equal(readFileSync(join(r.cwd,'dist/task.js'),'utf8'),'task\n');assert.equal(existsSync(join(r.cwd,'dist/verify.js')),false);assert.equal(r.payload(id).commitWithheld,undefined);
 });
-test('W15 verification changing a task candidate fails closed',async t=>{
+test('W15 verification changing a task candidate is observable and remains in the candidate review',async t=>{
  const r=arig(t,{git:true,nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck("require('fs').appendFileSync('pkg/a.py','verification\\n')")],onNode:(g,cwd)=>w(cwd,'pkg/a.py','task\n')});
- const head=gitHead(r.cwd);const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'BLOCKED',JSON.stringify(r.payload(id)));assert.equal(gitHead(r.cwd),head);assert.ok(!r.payload(id).commit);assert.equal(r.events(id,'verification_side_effect_conflict').length,1);assert.match(r.payload(id).error,/candidate file|provenance is ambiguous/);
+ const {id,done}=r.run();await done;assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify(r.payload(id)));assert.ok(r.payload(id).commit);assert.equal(r.events(id,'verification_side_effect_conflict').length,1);assert.equal(r.events(id,'verification_side_effect_conflict')[0].enforcement,'advisory');
 });
 test('W16 pre-existing dirty user file is restored to its own pre-verification state',async t=>{
  const r=arig(t,{git:true,setup:cwd=>writeFileSync(join(cwd,'user.txt'),'user edit\n'),nodes:[node('impl',{scopes:['pkg']})],checks:[nodeCheck("require('fs').writeFileSync('user.txt','verification\\n')")],onNode:(g,cwd)=>w(cwd,'pkg/a.py')});

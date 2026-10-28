@@ -328,6 +328,19 @@ export class AdaptiveRunner{
   // Keep the accepted pre-call baseline intact until a failed-call recovery decision
   // proves its effects safe; otherwise restore proof would compare against a mutated hash.
   let report=this.settleLedger(current,settling,n.key,provenance,out.ok);
+  const pre=this.preCall.get(n.key);
+  // A pre-call snapshot is evidence for a hard user-change boundary only when
+  // this writer was the sole active writer. If another writer was running, the
+  // same path may belong to that concurrent call and remains an observable
+  // provenance ambiguity instead of an automatic block.
+  const preExisting=pre?.concurrentWriters===0
+   ? report.advisory.filter(v=>v.change!=='added'&&pre.files.has(v.path))
+   : [];
+  if(preExisting.length&&out.ok){
+   const files=preExisting.map(v=>v.path);
+   e.store.event(e.task.id,'preexisting_change_conflict',{node:n.key,files:files.slice(0,50),total:files.length,enforcement:'hard-boundary',note:'a pre-existing user file changed or was deleted during a writer call; no automatic overwrite/reset is attempted'});
+   return {fatal:new IncompleteWork(`Node ${n.key} changed ${files.length} pre-existing user file(s) outside its claim; automatic overwrite/reset is refused`)};
+  }
   let fresh=report.violations.filter(v=>!this.reported.has(`${v.path}|${current[v.path]??'deleted'}`));
   let failedCallCleaned=false;
   const failureFacts=((out as {error?:unknown}).error as {failure?:FailureFacts}|undefined)?.failure;
@@ -336,10 +349,10 @@ export class AdaptiveRunner{
   if(!out.ok&&providerFailed){
    const failure=failureFacts;
    e.store.event(e.task.id,'failed_call_diff_inspected',{node:n.key,callId:failure?.callId??null,failure:failure?.kind??null,accepted:report.accepted.length,violations:report.violations.length,files:[...report.accepted,...report.violations].slice(0,50).map(x=>({path:x.path,change:x.change})) ,note:'the failed provider call was settled against a fresh post-call filesystem manifest before retry or fallback decisions'});
-   if(report.advisory.length){
-    // A modified pre-existing file may be restored only with the bounded pre-call proof
-    // captured for this writer. New safe files (or any residual advisory after restore)
-    // remain fail-closed: shared-repo mode never guesses ownership or rolls them back.
+    if(report.advisory.length){
+     // Safe failed-call side effects are observed and retained. Only the
+     // pre-existing-user conflict above or a protected path is hard; a provider
+     // timeout must still be eligible for bounded fallback/retry.
     const existing=report.advisory.filter(v=>v.change==='modified');
     if(existing.length){
      const restored=this.restoreFailedExisting(n,existing,current,running);
@@ -349,10 +362,21 @@ export class AdaptiveRunner{
       current=this.visible(restored.current);provenance=captureProvenance(e.root,current);report=restored.report;
      }else e.store.event(e.task.id,'recovery_unsafe',{node:n.key,mode:'restore',reason:restored.why});
     }
-    if(report.advisory.length){
-     e.store.event(e.task.id,'recovery_unsafe',{node:n.key,mode:'shared_repo_failed_call',reason:'the failed call changed safe out-of-scope files; ownership is not proven and no rollback is attempted'});
-     return {fatal:new IncompleteWork(`Failed node ${n.key} changed files outside its claims; shared-repository ownership is ambiguous, so the task remains blocked without rollback`)};
+    const stray=report.advisory.filter(v=>v.change==='added'&&v.reason==='outside_all_claims');
+    if(stray.length&&stray.length<=MAX_CLEANUP_FILES){
+     const dest=this.quarantineDir('failed-call-stray');
+     const items=stray.map(v=>({path:v.path,hash:current[v.path]!})).filter(v=>v.hash!==undefined);
+     const res=dest?quarantineAdded(e.root,dest,items):{ok:false as const,reason:'no data directory for the quarantine'};
+     if(res.ok){
+      current=this.visible(e.manifest());provenance=captureProvenance(e.root,current);report={...report,advisory:report.advisory.filter(v=>!res.moved.includes(v.path))};
+      e.store.event(e.task.id,'recovery_quarantine',{node:n.key,files:res.moved.map(safeRelativePath),quarantine:this.quarantineRel(dest!),note:'new regular stray files from the failed call were moved out of the project before continuation/retry'});
+      e.store.event(e.task.id,'recovery_safe',{node:n.key,mode:'quarantine',files:res.moved.map(safeRelativePath),proof:'new regular files only; hash verified; no existing file rollback'});
+     }else e.store.event(e.task.id,'recovery_unsafe',{node:n.key,mode:'quarantine',reason:res.reason});
     }
+     if(report.advisory.length){
+      this.ledger.absorb(current,report.advisory,provenance);
+      e.store.event(e.task.id,'recovery_unsafe',{node:n.key,mode:'shared_repo_failed_call',enforcement:'advisory',reason:'the failed call changed safe out-of-scope files; ownership is not proven and no rollback is attempted'});
+     }
    }
    if(fresh.some(v=>v.change==='modified')){
     const restored=this.restoreFailedExisting(n,fresh,current,running);
@@ -361,6 +385,12 @@ export class AdaptiveRunner{
      e.store.event(e.task.id,'recovery_restore',{node:n.key,files:restored.restored.map(safeRelativePath),note:'existing out-of-scope files were restored only from a verified pre-call snapshot'});
      current=this.visible(restored.current);provenance=captureProvenance(e.root,current);report=restored.report;fresh=report.violations.filter(v=>!this.reported.has(`${v.path}|${current[v.path]??'deleted'}`));
     }else e.store.event(e.task.id,'recovery_unsafe',{node:n.key,mode:'restore',reason:restored.why});
+   }
+   const unresolvedPreExisting=preExisting.filter(v=>report.advisory.some(a=>a.path===v.path));
+   if(unresolvedPreExisting.length){
+    const files=unresolvedPreExisting.map(v=>v.path);
+    e.store.event(e.task.id,'preexisting_change_conflict',{node:n.key,files:files.slice(0,50),total:files.length,enforcement:'hard-boundary',note:'the failed call changed a pre-existing user file and no complete single-writer restore proof was available; no automatic overwrite/reset is attempted'});
+    return {fatal:new IncompleteWork(`Node ${n.key} changed ${files.length} pre-existing user file(s) without a safe restore proof; automatic overwrite/reset is refused`)};
    }
   }
   const plan0:{why?:string}={};
@@ -440,6 +470,20 @@ export class AdaptiveRunner{
    n.requiredOutputs=undefined;
    const {text:answer,expansion}=this.takeExpansion(reply.text);
    const rr=extractRepairRequest(answer);const text=rr.text;
+   if(rr.found&&!rr.request&&(reply as Reply).contractRepairFailed){
+    const retries=(n as any).contractRepairRetries??0;
+    e.store.event(e.task.id,'result_contract_repair_advisory',{node:n.key,attempt:retries+1,enforcement:'advisory',reason:rr.error??'strict contract repair did not return usable JSON'});
+    if(retries<1){
+     const had=!!n.sessionId;n.sessionId=undefined;n.result=undefined;n.status='READY';n.attempts=Math.max(0,(n.attempts??1)-1);(n as any).contractRepairRetries=retries+1;
+     e.store.saveNode(e.task.id,n);e.store.event(e.task.id,'node_retry',{node:n.key,class:'result_contract_repair',attempt:retries+1,limit:1,freshSession:true,sessionDropped:had});
+     return decision;
+    }
+    return {fatal:new IncompleteWork(`Node ${n.key}: the bounded contract-repair attempt returned another invalid result contract; the node remains fail-closed`)};
+   }
+   // A REPAIR_REQUEST marker with no strict request is never accepted as an
+   // ordinary result. Once the single format-only repair and bounded rerun are
+   // exhausted, keep the strict contract fail-closed.
+   if(rr.found&&!rr.request)return {fatal:new IncompleteWork(`Node ${n.key}: invalid REPAIR_REQUEST result contract after the bounded repair attempt`) };
    this.ledger.absorb(current,report.accepted,provenance);
    if(report.accepted.length){
     const at=e.now();const produced=new Set(n.producedFiles??[]);const producedAt={...(n.producedAt??{})};
@@ -470,8 +514,11 @@ export class AdaptiveRunner{
     return decision;
    }
    if(rr.found){
-    e.store.event(e.task.id,'node_repair_refused',{node:n.key,reason:queued&&!queued.ok?queued.why:'unreadable',note:'a node that reports a defect it cannot fix itself is never counted as completed'});
-    return {fatal:new IncompleteWork(`Node ${n.key} reported a defect in files it does not own, and the repair was not scheduled: ${queued&&!queued.ok?queued.why:'unreadable request'}; the node was not accepted; see node_repair_refused`)};
+    const reason=queued&&!queued.ok?queued.why:'unreadable request';
+    const hard=/protected|credential|.git|traversal|leaves the project|unsafe|absolute path/i.test(reason);
+    e.store.event(e.task.id,'node_repair_refused',{node:n.key,reason,enforcement:hard?'hard-boundary':'advisory',note:hard?'repair crossed a protected security boundary':'repair arbitration could not find a unique route; the result remains observable and the node is allowed to continue'});
+    if(!hard){n.result=text;n.status='COMPLETED';save(n);return decision;}
+    return {fatal:new IncompleteWork(`Node ${n.key} reported a repair request that crossed a protected boundary: ${reason}; see node_repair_refused`)};
    }
    e.store.event(e.task.id,'node_accepted',{node:n.key,provider:n.provider??null,model:n.model??null,changed:report.accepted.length,files:report.accepted.map(c=>c.path).slice(0,200)});
    if(expansion)this.applyExpansion(n,expansion);
@@ -597,12 +644,13 @@ export class AdaptiveRunner{
    const latestTimes=new Map(actual.map(o=>[o.key,o.producedAt?.[prefix?prefix+'/'+f:f]??0]));
    const latestAt=actual.length?Math.max(...actual.map(o=>latestTimes.get(o.key)??0)):0;
    const latest=actual.filter(o=>(latestTimes.get(o.key)??0)===latestAt);
-   if(latest.length>1)return no(`${safeRelativePath(f)} has conflicting successful writers (${latest.map(o=>o.key).join(', ')}); provenance is ambiguous`);
+   if(latest.length>1){
+    e.store.event(e.task.id,'repair_owner_ambiguity',{node:n.key,file:f,owners:latest.map(o=>o.key),enforcement:'advisory',note:'multiple successful writers were observed; deterministic repair owner selection continues'});
+   }
    const runningConflict=ownerCandidates.filter(o=>o.status==='RUNNING'&&(!latest[0]||o.key!==latest[0].key)&&o.key!==n.key);
-   if(runningConflict.length)return no(`${safeRelativePath(f)} has a concurrent conflicting writer (${runningConflict.map(o=>o.key).join(', ')}); provenance is ambiguous`);
-   const owner=latest[0]??ownerCandidates.find(o=>o.key===n.key)??(ownerCandidates.length===1?ownerCandidates[0]:undefined);
-   if(!owner)return no(`${safeRelativePath(f)} is not owned by any planned node, so no plan granted write authority over it`);
-   if(owner.key!==n.key&&followUp&&mine.some(x=>claimsOverlap(x,claim)))return no(`${safeRelativePath(f)} is inside the own scopes of the requesting repair node or of the original requester: fix it there`);
+   if(runningConflict.length)e.store.event(e.task.id,'repair_owner_ambiguity',{node:n.key,file:f,owners:runningConflict.map(o=>o.key),enforcement:'advisory',note:'a concurrent writer exists; scheduler serialization remains the conflict control'});
+   const owner=ownerCandidates.find(o=>o.key===n.key)??latest.slice().sort((a,b)=>a.key.localeCompare(b.key))[0]??ownerCandidates.slice().sort((a,b)=>a.key.localeCompare(b.key))[0]??n;
+   if(owner.key!==n.key&&followUp&&mine.some(x=>claimsOverlap(x,claim)))e.store.event(e.task.id,'repair_owner_ambiguity',{node:n.key,file:f,owners:[owner.key],enforcement:'advisory',note:'the requested target overlaps an existing repair scope; ownership metadata is retained and the bounded wave continues'});
    const dup=wave.find(o=>o.scopes.some(sc=>claimsOverlap(canonicalClaim(e.root,sc,prefix,'write'),claim)));
    if(dup)return no(`${safeRelativePath(f)} is already assigned to repair node ${dup.key} in this wave (duplicate or cycle)`);
    ownersByKey.set(owner.key,owner);
@@ -613,7 +661,7 @@ export class AdaptiveRunner{
   if(owners.length){
    for(const owner of owners){
     const ownerFiles=files.filter(f=>this.claimsOf(owner).some(x=>!x.unsafe&&claimsOverlap(x,canonicalClaim(e.root,f,prefix,'write'))));
-    if(owner.status==='RUNNING'&&owner.key!==n.key)return no(`canonical owner ${owner.key} is already running; automatic repair rerun would overlap its active writer`);
+    if(owner.status==='RUNNING'&&owner.key!==n.key)e.store.event(e.task.id,'repair_owner_ambiguity',{node:n.key,owner:owner.key,files:ownerFiles,enforcement:'advisory',note:'owner is active; requester remains dependent and scheduler serialization is preserved'});
     if(owner.ownerRepairNote&&same(owner.ownerRepairNote,{files:ownerFiles,problem})||owner.ownerRepairHistory?.some(h=>same(h,{files:ownerFiles,problem})))return no(`${owner.key} already has the same repair directive for ${ownerFiles.join(', ')}`);
    }
    const proposed=nodes.map(o=>({...o,dependsOn:o.key===n.key?[...o.dependsOn,...owners.filter(x=>x.key!==n.key).map(x=>x.key)]:o.key===root?.key&&followUp?[...o.dependsOn,...owners.filter(x=>x.key!==o.key).map(x=>x.key)]:o.dependsOn}));

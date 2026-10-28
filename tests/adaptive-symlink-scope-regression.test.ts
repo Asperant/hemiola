@@ -80,13 +80,13 @@ test('internal alias writers serialize on the same file while an independent fil
 });
 
 // H: valid alias scopes still cannot authorize unrelated project files.
-test('out-of-scope writes from an internal alias are audited and remain visible to final diff review',async t=>{
+test('out-of-scope pre-existing writes from an internal alias remain hard-boundary',async t=>{
  const r=arig(t,{git:true,nodes:[node('writer',{scopes:['alias/f.txt']})],setup:cwd=>{mkdirSync(join(cwd,'real'));symlinkSync('real',join(cwd,'alias'));},
   onNode:(_goal,cwd)=>{writeFileSync(join(cwd,'alias','f.txt'),'allowed');writeFileSync(join(cwd,'input.txt'),'not allowed');}});
  const before=head(r.cwd),{id,done}=r.run();await done;
- assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(head(r.cwd),before);assert.equal(r.payload(id).commit,null);
- assert.deepEqual(r.events(id,'scope_audit')[0].files,[{path:'input.txt',change:'modified'}]);
- assert.equal(r.calls.filter(c=>c.role==='final').length,1);assert.equal(r.statuses(id).writer,'COMPLETED');
+ assert.equal(r.store.get(id)!.status,'BLOCKED',r.payload(id).error);assert.equal(head(r.cwd),before);assert.equal(r.payload(id).commit,undefined);
+ assert.equal(r.events(id,'preexisting_change_conflict').length,1);
+ assert.equal(r.calls.filter(c=>c.role==='final').length,0);assert.equal(r.statuses(id).writer,'RUNNING');
 });
 
 test('symlink retargeted while preparing tools is rejected before agent dispatch',async t=>{
