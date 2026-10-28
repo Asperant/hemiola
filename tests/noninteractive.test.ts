@@ -140,6 +140,23 @@ test('N11 discover(): off skips the check, warn records it, enforce makes a defi
  void classifyError;
 });
 
+test('N11b Codex discovery keeps only visible CLI catalog entries and records GPT-5.6 metadata/effort levels',async t=>{
+ const d=realpathSync(mkdtempSync(join(tmpdir(),'orchestrator-codex-catalog-')));t.after(()=>rmSync(d,{recursive:true,force:true}));
+ const cli=fakeCli(d,'codex-catalog',{version:'codex-cli 0.163.0',help:fx('codex.help.txt'),execHelp:fx('codex.exec.help.txt')});
+ writeFileSync(join(d,'models_cache.json'),JSON.stringify({fetched_at:new Date().toISOString(),models:[
+  {slug:'gpt-5.6-sol',description:'Older generation workhorse model.',visibility:'list',priority:6,supported_reasoning_levels:[{effort:'low'},{effort:'medium'},{effort:'high'},{effort:'max'}]},
+  {slug:'gpt-5.6-terra',description:'Older balanced model for straightforward work.',visibility:'list',priority:8,supported_reasoning_levels:[{effort:'low'},{effort:'medium'},{effort:'high'}]},
+  {slug:'gpt-5.6-luna',description:'Older fast and efficient model.',visibility:'list',priority:9,supported_reasoning_levels:[{effort:'low'},{effort:'medium'}]},
+  {slug:'gpt-5.6-hidden',description:'hidden',visibility:'hide',priority:10,supported_reasoning_levels:[{effort:'high'}]}
+ ]}));
+ const previous=process.env.CODEX_HOME;process.env.CODEX_HOME=d;
+ try{const cap=await discover('codex',cli);assert.deepEqual(cap.models,['gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna']);
+  assert.deepEqual(cap.metadata?.['gpt-5.6-sol'],{description:'Older generation workhorse model.',efforts:['low','medium','high'],priority:6});
+  assert.deepEqual(cap.metadata?.['gpt-5.6-terra'],{description:'Older balanced model for straightforward work.',efforts:['low','medium','high'],priority:8});
+  assert.deepEqual(cap.metadata?.['gpt-5.6-luna'],{description:'Older fast and efficient model.',efforts:['low','medium'],priority:9});
+ }finally{if(previous===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=previous;}
+});
+
 // ---- progress classification
 const collect=(provider:'claude'|'codex'|'antigravity',clock={t:0})=>{const out:any[]=[];const tr=createProgressTracker(provider,m=>out.push(m),()=>clock.t);return {out,tr,clock};};
 test('N12 Claude progress: deltas, messages and tool boundaries count; open tools are tracked by id; stderr and unparsable stdout are evidence only; API retries count only a few times in a row',()=>{

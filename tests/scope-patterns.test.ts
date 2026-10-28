@@ -118,6 +118,12 @@ test('ledger authorization uses the same pattern semantics as scheduling claims'
  assert.deepEqual(report.accepted.map(c=>c.path),['.coverage','.coverage.h.1','src/examplepkg/a/__pycache__/m.pyc']);
  assert.deepEqual(report.violations.map(v=>[v.path,v.reason]).sort(),[['coverage.xml','outside_all_claims'],['src/other/__pycache__/m.pyc','outside_all_claims'],['src/examplepkg/a/m.py','outside_all_claims']]);
 });
+test('disposable scratch is outside the project ledger while unclaimed project build output still violates scope',t=>{
+ const root=tmp(t,'scope-scratch-');const claim=canonicalClaim(root,'src/compare.ts');const active=[{key:'comparison',write:true,claims:[claim],startedAt:0}];
+ const scratch=new Ledger({}).settle({},active,'comparison');assert.equal(scratch.violations.length,0,'outside-project scratch is not a project artifact');
+ const claimed=new Ledger({}).settle({'src/compare.ts':'ok'},active,'comparison');assert.deepEqual(claimed.accepted.map(x=>x.path),['src/compare.ts']);
+ const stray=new Ledger({}).settle({'src/.build/foo.js':'generated'},active,'comparison');assert.deepEqual(stray.violations.map(x=>[x.path,x.reason]),[['src/.build/foo.js','outside_all_claims']]);
+});
 test('overlapping pattern writers are ambiguous owners; disjoint pattern writers own their own files',t=>{
  const root=tmp(t,'scope-owner-');
  const a=canonicalClaim(root,'src/a*/f.txt'),b=canonicalClaim(root,'src/b*/f.txt'),c=canonicalClaim(root,'src/*b/f.txt');

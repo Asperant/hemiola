@@ -147,6 +147,7 @@ export async function verifyAgentSandbox(exp:{supervisorPid:number;executable:st
  }
  for(const x of p.readOnly)need(x,m=>m.ro,'a read-only allow-list mount');
  for(const x of p.system)need(x,m=>m.ro,'a read-only system mount');
+ if(p.scratch)need(p.scratch.guest,m=>!m.ro,'the disposable scratch mount');
  for(const d of p.deny)if(mounts.has(d))throw fail(`the denied location ${d} is mounted inside the worker`);
  return {workerPid,...pidInfo};
 }

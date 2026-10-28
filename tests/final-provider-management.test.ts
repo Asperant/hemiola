@@ -59,7 +59,7 @@ test('F5 geçici kota tükenmesi ile kullanıcı kapatması panelde/raporda AYRI
 });
 test('F6 ücretli API\'ye geçilmez: provider worker süreci agentEnv() (= subscriptionEnv + cache bastırma) ile başlar (API anahtarı/uç nokta yok) ve ortam gerçekten temizlenir',async()=>{
  const {readFileSync}=await import('node:fs');const {agentEnv}=await import('../src/security.js');
- const client=readFileSync(new URL('../../src/claw/claw-client.ts',import.meta.url),'utf8');assert.match(client,/env:agentEnv\(\)/,'the worker is forked with the filtered environment');
+ const client=readFileSync(new URL('../../src/claw/claw-client.ts',import.meta.url),'utf8');assert.match(client,/const callEnv=.*agentEnv\(\).*ORCHESTRATOR_SCRATCH/s,'the worker environment starts from the filtered allow-list and carries only the per-call scratch path');assert.match(client,/env:callEnv\(\)/,'the plain worker is forked with the filtered per-call environment');
  const keep={...process.env};Object.assign(process.env,{ANTHROPIC_API_KEY:'sk-x',OPENAI_API_KEY:'sk-y',ANTHROPIC_BASE_URL:'http://x',CLAUDE_CODE_USE_BEDROCK:'1'});
  try{const env=agentEnv();for(const k of ['ANTHROPIC_API_KEY','OPENAI_API_KEY','ANTHROPIC_BASE_URL','CLAUDE_CODE_USE_BEDROCK'])assert.ok(!(k in env),k+' must not reach a provider process');}
  finally{for(const k of ['ANTHROPIC_API_KEY','OPENAI_API_KEY','ANTHROPIC_BASE_URL','CLAUDE_CODE_USE_BEDROCK'])delete process.env[k];Object.assign(process.env,keep);}

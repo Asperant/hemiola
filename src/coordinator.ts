@@ -1,6 +1,7 @@
 import {join,relative,normalize,sep,isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {realpathSync,rmSync} from 'node:fs';
+import {chmodSync,mkdtempSync,realpathSync,rmSync,readdirSync,lstatSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {watchdogContainmentProblem,agentSandboxProblem,type Config} from '../config/schema.js';
 import {SandboxError} from './sandbox/bwrap.js';
@@ -68,10 +69,31 @@ export function failureFactsOf(i:{timedOut:boolean;error:string;pfail:string;kin
 export class ControlStop extends Deferred{}
 function projectRoot(cwd:string){try{return realpathSync(execFileSync('git',['rev-parse','--show-toplevel'],{cwd,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());}catch{return realpathSync(cwd);}}
 const ADAPTIVE_NODE_HEAD=`You are one of several parallel agents; the orchestrator assigned you ONE subtask. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. Do not delegate additional agents. Inspect current files and diff before continuing.
+Disposable compile/test/build outputs MUST go under the directory named by $ORCHESTRATOR_SCRATCH. Keep real project artifacts only inside your assigned claim scopes; scratch contents are temporary and are never deliverables. Never use scratch to hide a required artifact.
 Efficiency rules (soft guidance; they never justify skipping a test, a check or an analysis your subtask truly needs): stay inside your own scope; do not read other agents' unfinished files or list directories repeatedly; decide from the subtask and acceptance criterion instead of running one-off exploratory scripts (for example python -c / node -e experiments) — use real tests for verification; keep command output short (tail or grep it); do not repeat a successful check.
 Other agents may be working in the same directory at the same time on OTHER files: touch nothing outside your scopes, and do not create or delete files outside them (including caches, logs and temp files). If you discover that ADDITIONAL work is required beyond this subtask (a new analysis, a fix, an extra test), do NOT do it: finish your own subtask and append at the very end of your answer a block \`ORCHESTRATOR_EXPANSION\` followed by JSON {"reason":"why","nodes":[{"key":"short-key","goal":"concrete goal","dependsOn":[],"scopes":["relative/path"],"readOnly":false,"acceptance":"..."}]}; the orchestrator validates it and may schedule it. Omit the block when nothing extra is needed.
 Defects in files you do NOT own: if running your own tests or checks shows that a file outside your scopes is defective, do NOT edit it (a write outside your scopes stops the whole task) and do not work around it in your own files. Finish and save your own files, then end your answer with exactly one line \`REPAIR_REQUEST: {"files":["relative/path/of/the/defective/file"],"problem":"what fails, with the failing assertion or error"}\` (at most 5 existing files, plain paths). The orchestrator schedules a repair task for exactly those files and then runs the requesting node again (a repair task itself is completed, not run again); only a requesting node reruns its tests afterwards. Put new files only inside your assigned scopes (check the directory name: for example \`tests/\`, not \`test/\`).
 Return a factual result and the tests you actually ran; final formatting is handled later.`;
+const SCRATCH_MAX_FILES=512;
+const SCRATCH_MAX_BYTES=64*1024*1024;
+function scratchUsage(root:string):{ok:boolean;files:number;bytes:number;reason?:string}{
+ let files=0,bytes=0;
+ const walk=(dir:string):string|undefined=>{
+  let entries;try{entries=readdirSync(dir,{withFileTypes:true});}catch{return 'scratch directory could not be inspected';}
+  for(const e of entries){const p=join(dir,e.name);let st;try{st=lstatSync(p);}catch{return 'scratch entry could not be inspected';}
+   if(st.isSymbolicLink())return `scratch symlink rejected: ${e.name}`;
+   if(st.isDirectory()){const r=walk(p);if(r)return r;continue;}
+   if(!st.isFile())return `scratch special file rejected: ${e.name}`;
+   files++;bytes+=Number(st.size);if(files>SCRATCH_MAX_FILES||bytes>SCRATCH_MAX_BYTES)return 'scratch size limit exceeded';
+  }
+  return undefined;
+ };
+ const reason=walk(root);return {ok:!reason,files,bytes,...(reason?{reason}:{})};
+}
+function freshScratch(taskId:string,node:string):string{
+ const safe=(node||'call').replace(/[^A-Za-z0-9._-]/g,'_').slice(0,32);
+ const dir=mkdtempSync(join(tmpdir(),`orchestrator-scratch-${taskId.slice(0,8)}-${safe}-`));chmodSync(dir,0o700);return dir;
+}
 /** Final-prompt view of the verification results (adaptive mode): a passing check keeps only its tail (the summary line), a failing one keeps enough output to explain the failure. Stored results are untouched. */
 export function compactChecks(results:any):any{
  if(!Array.isArray(results))return results;
@@ -272,7 +294,7 @@ export class Coordinator {
  nodePrompt(task:Task,node:any,nodes:any[],toolNotes:string,adaptive=false):string{
   const lastHandoff=this.store.db.prepare('SELECT payload FROM handoffs WHERE task_id=? ORDER BY id DESC LIMIT 1').get(task.id) as any;const history=lastHandoff?JSON.parse(lastHandoff.payload):null;
   if(adaptive)return this.adaptiveNodePrompt(task,node,nodes,toolNotes,history);
-  const base=`Work in the actual cwd ${task.cwd}. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. ${node.readOnly?'Read-only task; do not modify files.':'Write only inside scopes: '+JSON.stringify(node.scopes)}. Do not delegate additional agents. Inspect current files and diff before continuing. Original user request:\n${task.prompt}\nSubtask:\n${node.goal}\nCompleted prerequisite results:\n${JSON.stringify(nodes.filter(n=>node.dependsOn.includes(n.key)).map(n=>({key:n.key,result:n.result})))}\nProject memory:\n${this.memory.retrieve(task.cwd,task.prompt+' '+node.goal)}\nHandoff context:\n${JSON.stringify(history||null)}\nReturn a factual result and actual tests; final formatting is handled later.${toolNotes}`;
+  const base=`Work in the actual cwd ${task.cwd}. No worktree, sandbox, remote push, PR, publish or commit. Never change provider credentials/security settings. Respect user preexisting changes. Disposable compile/test/build outputs MUST go under $ORCHESTRATOR_SCRATCH; real project artifacts must stay inside the assigned claim scopes, and scratch contents are never deliverables. ${node.readOnly?'Read-only task; do not modify files.':'Write only inside scopes: '+JSON.stringify(node.scopes)}. Do not delegate additional agents. Inspect current files and diff before continuing. Original user request:\n${task.prompt}\nSubtask:\n${node.goal}\nCompleted prerequisite results:\n${JSON.stringify(nodes.filter(n=>node.dependsOn.includes(n.key)).map(n=>({key:n.key,result:n.result})))}\nProject memory:\n${this.memory.retrieve(task.cwd,task.prompt+' '+node.goal)}\nHandoff context:\n${JSON.stringify(history||null)}\nReturn a factual result and actual tests; final formatting is handled later.${toolNotes}`;
   return base;
  }
 
@@ -504,7 +526,7 @@ export class Coordinator {
      reason:sel.reason,uncertainty:sel.uncertainty,alternatives:sel.alternatives,providersRejected:rejected,leader:leaderNote??null,
      quota:{provider:call.provider,scope:{key:chosen.scope.key,group:chosen.scope.group,verified:chosen.scope.verified,reason:chosen.scope.reason},source:chosen.verdict.source,observedRemainingPercent:chosen.verdict.remaining,fetchedAt:chosen.verdict.fetchedAt,ageMs:chosen.verdict.ageMs,localEstimatePercent:chosen.verdict.estimate,localReservedPercent:chosen.verdict.reserved,projectedPercent:chosen.verdict.projected,stopPercent:this.config.quotaStopPercent,weeklyStopPercent:this.config.quotaWeeklyStopPercent,windows:{five_hour:win(before.five_hour),seven_day:win(before.seven_day)}}});
    const invocationStarted=Date.now();let finished=false;const finishCall=(status:'completed'|'failed')=>{if(finished)return;finished=true;this.guard.finish(reservation!.id,Date.now(),status);};
-   let sendPrompt=prompt;let staged=false;let attemptNo=node?.attempts??1;let skipped=false;
+   let sendPrompt=prompt;let staged=false;let attemptNo=node?.attempts??1;let skipped=false;let scratchDir:string|undefined;
    if(planningCall){attemptNo=this.planningState(task).attempts.length+1;staged=this.planningStaged(task);if(opts.promptFor)sendPrompt=opts.promptFor(staged)+planSuffix;}
    // Non-interactive result contract: a per-call secret the model can use to say "I need the user" (see providers/interaction.ts). New nonce for every attempt.
    const nonce=this.config.resultContract==='on'?makeNonce():null;if(nonce)sendPrompt+=contractPrompt(nonce);
@@ -517,7 +539,9 @@ export class Coordinator {
     opts.beforeCall?.();
     this.calls.set(callId,active);this.startStopWatch();
     dispatched=true;this.store.event(task.id,'provider_call_started',{callId,node:active.node,role,provider:call.provider,model:call.model||null,effort:call.effort||null,attempt:attemptNo,staged,startedAt:invocationStarted,deadlineAt:active.deadlineAt,timeoutMs,resumedSession:!!(node&&priorProvider===chosen.provider&&priorSession)});
-    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,signal:active.ac.signal,readOnly:node?node.readOnly===true:true/* planner and reporter never write */,inactivityMs:this.config.providerInactivityMs[call.provider]??0,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId,node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
+    scratchDir=freshScratch(task.id,active.node);
+    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,scratchDir,signal:active.ac.signal,readOnly:node?node.readOnly===true:true/* planner and reporter never write */,inactivityMs:this.config.providerInactivityMs[call.provider]??0,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId,node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
+    const scratch=scratchUsage(scratchDir);if(!scratch.ok)throw new SandboxError(`Disposable scratch output rejected: ${scratch.reason}`,'scratch-limit');
     if(planningCall)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:'completed'});
     if(this.adaptive)this.pcap.onSuccess(chosen.provider);finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
@@ -612,7 +636,7 @@ export class Coordinator {
      if(planningCall)planSuffix+=`\nA previous planning attempt (${chosen.provider}/${call.model||'default'}) ended without a usable plan: ${error.slice(0,300)}\nDo not repeat broad exploration: plan from the governing documents the request names and a few targeted reads, and answer as soon as the plan is sound.`;
      else prompt+='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);}
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
-   }finally{this.calls.delete(callId);if(budgetHeld&&!dispatched)budget.release(callId,'not dispatched');if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));opts.onReleased?.();}
+   }finally{if(scratchDir)try{rmSync(scratchDir,{recursive:true,force:true});}catch{/* cleanup failure is handled by the next bounded filesystem audit */}this.calls.delete(callId);if(budgetHeld&&!dispatched)budget.release(callId,'not dispatched');if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));opts.onReleased?.();}
   }
   if(transientError)throw new Error(transientError);
   // Every provider that was tried refused for a login/subscription reason: waiting for quota can never fix that. Tell the user instead.

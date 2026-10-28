@@ -9,7 +9,7 @@ import {chmodSync,existsSync,mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileS
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {planAgentMounts,buildAgentBwrapArgs,agentSandboxEnv,deriveAgentProfile,findGitPaths,AGENT_BIN_DIR,type AgentProfile} from '../src/sandbox/agent.js';
+import {planAgentMounts,buildAgentBwrapArgs,agentSandboxEnv,deriveAgentProfile,findGitPaths,AGENT_BIN_DIR,AGENT_SCRATCH_PATH,type AgentProfile} from '../src/sandbox/agent.js';
 import {PROVIDER_POLICY,policyFor} from '../src/sandbox/provider-policy.js';
 import {SENSITIVE_HOME_RELATIVE} from '../src/sandbox/sensitive.js';
 import {SandboxError} from '../src/sandbox/bwrap.js';
@@ -46,6 +46,15 @@ test('AP2 bwrap arguments: confinement flags present, network deliberately share
  const r=buildAgentBwrapArgs({...base(),access:'read',overlays:[]});assert.ok(r.join(' ').includes('--ro-bind /h/u/proj /h/u/proj'));assert.ok(!r.join(' ').includes('--bind /h/u/proj'));
  // task directory below the repository root: root read-only, only cwd writable
  const sub=planAgentMounts({...base(),cwd:'/h/u/proj/sub',overlays:[]});assert.deepEqual(sub.find(x=>x.path==='/h/u/proj'),{path:'/h/u/proj',mode:'ro'});assert.deepEqual(sub.find(x=>x.path==='/h/u/proj/sub'),{path:'/h/u/proj/sub',mode:'rw'});
+});
+test('AP2b each call scratch is a private rw mount outside project claims and is exposed only through ORCHESTRATOR_SCRATCH',t=>{
+ const b=base();const scratch=mkdtempSync(join(tmpdir(),'orchestrator-agent-scratch-'));chmodSync(scratch,0o700);t.after(()=>rmSync(scratch,{recursive:true,force:true}));
+ const p={...b,scratch:{host:scratch,guest:AGENT_SCRATCH_PATH}};const mounts=planAgentMounts(p);assert.deepEqual(mounts.find(m=>m.path===AGENT_SCRATCH_PATH),{path:AGENT_SCRATCH_PATH,mode:'rw',source:scratch});
+ assert.equal(agentSandboxEnv({},p).ORCHESTRATOR_SCRATCH,AGENT_SCRATCH_PATH);assert.ok(buildAgentBwrapArgs(p).includes('--bind'));assert.ok(!mounts.some(m=>m.path===scratch));
+ const link=join(tmpdir(),'orchestrator-agent-scratch-link-'+process.pid);try{symlinkSync(scratch,link);assert.throws(()=>planAgentMounts({...b,scratch:{host:link,guest:AGENT_SCRATCH_PATH}}),(e:any)=>e instanceof SandboxError&&e.code==='scratch');}finally{try{rmSync(link,{force:true});}catch{}}
+ assert.throws(()=>planAgentMounts({...b,scratch:{host:scratch,guest:'/h/u/.ssh'}}),(e:any)=>e instanceof SandboxError&&e.code==='scratch');
+ const other=mkdtempSync(join(tmpdir(),'orchestrator-agent-other-project-'));const nested=join(other,'scratch');mkdirSync(join(other,'.git'));mkdirSync(nested);chmodSync(nested,0o700);t.after(()=>rmSync(other,{recursive:true,force:true}));
+ assert.throws(()=>planAgentMounts({...b,scratch:{host:nested,guest:AGENT_SCRATCH_PATH}}),(e:any)=>e instanceof SandboxError&&e.code==='scratch');
 });
 test('AP3 ADVERSARIAL profile: a project that contains the hidden home or the orchestrator data directory is refused',()=>{
  const b=base();

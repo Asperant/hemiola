@@ -11,7 +11,7 @@
 // What it does NOT do (stated in docs/provider-sandbox.md): isolate the NETWORK (providers need it), hide mounted credentials from the agent, restrict writes INSIDE
 // the task directory to the node's scopes (that stays the ledger's job), or protect against kernel/bwrap vulnerabilities.
 import {existsSync,lstatSync,readFileSync,readdirSync,realpathSync,statSync} from 'node:fs';
-import {homedir,userInfo} from 'node:os';
+import {homedir,tmpdir,userInfo} from 'node:os';
 import {basename,delimiter,dirname,isAbsolute,join,resolve} from 'node:path';
 import {PRIVATE_TMPFS,RESERVED,SandboxError,depth,fail,sandboxEnv,shape,uniq,within} from './bwrap.js';
 import {resolveTrustedBwrap,type TrustedExecutable} from './trust.js';
@@ -37,8 +37,10 @@ export type AgentProfile={
  /** read-only re-binds on top of writable areas: `.git` and nested `.git`, provider program directories inside writable state */overlays:string[];
  /** `name -> absolute program` links created under {@link AGENT_BIN_DIR}, the only provider-specific PATH entry */bins:{name:string;target:string}[];
  /** no bind may equal or contain one of these (descendants are explicit, reviewed re-exposures) */deny:string[];
+ /** one disposable, per-call directory outside the project; never part of project manifests or ownership */scratch?:{host:string;guest:string};
 };
 export const AGENT_BIN_DIR='/opt/orchestrator/bin';
+export const AGENT_SCRATCH_PATH='/orchestrator-scratch';
 /** Bound on the directories scanned for nested `.git` entries; a larger tree is refused instead of being only partly protected. */
 export const MAX_GIT_SCAN_DIRS=20000;
 const NAME_OK=/^[a-z0-9][a-z0-9._-]{0,40}$/;
@@ -50,6 +52,7 @@ export function planAgentMounts(p:AgentProfile):AgentMount[]{
  if(p.access!=='read'&&p.access!=='write')fail('access','unknown access mode');
  const system=p.system.map((x,i)=>shape(x,`system[${i}]`)),ro=p.readOnly.map((x,i)=>shape(x,`readOnly[${i}]`)),deny=p.deny.map((x,i)=>shape(x,`deny[${i}]`));
  const state=p.state.map((s,i)=>({path:shape(s.path,`provider state[${i}]`),mode:s.mode,...(s.source!==undefined?{source:shape(s.source,`provider state source[${i}]`)}:{})})),over=p.overlays.map((x,i)=>shape(x,`overlay[${i}]`));
+ const scratch=p.scratch?{host:shape(p.scratch.host,'scratch host'),guest:shape(p.scratch.guest,'scratch guest')}:undefined;
  for(const l of p.symlinks){shape(l.link,'symlink');if(typeof l.target!=='string'||!l.target||/[\u0000-\u001f\u007f]/.test(l.target))fail('path',`symlink target for ${l.link} is invalid`);}
  for(const b of p.bins){if(!NAME_OK.test(b.name))fail('bin',`program link name ${JSON.stringify(b.name)} is not allowed`);shape(b.target,`program ${b.name}`);}
  if(!within(cwd,project))fail('cwd',`the working directory ${cwd} is outside the project ${project}`);
@@ -58,6 +61,20 @@ export function planAgentMounts(p:AgentProfile):AgentMount[]{
  const writable=p.access==='write';
  const projectMode:'ro'|'rw'=writable&&cwd===project?'rw':'ro';
  const binds:AgentMount[]=[{path:project,mode:projectMode}];
+ if(scratch){
+  const temp=realpathSync(tmpdir());let source='';let original;try{original=lstatSync(scratch.host);source=realpathSync(scratch.host);}catch{fail('scratch','the scratch directory cannot be resolved');}
+  if(original!.isSymbolicLink())fail('scratch','the scratch path must not be a symbolic link');
+  let st;try{st=lstatSync(source);}catch{fail('scratch','the scratch directory cannot be inspected');}
+  if(!st!.isDirectory()||st!.isSymbolicLink())fail('scratch','the scratch path must be a real directory');
+  if(st!.uid!==(typeof process.getuid==='function'?process.getuid():userInfo().uid)||(Number(st!.mode)&0o077)!==0)fail('scratch','the scratch directory must be private to the current user');
+  if(!within(source,temp)||source===temp)fail('scratch','the scratch directory must be a child of the system temporary directory');
+ for(let d=source;;d=dirname(d)){if(existsSync(join(d,'.git')))fail('scratch','the scratch directory may not be inside a Git project');if(d===temp||dirname(d)===d)break;}
+  const deniedData=p.deny.find(x=>x.includes('ai-orchestrator'))??'';
+  if(within(project,source)||within(source,project)||(deniedData&&(within(deniedData,source)||within(source,deniedData))))fail('scratch','the scratch directory may not overlap the project or orchestrator data');
+  if(scratch.guest===project||within(project,scratch.guest)||within(scratch.guest,project))fail('scratch','the scratch mount may not overlap the project');
+  if(within(scratch.guest,home)||within(home,scratch.guest)||p.state.some(s=>within(scratch.guest,s.path)||within(s.path,scratch.guest))||p.deny.some(d=>within(scratch.guest,d)||within(d,scratch.guest)))fail('scratch','the scratch mount may not overlap hidden, credential or denied paths');
+  binds.push({path:scratch.guest,mode:'rw',source});
+ }
  if(writable&&cwd!==project)binds.push({path:cwd,mode:'rw'});
  for(const x of ro)binds.push({path:x,mode:'ro'});
  for(const s of state)binds.push({path:s.path,mode:s.mode});
@@ -94,9 +111,10 @@ export function planAgentMounts(p:AgentProfile):AgentMount[]{
  for(const o of over)if(!rw.some(r=>within(o,r)))fail('overlay',`read-only overlay ${o} is not inside a writable mount`);
  // every program link must resolve into something that is mounted
  for(const b of p.bins){const mounted=[...modes.keys(),...system].some(m=>within(b.target,m));if(!mounted)fail('bin-unmounted',`program ${b.name} (${b.target}) is not inside any mounted path`);}
- const sources=new Map(state.filter(x=>x.source!==undefined).map(x=>[x.path,x.source!] as const));
+ const sources=new Map(state.filter(x=>x.source!==undefined).map(x=>[x.path,x.source!] as const));if(scratch)sources.set(scratch.guest,realpathSync(scratch.host));
  return [...modes.entries()].map(([path,mode])=>({path,mode,...(sources.has(path)?{source:sources.get(path)!}:{})})).sort((a,b)=>depth(a.path)-depth(b.path)||(a.path<b.path?-1:a.path>b.path?1:a.mode.localeCompare(b.mode)));
 }
+
 /** The bwrap argv (without the executable). Mount order matters (later mounts overlay earlier ones): namespaces/caps, system, /proc /dev, private tmpfs, tmpfs HOME, program links, binds shallow-to-deep. The network namespace is intentionally NOT unshared. */
 export function buildAgentBwrapArgs(p:AgentProfile):string[]{
  const mounts=planAgentMounts(p);
@@ -116,6 +134,7 @@ export function agentSandboxEnv(base:NodeJS.ProcessEnv,p:AgentProfile):NodeJS.Pr
  const env=sandboxEnv(base,p.home);
  const nodeBin=dirname(p.node);
  env.PATH=[...(p.bins.length?[AGENT_BIN_DIR]:[]),nodeBin,'/usr/local/bin','/usr/bin','/bin'].filter((x,i,a)=>a.indexOf(x)===i).join(delimiter);
+ if(p.scratch)env.ORCHESTRATOR_SCRATCH=p.scratch.guest;
  return env;
 }
 
@@ -211,7 +230,7 @@ function dedicatedSource(home:string,spec:{rel:string;source?:string;requiredFil
 }
 
 /** Profile for one provider call. Throws SandboxError (code names the reason) for anything it cannot place safely; never returns a weaker profile. */
-export function deriveAgentProfile(input:{cwd:string;entry:string;provider:string;readOnly:boolean;/** only scripts/antigravity-login.mjs: the dedicated login file may not exist yet */loginSetup?:boolean},settings:SandboxSettings,baseEnv:NodeJS.ProcessEnv=process.env):AgentProfile{
+export function deriveAgentProfile(input:{cwd:string;entry:string;provider:string;readOnly:boolean;scratchDir?:string;/** only scripts/antigravity-login.mjs: the dedicated login file may not exist yet */loginSetup?:boolean},settings:SandboxSettings,baseEnv:NodeJS.ProcessEnv=process.env):AgentProfile{
  const policy=policyFor(input.provider);
  if(!policy)throw new SandboxError(`Sandbox profile refused (provider-policy): no reviewed sandbox policy exists for provider ${JSON.stringify(input.provider)}; the worker was not started`,'provider-policy');
  const home=canon(settings.home??homedir(),'home directory');
@@ -254,12 +273,12 @@ export function deriveAgentProfile(input:{cwd:string;entry:string;provider:strin
  if(writable){const gits=findGitPaths(cwd);overlays.push(...gits);for(const g of gits)if(lstatSync(g).isFile())overlays.push(...gitFileTargets(g,cwd));}
  const bins=[{name:prog.name,target:prog.real}];
  const access:'read'|'write'=writable?'write':'read';
- const profile:AgentProfile={kind:'agent',provider:input.provider,access,home,project,cwd,node,entry,system,symlinks,readOnly:[...new Set(readOnly.filter(x=>!system.some(s=>within(x,s))))],state,overlays:[...new Set(overlays)],bins,deny:[dataDir,join(home,AUTH_ROOT_REL)]};
+ const profile:AgentProfile={kind:'agent',provider:input.provider,access,home,project,cwd,node,entry,system,symlinks,readOnly:[...new Set(readOnly.filter(x=>!system.some(s=>within(x,s))))],state,overlays:[...new Set(overlays)],bins,deny:[dataDir,join(home,AUTH_ROOT_REL)],...(input.scratchDir?{scratch:{host:input.scratchDir,guest:AGENT_SCRATCH_PATH}}:{})};
  planAgentMounts(profile);// validates now: a refused profile never reaches a spawn
  return profile;
 }
 /** Everything needed to start the worker inside bwrap for one provider call. The trusted bwrap is decided first, by the shared resolver. */
-export function agentLaunch(input:{cwd:string;entry:string;provider:string;readOnly:boolean;loginSetup?:boolean},settings:SandboxSettings,baseEnv:NodeJS.ProcessEnv):AgentLaunch{
+export function agentLaunch(input:{cwd:string;entry:string;provider:string;readOnly:boolean;scratchDir?:string;loginSetup?:boolean},settings:SandboxSettings,baseEnv:NodeJS.ProcessEnv):AgentLaunch{
  const executable=resolveTrustedBwrap(settings.bwrapPath,{owners:settings.testing?.trustedOwners,fs:settings.testing?.trustFs});
  const profile=deriveAgentProfile(input,settings,baseEnv);
  const args=buildAgentBwrapArgs(profile);
