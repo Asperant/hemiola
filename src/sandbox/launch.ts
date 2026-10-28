@@ -20,6 +20,8 @@ export type SandboxSettings=Supervision&{
  /** Pinned absolute path of bwrap (default /usr/bin/bwrap). Never looked up through PATH; must pass the trust checks in trust.ts. */
  bwrapPath?:string;
  home?:string;node?:string;
+ /** Internal task-workspace exception. Only this private subtree may live below dataDir. */
+ workspaceRoot?:string;
  /** TEST SEAMS ONLY. They are not part of the configuration schema and nothing in the service sets them. They let tests exercise broken or weakened launches without a privileged binary. */
  testing?:{trustedOwners?:number[];trustFs?:TrustFs;mutateArgs?:(args:string[])=>string[];/** agent sandbox only: where the provider command is found (a fake provider in tests) */resolveBinary?:(provider:string)=>string|null};
 };
@@ -44,7 +46,9 @@ export function deriveReadOnlyProfile(input:{cwd:string;entry:string},settings:S
  const home=canon(settings.home??homedir(),'home directory');
  const dataDir=existsSync(settings.dataDir)?realpathSync(settings.dataDir):resolve(settings.dataDir);
  const cwd=canon(input.cwd,'working directory'),project=resolveProjectRoot(cwd);
- if(within(project,dataDir))throw new SandboxError(`Sandbox profile refused (data-dir): the project ${project} lies inside the orchestrator data directory`,'data-dir');
+ const workspaceRoot=settings.workspaceRoot?canon(settings.workspaceRoot,'task workspace root'):null;
+ if(workspaceRoot&&!within(workspaceRoot,dataDir))throw new SandboxError(`Sandbox profile refused (workspace-root): ${workspaceRoot} is outside the orchestrator data directory`,'workspace-root');
+ if(within(project,dataDir)&&!(workspaceRoot&&within(project,workspaceRoot)))throw new SandboxError(`Sandbox profile refused (data-dir): the project ${project} lies inside the orchestrator data directory`,'data-dir');
  const node=canon(settings.node??process.execPath,'node binary'),entry=canon(input.entry,'worker entry');
  const {system,symlinks}=systemLayout();
  const readOnly:string[]=[];
@@ -61,7 +65,7 @@ export function deriveReadOnlyProfile(input:{cwd:string;entry:string},settings:S
  }
  // paths already covered by a system mount are not bound twice
  const covered=(p:string)=>system.some(s=>within(p,s));
- return {home,project,cwd,node,entry,system,symlinks,readOnly:[...new Set(readOnly.filter(p=>!covered(p)))],writable:[],deny:[dataDir]};
+ return {home,project,cwd,node,entry,system,symlinks,readOnly:[...new Set(readOnly.filter(p=>!covered(p)))],writable:[],deny:[dataDir],...(workspaceRoot?{workspaceRoot}:{})};
 }
 
 /** Everything needed to start the worker inside bwrap. Pure given its inputs except for the path canonicalization above. */

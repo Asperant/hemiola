@@ -4,7 +4,7 @@ Personal Linux CLI/service orchestration using pinned Claw 7.12.0 sessions, Clau
 
 ## Active flow
 
-`src/cli.ts` submits the prompt and actual cwd to `src/queue/task-store.ts`. `src/service.ts` owns the durable worker loop. `src/coordinator.ts` plans a DAG, selects providers, obtains project locks, schedules independent nodes, checkpoints results, runs verification, commits eligible task changes locally and produces the requested final response. Unknown quota remains distinct from exhausted quota. Waiting tasks remain durable.
+`src/cli.ts` submits the prompt and canonical cwd to `src/queue/task-store.ts`. `src/service.ts` owns the durable worker loop. `src/coordinator.ts` creates one private task workspace, plans a DAG, selects providers, obtains project locks, schedules independent nodes, checkpoints results, runs verification inside that workspace, merges only the validated claim-authorized diff into the canonical repo, commits locally and produces the requested final response. Unknown quota remains distinct from exhausted quota. Waiting tasks remain durable.
 
 | Area | Files | Responsibility |
 | --- | --- | --- |

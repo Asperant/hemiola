@@ -26,6 +26,8 @@ export type SandboxProfile={
  writable:string[];
  /** No bind may equal or contain one of these (descendants are allowed: they are explicit, reviewed re-exposures). */
  deny:string[];
+ /** Explicit task workspace whose mounted subtree may be below a denied orchestrator data directory. */
+ workspaceRoot?:string;
 };
 
 /** Private scratch tmpfs mounts, created before anything is bound beneath them. */
@@ -67,7 +69,9 @@ export function planMounts(profile:SandboxProfile):Mount[]{
  // Invariant behind "kernel-enforced read-only project": the project and everything above it is never writable, and nothing writable hides inside it.
  for(const w of rw){if(within(w,project)||within(project,w))fail('writable-project',`writable mount ${w} overlaps the project ${project} (writer sandboxing is not part of this phase)`);}
  const hidden=[home,...deny];
- const exposes=(path:string)=>{for(const h of hidden)if(within(h,path))fail('exposes-hidden',`${path} would expose ${h}, which the sandbox hides`);};
+ const workspace=profile.workspaceRoot&&within(profile.project,profile.workspaceRoot)?profile.workspaceRoot:null;
+ if(profile.workspaceRoot&&(!workspace||!deny.some(d=>within(profile.workspaceRoot!,d))))fail('workspace-root',`workspace root ${profile.workspaceRoot} is not a private child of the denied data directory`);
+ const exposes=(path:string)=>{for(const h of hidden)if(within(h,path)&&!(workspace&&within(path,profile.project)))fail('exposes-hidden',`${path} would expose ${h}, which the sandbox hides`);};
  // Binds are applied after the private tmpfs mounts, so they may live under /tmp or /run; they must never replace or shadow a sandbox-owned mount.
  const collides=(path:string,shadowed:readonly string[])=>{for(const r of RESERVED){if(path===r||within(r,path)||((r==='/proc'||r==='/dev')&&within(path,r)))fail('reserved',`${path} collides with the sandbox-owned mount ${r}`);}for(const r of shadowed)if(within(path,r))fail('shadowed',`${path} would be hidden by the private ${r} mount`);};
  const binds:Mount[]=[{path:project,mode:'ro'},...ro.map(p=>({path:p,mode:'ro' as const})),...rw.map(p=>({path:p,mode:'rw' as const}))];

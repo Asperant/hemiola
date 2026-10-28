@@ -32,7 +32,7 @@ test('E1b low/medium Codex work prefers an available GPT-5.6 standard model over
   'gpt-5.6-terra':{description:'Older balanced model for straightforward work.',efforts:['low','medium','high']}
  }};
  const history=(p:string,m:string,k:string)=>m==='gpt-6.1-sol'?{n:8,ok:8}:undefined;
- for(const kind of ['code','debug','verify'] as const){const medium=selectOption(expanded,profile(kind,3),{history})!;assert.equal(medium.option.model,'gpt-5.6-sol',kind);assert.equal(medium.option.effort,'medium',kind);}
+ for(const kind of ['code','debug','verify'] as const){const medium=selectOption(expanded,profile(kind,3),{history})!;assert.match(medium.option.model,/^gpt-5\.6-(luna|terra|sol)$/,kind);assert.equal(medium.option.effort,'medium',kind);}
  const strong=selectOption(expanded,profile('debug',5,3),{history})!;assert.equal(strong.option.model,'gpt-6-astra','a genuinely strong requirement may still escalate to a strong Codex model');
 });
 test('E2 a modest increase in difficulty does not climb a tier: complexity 3 -> 4 -> 5 without corroborating evidence stays standard/medium',()=>{

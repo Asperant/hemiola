@@ -119,7 +119,7 @@ Uygun sağlayıcı yoksa görev `WAITING_FOR_QUOTA` olur; reset veya artan aral�
 
 ## Git ve yetkiler
 
-Ajanlar gerçek proje `cwd`'sinde ve Git worktree olmadan çalışır. Üretimde provider/ajan süreçleri Bubblewrap ile izole edilir (`sandboxMode: "enforce-agents"`, sahip kararıyla kabul edilmiş tasarım; `docs/provider-sandbox.md`): görev dizini yazılabilir, `.git` salt-okunur, HOME boş tmpfs, diğer projeler/`~/.ssh`/orkestratör verisi bağlanmaz, `no_new_privs` ve boş capability kümesi (ajanlar `sudo`/root kazanamaz). Sandbox şema varsayılanı `off`'tur; üretim config'inde açıktır. Ayarlar yalnızca bu oturumlara uygulanır. Codex wrapper `-a never`, SDK `danger-full-access`; Claude/agy gözetimsiz izin seçeneklerini kullanır. API billing anahtarları worker ortamından çıkarılır; mevcut abonelik oturumları kullanılır.
+Ajanlar canonical repo yerine görev başına özel writable task workspace `cwd`'sinde çalışır; planner, writer, repair ve verification aynı workspace'i paylaşır. Başarılı doğrulama sonrası yalnızca claim'lerle yetkilendirilmiş diff canonical repo'ya proje kilidi altında merge edilip yerel commit'e dönüştürülür; fail/timeout/cancel workspace'i atar ve canonical repo'yu değiştirmez. Üretimde provider/ajan süreçleri Bubblewrap ile izole edilir (`sandboxMode: "enforce-agents"`): workspace yazılabilir, `.git` ve orchestrator data deny edilir, HOME boş tmpfs olur, diğer projeler ve `~/.ssh` bağlanmaz.
 
 Aynı deponun alias ve alt klasörleri canonical kök kilidini paylaşır. Dosya kapsamları çakışmayan alt görevler paralel yürür. Batch sonrası değişiklikler kapsam birleşimine karşı doğrulanır. Ajanların bireysel kapsam sahipliği ve haricî insan editörleri OS düzeyinde izole edilmez; tam yetkili çalışma işbirliğine dayanır.
 

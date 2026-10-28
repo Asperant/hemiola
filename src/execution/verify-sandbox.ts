@@ -32,6 +32,8 @@ export type VerifySettings={
  /** per-command deadline */timeoutMs:number;
  /** operator allow-list of extra read-only paths (same sensitivity rules as the provider sandbox) */readOnlyPaths?:string[];
  home?:string;
+ /** Internal task workspace exception: the verified project may be a private child of dataDir. */
+ workspaceRoot?:string;
  /** bytes kept per stream (the tail); default 1 MiB */outputLimit?:number;
  /** SIGTERM -> SIGKILL grace, default 2000 */killGraceMs?:number;
  /** TEST SEAMS ONLY (not in the configuration schema; nothing in the service sets them) */
@@ -80,7 +82,7 @@ export function commandProblem(cmd:unknown,args:unknown,ctx:CommandContext):stri
 
 const canon=(p:string)=>{try{return realpathSync(p);}catch{return null;}};
 const realUserHome=()=>{try{return realpathSync(userInfo().homedir);}catch{return '';}};
-export type VerifyProfile={project:string;cwd:string;home:string;dataDir:string;system:string[];symlinks:{link:string;target:string}[];readOnly:string[];gitPaths:string[]};
+export type VerifyProfile={project:string;cwd:string;home:string;dataDir:string;system:string[];symlinks:{link:string;target:string}[];readOnly:string[];gitPaths:string[];workspaceRoot?:string};
 /** Throws SandboxError (closed) for anything that cannot be placed safely. */
 export function deriveVerifyProfile(cwdIn:string,s:VerifySettings):VerifyProfile{
  const cwd=canon(cwdIn);if(!cwd)throw new SandboxError(`Verification sandbox refused (missing): working directory ${JSON.stringify(cwdIn)} does not exist`,'missing');
@@ -88,7 +90,9 @@ export function deriveVerifyProfile(cwdIn:string,s:VerifySettings):VerifyProfile
  const dataDir=existsSync(s.dataDir)?realpathSync(s.dataDir):resolve(s.dataDir);
  const project=resolveProjectRoot(cwd);
  if(project==='/')throw new SandboxError('Verification sandbox refused (root): the project is the filesystem root','root');
- if(within(project,dataDir))throw new SandboxError(`Verification sandbox refused (data-dir): the project ${project} lies inside the orchestrator data directory`,'data-dir');
+ const workspaceRoot=s.workspaceRoot?resolve(s.workspaceRoot):null;
+ if(workspaceRoot&&!within(workspaceRoot,dataDir))throw new SandboxError(`Verification sandbox refused (workspace-root): ${workspaceRoot} is outside the orchestrator data directory`,'workspace-root');
+ if(within(project,dataDir)&&!(workspaceRoot&&within(project,workspaceRoot)))throw new SandboxError(`Verification sandbox refused (data-dir): the project ${project} lies inside the orchestrator data directory`,'data-dir');
  if(within(home,project))throw new SandboxError(`Verification sandbox refused (exposes-hidden): the project ${project} contains the home directory ${home}, which the sandbox hides`,'exposes-hidden');
  if(within(dataDir,project))throw new SandboxError(`Verification sandbox refused (exposes-hidden): the project ${project} contains the orchestrator data directory`,'exposes-hidden');
  const {system,symlinks}=systemLayout();
@@ -103,7 +107,7 @@ export function deriveVerifyProfile(cwdIn:string,s:VerifySettings):VerifyProfile
   readOnly.push(real);
  }
  const gitPaths=[join(cwd,'.git')].filter(p=>existsSync(p)&&canon(p)&&within(canon(p)!,project));
- return {project,cwd,home,dataDir,system,symlinks,readOnly:[...new Set(readOnly.filter(p=>!covered(p)&&!within(p,project)))],gitPaths};
+ return {project,cwd,home,dataDir,system,symlinks,readOnly:[...new Set(readOnly.filter(p=>!covered(p)&&!within(p,project)))],gitPaths,...(workspaceRoot?{workspaceRoot}:{})};
 }
 
 const PRIVATE_TMPFS=['/tmp','/run','/var/tmp'];

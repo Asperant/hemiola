@@ -83,10 +83,14 @@ export function classifyTask(goal:string,hints:Hints={}):TaskProfile{
 
 const TIERS:Tier[]=['economy','standard','strong'];
 const EFFORTS:Effort[]=['low','medium','high'];
-/** Softly prefer economical Codex generations for low/medium implementation work. */
+/** Softly prefer the verified GPT-5.6 Codex generations for implementation work. The preference only reorders already eligible options. */
 export function economicCodexPenalty(provider:string,model:string,profile:TaskProfile,required:{tier:Tier;effort:Effort}):number{
- if(provider!=='codex'||required.tier==='strong'||!['code','debug','verify'].includes(profile.kind))return 0;
- return model==='gpt-6.1-sol'?1.4:0;
+ if(provider!=='codex'||!['code','debug','verify'].includes(profile.kind))return 0;
+ if(model==='gpt-6.1-sol')return required.tier==='strong'?0.35:1.4;
+ const m=/^gpt-5\.6-(luna|terra|sol)$/.exec(model)?.[1];if(!m)return 0;
+ // Strong requirements still get a small generation preference when the model is actually declared strong; low/medium work gets the full thrift bias.
+ if(required.tier==='strong')return m==='luna'?0:m==='terra'?-0.06:-0.04;
+ return m==='luna'?-0.35:m==='terra'?-0.25:-0.18;
 }
 /**
  * Convex escalation ladder. Reaching rung k needs `threshold(k)` points of justification; the price of each further rung grows
@@ -178,7 +182,8 @@ function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{
   const confidence:Confidence=c.tier.value===null?'unknown':c.tier.confidence;
   const uncertaintyCost=effort===null&&required.effort==='high'?1.5:effort===null&&required.effort==='medium'?1.25:1;
   const economicPenalty=economicCodexPenalty(cap.provider,model,profile,required);
-  if(economicPenalty)uncertainty.push(`stronger Codex generation soft penalty ${economicPenalty.toFixed(2)} for low/medium ${profile.kind} work`);
+  if(economicPenalty<0)uncertainty.push(`GPT-5.6 Codex economy preference ${(-economicPenalty).toFixed(2)} for ${profile.kind} work`);
+  else if(economicPenalty>0)uncertainty.push(`stronger Codex generation soft penalty ${economicPenalty.toFixed(2)} for ${profile.kind} work`);
   return {provider:cap.provider,model,capability:c,tier:c.tier.value,effort,sendEffort:effortControlled&&c.efforts.control==='flag'?effort!:undefined,cost,adjustedCost:cost/Math.max(rate,.2)*UNCERTAINTY[confidence]*uncertaintyCost+economicPenalty,meetsRequirement:tierOk&&effortOk&&proven,history:hist,uncertainty};
  });
  // Capability and argument compatibility are separate facts: a model the CLI rejects is not eligible however capable it is, and the reason is reported.
