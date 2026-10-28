@@ -1,6 +1,6 @@
 import {join,relative,normalize,sep,isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {chmodSync,mkdtempSync,realpathSync,rmSync,readdirSync,lstatSync,readlinkSync} from 'node:fs';
+import {chmodSync,mkdtempSync,realpathSync,rmSync,readdirSync,lstatSync,readlinkSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {watchdogContainmentProblem,agentSandboxProblem,type Config} from '../config/schema.js';
@@ -11,7 +11,7 @@ import {FileLocks} from './execution/file-locks.js';
 import {GitManager,type Baseline} from './execution/git-manager.js';
 import {GIT_HARDENING,GIT_NO_EXEC_DIFF,gitEnv} from './execution/git-safe.js';
 import {capturePin,trustedGit,isPinned,GitUntrusted,type GitPin} from './execution/git-pin.js';
-import {FileSnapshotManager,saveManifest,loadManifest,type RollbackResult} from './execution/file-snapshot.js';
+import {FileSnapshotManager,saveManifest,loadManifest,DEFAULT_SKIP,type RollbackResult,type Manifest as FileSnapshotManifest} from './execution/file-snapshot.js';
 import {fingerprint,fingerprintOf,manifest,lastManifestReport,type FingerprintLimits} from './execution/checkpoints.js';
 import {verify,projectChecks,checkKey} from './execution/verifier.js';
 import type {VerifySettings} from './execution/verify-sandbox.js';
@@ -56,6 +56,7 @@ export class Deferred extends Error{}
 /** Planning cannot be completed within the bounded attempt budget (or no unused provider/model/effort is left): the task is BLOCKED with the full attempt history; no execution DAG exists. */
 export class PlanningBlocked extends StopError{constructor(message:string,attempts:number){super(message,{code:'planning_budget_exhausted',retrySafe:true,reconcilable:null,userInputRequired:true,action:'No execution DAG was produced and no development agent ran. Narrow the request or fix the cause, then retry; the same provider/model/effort/prompt is never retried automatically.',details:{attempts}});this.name='PlanningBlocked';}}
 export type PlanAttempt={n:number;provider:string;model:string|null;effort:string|null;/** tier of the model used (absent in records written before the economic routing policy) */tier?:string|null;staged:boolean;callId:string;startedAt:number;endedAt:number|null;durationMs:number|null;outcome:'completed'|'timeout'|'failed'|'stopped'|'interrupted';errorClass?:string;error?:string};
+type VerificationCapture={dir:string;manager:FileSnapshotManager;pre:Record<string,string>;snapshot:FileSnapshotManifest;candidate:Set<string>};
 /** A provider call that is running right now in this worker (published in the heartbeat and used for cancellation). */
 export type ActiveCall={callId:string;taskId:string;node:string;role:string;provider:string;model:string|null;effort:string|null;attempt:number;staged:boolean;startedAt:number;deadlineAt:number;timeoutMs:number;pid:number|null;ac:AbortController;stop:{action:'pause'|'cancel';requestedAt:number;dispatchedAt:number|null;termination:'pending'|'sigterm'|'sigkill'|'confirmed'|'unconfirmed'}|null};
 export const isTimeout=(m:string)=>/Timeout waiting for|Provider timeout/i.test(m);
@@ -218,6 +219,37 @@ export class Coordinator {
   if(!info?.available)return;const mgr=this.fileSnapshot(task,git);if(!mgr)return;
   try{const m=mgr.scan(false);saveManifest(join(mgr.backupDir,'after.json'),m);if(!m.complete)this.store.event(task.id,'file_snapshot_after_incomplete',{reason:m.reason,errors:m.errors.slice(0,10)});}
   catch(e:any){try{rmSync(join(mgr.backupDir,'after.json'),{force:true});}catch{/* nothing */}this.store.event(task.id,'file_snapshot_after_failed',{error:redact(String(e?.message||e)).slice(0,200)});}
+ }
+ /** Capture the candidate tree immediately before verification. Verification output is classified against this point, never against the task-start tree. */
+ private captureVerification(task:Task,git:GitManager|undefined,baseline:Baseline|undefined):VerificationCapture{
+  const root=projectRoot(task.cwd);const dir=join(this.data,'checkpoints',task.id,'verification');
+  const manager=new FileSnapshotManager(root,dir,{maxFileBytes:this.config.fingerprintMaxBytes,maxTotalBytes:this.config.fingerprintMaxBytes,skipDirs:DEFAULT_SKIP});
+  const pre=manifest(root,this.fpLimits);const snapshot=manager.scan(true);if(!snapshot.complete)throw new IncompleteWork(`Verification pre-state snapshot is incomplete: ${snapshot.reason??'unknown reason'}; verification-side effects cannot be isolated safely`);
+  const candidate=new Set<string>();if(git&&baseline)for(const p of git.changedPaths(baseline))candidate.add(p);
+  const taskFiles=(()=>{try{const initial=loadManifest(join(this.fileSnapshot(task,git)?.backupDir??'', 'baseline.json'));const now=this.fileSnapshot(task,git)?.scan(false);if(!now||!initial?.files)return [];const keys=new Set([...Object.keys(initial.files),...Object.keys(now.files)]);for(const p of keys){const a=initial.files[p],b=now.files[p];if(a?.hash!==b?.hash||a?.mode!==b?.mode||a?.kind!==b?.kind)candidate.add(p);}return [...candidate];}catch{return [...candidate];}})();
+  writeFileSync(join(dir,'pre-fingerprint.json'),JSON.stringify(pre),{mode:0o600});writeFileSync(join(dir,'candidate.json'),JSON.stringify(taskFiles),{mode:0o600});saveManifest(join(dir,'pre.json'),snapshot);
+  this.store.event(task.id,'pre_verification_task_diff',{count:candidate.size,files:[...candidate].sort().slice(0,200),note:'candidate changes captured before independent verification; later filesystem effects are classified separately'});
+  return {dir,manager,pre,snapshot,candidate};
+ }
+ private loadVerification(task:Task):VerificationCapture{
+  const root=projectRoot(task.cwd);const dir=join(this.data,'checkpoints',task.id,'verification');try{
+   const pre=JSON.parse(readFileSync(join(dir,'pre-fingerprint.json'),'utf8')) as Record<string,string>;
+   const candidate=new Set(JSON.parse(readFileSync(join(dir,'candidate.json'),'utf8')) as string[]);
+   const snapshot=loadManifest(join(dir,'pre.json'));const manager=new FileSnapshotManager(root,dir,{maxFileBytes:this.config.fingerprintMaxBytes,maxTotalBytes:this.config.fingerprintMaxBytes,skipDirs:DEFAULT_SKIP});
+   return {dir,manager,pre,snapshot,candidate};
+  }catch(e:any){throw new IncompleteWork(`Verification pre-state snapshot is unavailable: ${redact(String(e?.message||e)).slice(0,200)}; verification-side effects cannot be isolated safely`);}
+ }
+ /** Remove/restore only files first observed during verification. A candidate file changed by verification is an ambiguity and blocks. */
+ private isolateVerificationEffects(task:Task,capture:VerificationCapture):{detected:string[];restored:string[];deleted:string[]} {
+  const post=manifest(projectRoot(task.cwd),this.fpLimits);const changed=[...new Set([...Object.keys(capture.pre),...Object.keys(post)])].filter(p=>capture.pre[p]!==post[p]).sort();
+  const candidateChanged=changed.filter(p=>capture.candidate.has(p));if(candidateChanged.length){this.store.event(task.id,'verification_side_effect_conflict',{files:candidateChanged.slice(0,200),total:candidateChanged.length,note:'verification changed a task candidate file; no automatic restore or commit'});throw new IncompleteWork(`Verification changed ${candidateChanged.length} task candidate file(s); provenance is ambiguous and automatic commit is blocked`);}
+  const sideEffects=changed.filter(p=>!capture.candidate.has(p));let restored:string[]=[];let deleted:string[]=[];
+  if(sideEffects.length){const current=capture.manager.scan(false);if(!current.complete)throw new IncompleteWork(`Verification side-effect snapshot is incomplete: ${current.reason??'unknown reason'}; cleanup cannot be verified safely`);const expected=JSON.parse(JSON.stringify(capture.snapshot)) as FileSnapshotManifest;
+   for(const p of sideEffects){const now=current.files[p];if(now)expected.files[p]=now;else delete expected.files[p];}
+   expected.dirs=[...new Set([...capture.snapshot.dirs,...current.dirs])];const rollback=capture.manager.rollback(capture.snapshot,expected,(type,payload)=>this.store.event(task.id,type,payload));if(!['restored','nothing_to_do'].includes(rollback.status))throw new IncompleteWork(`Verification-only filesystem cleanup was not proven safe (${rollback.status}); automatic commit is blocked`);restored=rollback.restored;deleted=rollback.deleted;
+  }
+  this.store.event(task.id,'verification_side_effects_isolated',{detected:sideEffects.length,restored:restored.length,deleted:deleted.length,files:sideEffects.slice(0,200),note:'verification/test/build side effects were removed or restored to the pre-verification state'});
+  return {detected:sideEffects,restored,deleted};
  }
  private rollbackFiles(task:Task,git:GitManager|undefined,info:any):RollbackResult|{status:'unavailable';reason:string}{
   if(!info?.available)return {status:'unavailable',reason:info?.reason||'no file snapshot was taken'};
@@ -843,13 +875,14 @@ export class Coordinator {
    if(['verification','final'].includes(payload.phase)&&payload.plan?.remainingWork?.trim())throw new IncompleteWork('Incomplete task: remainingWork preserved; automatic commit and final success blocked');
    if(payload.phase==='verification'){
     this.checkControl(task);
+    const verificationCapture=payload.preVerificationTaskDiff?this.loadVerification(task):this.captureVerification(task,git,baseline);if(!payload.preVerificationTaskDiff){payload={...payload,preVerificationTaskDiff:{count:verificationCapture.candidate.size,files:[...verificationCapture.candidate].sort().slice(0,200),capturedAt:Date.now()}};this.store.patch(task.id,'RUNNING',payload);}
     git?.diff();this.observeFiles(task,git,payload.fileSnapshot);const checks=[...this.config.verification,...projectChecks(task.cwd),...payload.plan.checks];const unique=[...new Map(checks.map(c=>[JSON.stringify(c),c])).values()];
     const check=await verify(task.cwd,unique,{isolation:this.verifySettings(),timeoutMs:this.config.verificationTimeoutMs,failingFirst:payload.failedChecks});
     if(check.refused){// fail closed: nothing ran. This is NOT a failed check: no repair, no rollback, the work is preserved and the task can simply be retried (it resumes at verification)
      this.store.event(task.id,'verification_refused',{code:check.refused.code,reason:check.refused.reason,checks:check.refused.checks.map(c=>({cmd:c.cmd,args:c.args.slice(0,6)})),isolation:this.config.verificationIsolation});
      throw new StopError(check.refused.reason,{code:check.refused.code,retrySafe:true,reconcilable:null,userInputRequired:true,action:check.refused.code==='verification_unavailable'?'The files changed by the task are preserved and were not rolled back or committed. Restore the verification sandbox (bubblewrap) or set verificationIsolation to "off" deliberately, then retry the task; it resumes at verification.':'The files changed by the task are preserved and were not rolled back or committed. Remove or replace the refused verification command (see the event log), then retry the task; it resumes at verification.',details:{checks:check.refused.checks.map(c=>({cmd:c.cmd,args:c.args.slice(0,6)}))}});
     }
-    if(check.validated){for(const provider of new Set(this.store.nodes(task.id).map(n=>n.provider).filter(Boolean))){const state=this.store.provider(provider as string);this.store.setProvider(provider as string,{...state,verifiedTotal:(state.verifiedTotal||0)+1,verifiedPasses:(state.verifiedPasses||0)+(check.ok?1:0)});}}if(check.validated)this.recordRoutingHistory(task.id,check.ok);payload={...payload,checksResult:check.results,validated:check.validated};this.store.event(task.id,'verification',check);
+    const isolated=this.isolateVerificationEffects(task,verificationCapture);payload={...payload,checksResult:check.results,validated:check.validated,verificationSideEffects:{detected:isolated.detected.length,restored:isolated.restored.length,deleted:isolated.deleted.length}};if(check.validated){for(const provider of new Set(this.store.nodes(task.id).map(n=>n.provider).filter(Boolean))){const state=this.store.provider(provider as string);this.store.setProvider(provider as string,{...state,verifiedTotal:(state.verifiedTotal||0)+1,verifiedPasses:(state.verifiedPasses||0)+(check.ok?1:0)});}}if(check.validated)this.recordRoutingHistory(task.id,check.ok);this.store.event(task.id,'verification',check);
     const typed=check.ok?null:classifyChecks(check.results);
     if(typed){payload={...payload,verificationFailure:{at:Date.now(),class:typed.class,checks:typed.checks},failedChecks:check.results.filter(r=>!r.ok&&!r.skipped).map(r=>checkKey(r))};this.store.event(task.id,'verification_failure_typed',{class:typed.class,checks:typed.checks,attempt:(payload.repairs||0)+1});}
     if(typed&&typed.class==='timeout'){// a check that exceeded its deadline says nothing about the code: never repaired by a model and never rolled back
@@ -875,7 +908,7 @@ export class Coordinator {
       const failed={...payload,error,rollback:{git:gitRoll?.status??'not a repository',files:fileRoll.status,guarantee:'guarantee' in fileRoll?fileRoll.guarantee:'unknown',outOfScopeCount:oos.length}};this.store.patch(task.id,refused||noGuarantee?'BLOCKED':'FAILED',failed);this.rememberOutcome(task,refused||noGuarantee?'BLOCKED':'FAILED',failed);return;}
      const repair:any={key:'repair-'+attempts,id:task.id+':repair-'+attempts,goal:'Fix failing verification ('+(typed?.class??'unknown')+'). '+JSON.stringify(check.results.filter(r=>!r.skipped)),dependsOn:[],scopes:this.repairScopes(task),priority:100,kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0};
       if(this.adaptive){const cls=classifyFailure({checkOutput:check.results.filter((r:any)=>!r.ok&&!r.skipped).map((r:any)=>r.output).join('\n')});const nb=nextBoost(cls,attempts,payload.boost||NO_BOOST);repair.boost=nb.boost;payload={...payload,boost:nb.boost};this.store.event(task.id,'failure_classified',{phase:'verification',class:cls,attempt:attempts,boost:nb.boost,why:nb.why});}
-      this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});return;}
+      this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution',preVerificationTaskDiff:undefined,verificationSideEffects:undefined};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});return;}
     // Tests are a prerequisite for automatic commit, never accept a model's claim.
     let commit=null;let withheld:{reasons:string[];files:string[]}|null=null;
     if(git&&baseline&&check.validated){withheld=this.commitWithheld(task,git,baseline);if(withheld.reasons.length){this.store.event(task.id,'commit_withheld',{reasons:withheld.reasons,files:withheld.files,note:'the verified files stay in the working tree, uncommitted'});}else{withheld=null;commit=git.commit(baseline,'orchestrator: '+task.id);}}

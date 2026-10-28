@@ -4,7 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,mkdirSync,writeFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -107,13 +107,13 @@ test('FE3 call budget exhausted before the final report (limit lowered during th
  const run=r.run('x',r.cwd);id=run.id;await run.done;const p=r.payload(id);
  assert.equal(r.store.get(id)!.status,'COMPLETED',p.error);assert.equal(finalCalls(r),0);assert.equal(p.finalReport.denial.kind,'calls');assert.equal(reserved(r,id).length,2);
 });
-test('FE4 verified but commit withheld: the deterministic report says so and the files stay uncommitted',async t=>{
+test('FE4 verification-only output is isolated so the validated task commit is not withheld',async t=>{
  let id='';
  const r=arig(t,{git:true,nodes:[node('a',{scopes:['a.txt']})],checks:[nodeCheck("require('fs').writeFileSync('generated.log','by the test run')")],onNode:(g,cwd)=>{w(cwd,'a.txt');spendDuration(r,()=>id);}});
  const head=execFileSync('git',['rev-parse','HEAD'],{cwd:r.cwd,encoding:'utf8'}).trim();
  const run=r.run('x',r.cwd,{budget:{durationMs:3600_000}});id=run.id;await run.done;const p=r.payload(id);
- assert.equal(r.store.get(id)!.status,'COMPLETED',p.error);assert.equal(p.commit,null);assert.ok(p.commitWithheld);assert.match(p.result,/Local Git commit: none — withheld/);assert.match(p.result,/generated\.log/);
- assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:r.cwd,encoding:'utf8'}).trim(),head);
+ assert.equal(r.store.get(id)!.status,'COMPLETED',p.error);assert.ok(p.commit);assert.equal(p.commitWithheld,undefined);assert.doesNotMatch(p.result,/Local Git commit: none — withheld/);assert.equal(existsSync(join(r.cwd,'generated.log')),false);
+ assert.notEqual(execFileSync('git',['rev-parse','HEAD'],{cwd:r.cwd,encoding:'utf8'}).trim(),head);
 });
 test('FE5 no verification available (nothing independently checked): NOT given a deterministic success — BLOCKED budget_exhausted as before, evidence kept',async t=>{
  let id='';

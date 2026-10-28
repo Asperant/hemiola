@@ -228,9 +228,9 @@ test('coordinator: an external edit that lands before the rollback stops it (BLO
  const h=harness(t,{caps:[codex],nodes:[{key:'w',goal:'Write files',scopes:['*'],readOnly:false}],checks:[{cmd:process.execPath,args:['-e',"require('fs').writeFileSync('input.txt','EXTERNAL USER EDIT\\n');process.exit(1)"]}]});void external;
  h.after.node=(_p,cwd)=>{writeFileSync(join(cwd,'input.txt'),'task output\n');writeFileSync(join(cwd,'other.txt'),'task other\n');};
  const id=h.store.submit('Write files',h.cwd);await settle(h,id);
- const task=h.store.get(id)!;assert.equal(task.status,'BLOCKED');const payload=JSON.parse(task.payload);assert.match(payload.error,/rollback REFUSED/);assert.equal(payload.rollback.files,'refused');
+ const task=h.store.get(id)!;assert.equal(task.status,'BLOCKED');const payload=JSON.parse(task.payload);assert.match(payload.error,/rollback REFUSED|provenance is ambiguous/);assert.ok(!payload.commit);
  assert.equal(readFileSync(join(h.cwd,'input.txt'),'utf8'),'EXTERNAL USER EDIT\n');assert.equal(readFileSync(join(h.cwd,'other.txt'),'utf8'),'task other\n','nothing is restored when a conflict exists');
- const conflict=ev(h,id,'rollback_conflict')[0];assert.equal(conflict.conflicts[0].path,'input.txt');
+ const conflict=ev(h,id,'rollback_conflict')[0];const verificationConflict=ev(h,id,'verification_side_effect_conflict')[0];assert.ok(conflict||verificationConflict);if(conflict)assert.equal(conflict.conflicts[0].path,'input.txt');else assert.ok(verificationConflict.files.includes('input.txt'));
 });
 
 // ======================= update gate =======================

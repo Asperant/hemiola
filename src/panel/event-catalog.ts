@@ -29,7 +29,8 @@ add('planning','info','planning_attempt','planning_staged','plan_quality','plan_
 add('planning','warning','plan_rejected','plan_expansion_rejected','plan_continuation_blocked');
 add('planning','error','planning_circuit_breaker');
 // verification
-add('verification','info','verification');
+add('verification','info','verification','pre_verification_task_diff','verification_side_effects_isolated');
+add('verification','warning','verification_side_effect_conflict');
 add('verification','warning','verification_failure_typed');
 add('verification','error','verification_refused');
 // recovery
