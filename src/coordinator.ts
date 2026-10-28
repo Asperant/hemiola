@@ -1,6 +1,6 @@
 import {join,relative,normalize,sep,isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {chmodSync,mkdtempSync,realpathSync,rmSync,readdirSync,lstatSync} from 'node:fs';
+import {chmodSync,mkdtempSync,realpathSync,rmSync,readdirSync,lstatSync,readlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {watchdogContainmentProblem,agentSandboxProblem,type Config} from '../config/schema.js';
@@ -76,12 +76,22 @@ Defects in files you do NOT own: if running your own tests or checks shows that 
 Return a factual result and the tests you actually ran; final formatting is handled later.`;
 const SCRATCH_MAX_FILES=512;
 const SCRATCH_MAX_BYTES=64*1024*1024;
-function scratchUsage(root:string):{ok:boolean;files:number;bytes:number;reason?:string}{
+const SCRATCH_PROTECTED=new Set(['.git','.ssh','.gnupg','.aws','.gemini','.codex','.claude','credentials','secrets']);
+const insideScratch=(root:string,target:string)=>{const r=relative(root,target);return r===''||(!isAbsolute(r)&&r!=='..'&&!r.startsWith(`..${sep}`));};
+function scratchLinkProblem(root:string,path:string):string|undefined{
+ let raw:string;try{raw=readlinkSync(path);}catch{return 'scratch symlink could not be inspected';}
+ if(raw.includes('\0'))return 'scratch symlink contains an invalid path';
+ let target:string;try{target=realpathSync(path);}catch{return 'dangling scratch symlink is not allowed';}
+ if(!insideScratch(root,target))return 'scratch symlink target leaves scratch';
+ const rel=relative(root,target).split(sep).filter(Boolean);if(rel.some(x=>SCRATCH_PROTECTED.has(x.toLowerCase())))return 'scratch symlink target is protected';
+ return undefined;
+}
+export function scratchUsage(root:string):{ok:boolean;files:number;bytes:number;reason?:string}{
  let files=0,bytes=0;
  const walk=(dir:string):string|undefined=>{
   let entries;try{entries=readdirSync(dir,{withFileTypes:true});}catch{return 'scratch directory could not be inspected';}
   for(const e of entries){const p=join(dir,e.name);let st;try{st=lstatSync(p);}catch{return 'scratch entry could not be inspected';}
-   if(st.isSymbolicLink())return `scratch symlink rejected: ${e.name}`;
+   if(st.isSymbolicLink()){const problem=scratchLinkProblem(root,p);if(problem)return `${problem}: ${e.name}`;continue;}
    if(st.isDirectory()){const r=walk(p);if(r)return r;continue;}
    if(!st.isFile())return `scratch special file rejected: ${e.name}`;
    files++;bytes+=Number(st.size);if(files>SCRATCH_MAX_FILES||bytes>SCRATCH_MAX_BYTES)return 'scratch size limit exceeded';
@@ -90,6 +100,7 @@ function scratchUsage(root:string):{ok:boolean;files:number;bytes:number;reason?
  };
  const reason=walk(root);return {ok:!reason,files,bytes,...(reason?{reason}:{})};
 }
+export function cleanupScratch(root:string):void{rmSync(root,{recursive:true,force:true});}
 function freshScratch(taskId:string,node:string):string{
  const safe=(node||'call').replace(/[^A-Za-z0-9._-]/g,'_').slice(0,32);
  const dir=mkdtempSync(join(tmpdir(),`orchestrator-scratch-${taskId.slice(0,8)}-${safe}-`));chmodSync(dir,0o700);return dir;
@@ -636,7 +647,7 @@ export class Coordinator {
      if(planningCall)planSuffix+=`\nA previous planning attempt (${chosen.provider}/${call.model||'default'}) ended without a usable plan: ${error.slice(0,300)}\nDo not repeat broad exploration: plan from the governing documents the request names and a few targeted reads, and answer as soon as the plan is sound.`;
      else prompt+='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);}
     if(kind==='transient')transientError=error;if(kind==='permanent')throw new Error(error);
-   }finally{if(scratchDir)try{rmSync(scratchDir,{recursive:true,force:true});}catch{/* cleanup failure is handled by the next bounded filesystem audit */}this.calls.delete(callId);if(budgetHeld&&!dispatched)budget.release(callId,'not dispatched');if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));opts.onReleased?.();}
+   }finally{if(scratchDir)try{cleanupScratch(scratchDir);}catch{/* cleanup failure is handled by the next bounded filesystem audit */}this.calls.delete(callId);if(budgetHeld&&!dispatched)budget.release(callId,'not dispatched');if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));opts.onReleased?.();}
   }
   if(transientError)throw new Error(transientError);
   // Every provider that was tried refused for a login/subscription reason: waiting for quota can never fix that. Tell the user instead.

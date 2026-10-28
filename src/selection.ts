@@ -83,6 +83,11 @@ export function classifyTask(goal:string,hints:Hints={}):TaskProfile{
 
 const TIERS:Tier[]=['economy','standard','strong'];
 const EFFORTS:Effort[]=['low','medium','high'];
+/** Softly prefer economical Codex generations for low/medium implementation work. */
+export function economicCodexPenalty(provider:string,model:string,profile:TaskProfile,required:{tier:Tier;effort:Effort}):number{
+ if(provider!=='codex'||required.tier==='strong'||!['code','debug','verify'].includes(profile.kind))return 0;
+ return model==='gpt-6.1-sol'?1.4:0;
+}
 /**
  * Convex escalation ladder. Reaching rung k needs `threshold(k)` points of justification; the price of each further rung grows
  * (tiers: 2, 5, 9, ... = k(k+3)/2, i.e. +2, +3, +4; effort: 2, 6, 12, ... = k(k+1), i.e. +2, +4, +6). The functions are defined for every k:
@@ -171,7 +176,10 @@ function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{
   else if(c.efforts.control==='model-id')uncertainty.push(`effort ${effort} comes from the model id; no flag is sent`);
   const costEffort:Effort=effort??'medium';const cost=c.cost.tierCost*EFFORT_COST[costEffort];
   const confidence:Confidence=c.tier.value===null?'unknown':c.tier.confidence;
-  return {provider:cap.provider,model,capability:c,tier:c.tier.value,effort,sendEffort:effortControlled&&c.efforts.control==='flag'?effort!:undefined,cost,adjustedCost:cost/Math.max(rate,.2)*UNCERTAINTY[confidence]*(effort===null&&required.effort==='high'?1.5:effort===null&&required.effort==='medium'?1.25:1),meetsRequirement:tierOk&&effortOk&&proven,history:hist,uncertainty};
+  const uncertaintyCost=effort===null&&required.effort==='high'?1.5:effort===null&&required.effort==='medium'?1.25:1;
+  const economicPenalty=economicCodexPenalty(cap.provider,model,profile,required);
+  if(economicPenalty)uncertainty.push(`stronger Codex generation soft penalty ${economicPenalty.toFixed(2)} for low/medium ${profile.kind} work`);
+  return {provider:cap.provider,model,capability:c,tier:c.tier.value,effort,sendEffort:effortControlled&&c.efforts.control==='flag'?effort!:undefined,cost,adjustedCost:cost/Math.max(rate,.2)*UNCERTAINTY[confidence]*uncertaintyCost+economicPenalty,meetsRequirement:tierOk&&effortOk&&proven,history:hist,uncertainty};
  });
  // Capability and argument compatibility are separate facts: a model the CLI rejects is not eligible however capable it is, and the reason is reported.
  for(const o of built){const why=ctx.avoid?.(cap.provider,model,o.effort);if(why){o.meetsRequirement=false;o.avoided=why;o.uncertainty.push(`excluded for this task phase: ${why}`);}

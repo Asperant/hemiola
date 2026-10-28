@@ -25,6 +25,16 @@ test('E1 simple work selects the economical capable model with the lowest effort
  }
  const r=rankProviders(ALL,healthy(),st,{profile:classifyTask('Rename the variable foo to bar'),overrides:DECLARED});assert.equal(r.ranked[0]!.selection.option.tier,'economy');
 });
+test('E1b low/medium Codex work prefers an available GPT-5.6 standard model over gpt-6.1-sol, while strong work can still escalate',()=>{
+ const expanded={...codex,models:['gpt-6.1-sol','gpt-5.6-sol','gpt-5.6-terra','gpt-6-astra'],metadata:{
+  ...codex.metadata,
+  'gpt-5.6-sol':{description:'Older generation workhorse model.',efforts:['low','medium','high']},
+  'gpt-5.6-terra':{description:'Older balanced model for straightforward work.',efforts:['low','medium','high']}
+ }};
+ const history=(p:string,m:string,k:string)=>m==='gpt-6.1-sol'?{n:8,ok:8}:undefined;
+ for(const kind of ['code','debug','verify'] as const){const medium=selectOption(expanded,profile(kind,3),{history})!;assert.equal(medium.option.model,'gpt-5.6-sol',kind);assert.equal(medium.option.effort,'medium',kind);}
+ const strong=selectOption(expanded,profile('debug',5,3),{history})!;assert.equal(strong.option.model,'gpt-6-astra','a genuinely strong requirement may still escalate to a strong Codex model');
+});
 test('E2 a modest increase in difficulty does not climb a tier: complexity 3 -> 4 -> 5 without corroborating evidence stays standard/medium',()=>{
  for(const c of [3,4,5]){const r=requirements(profile('code',c));assert.deepEqual(r,{tier:'standard',effort:'medium'},'complexity '+c);}
  // the same rating with ONE corroborating signal is still not enough for strong at complexity 4 ...

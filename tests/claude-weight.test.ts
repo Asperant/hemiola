@@ -20,7 +20,7 @@ const order=(r:ReturnType<typeof rank>)=>r.ranked.map(c=>c.provider);
 const score=(r:ReturnType<typeof rank>,p:string)=>r.ranked.find(c=>c.provider===p)?.score;
 
 test('W1 under identical conditions Claude scores higher for plan/final than before, and is a real candidate (not forced)',()=>{
- assert.deepEqual({leader:CLAUDE_PREFERENCE.leader,reasoningKind:CLAUDE_PREFERENCE.reasoningKind,strongComplexity:CLAUDE_PREFERENCE.strongComplexity},{leader:.12,reasoningKind:.05,strongComplexity:.03});
+ assert.deepEqual({leader:CLAUDE_PREFERENCE.leader,reasoningKind:CLAUDE_PREFERENCE.reasoningKind,strongComplexity:CLAUDE_PREFERENCE.strongComplexity},{leader:.15,reasoningKind:.075,strongComplexity:.05});
  for(const role of ['plan','final'] as const){
   const prof=profile(role==='plan'?'plan':'summarize',2);
   const before=rank(prof),after=rank(prof,{role});
