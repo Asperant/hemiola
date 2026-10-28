@@ -35,8 +35,7 @@ test('W3 a failed verification is typed, the repair node is scoped to what the t
  const r=arig(t,{nodes:[node('impl',{scopes:['pkg'],goal:'Implement pkg'}),node('tests',{scopes:['tests'],goal:'Write tests',dependsOn:['impl']})],
   checks:[nodeCheck('process.exit(0)'),nodeCheck("if(!require('fs').existsSync('pkg/fixed.txt')){console.error('AssertionError: pkg/fixed.txt missing');process.exit(1)}")],
   onNode:(g,cwd)=>{if(g==='Implement pkg')w(cwd,'pkg/a.py');if(g==='Write tests')w(cwd,'tests/test_a.py');if(g.startsWith('Fix failing verification'))w(cwd,'pkg/fixed.txt');}});
- const {id,done}=r.run();await done;
- for(let i=0;i<4&&['READY','RUNNING'].includes(r.store.get(id)!.status);i++)await r.coordinator.tick();
+ const {id,done}=r.run();await done;for(let i=0;i<4&&['READY','RUNNING'].includes(r.store.get(id)!.status);i++)await r.coordinator.tick();
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
  const typed=r.events(id,'verification_failure_typed');assert.equal(typed.length,1);assert.equal(typed[0].class,'test_failure');assert.equal(typed[0].checks.length,1);
  const repair=r.store.nodes(id).find(n=>n.key==='repair-1')!;assert.deepEqual([...repair.scopes].sort(),['pkg','tests']);assert.match(repair.goal,/^Fix failing verification \(test_failure\)/);
@@ -44,6 +43,31 @@ test('W3 a failed verification is typed, the repair node is scoped to what the t
  assert.deepEqual(ver[0].results.map((x:any)=>x.ok),[true,false]);
  assert.deepEqual(ver[1].results.map((x:any)=>x.ok),[true,true]);assert.equal(ver[1].results[0].args[1].includes('fixed.txt'),true,'the previously failing check ran FIRST in the retest');
  assert.deepEqual(r.payload(id).failedChecks,[],'cleared after a pass');
+});
+test('W3a verification repair can fix a file planned for another writer and keeps ownership advisory',async t=>{
+ const r=arig(t,{git:true,nodes:[node('app-owner',{goal:'Write the app',scopes:['src/app.ts']}),node('db-owner',{goal:'Write the database',scopes:['src/db.ts']})],
+  checks:[nodeCheck("const fs=require('fs');if(fs.readFileSync('src/app.ts','utf8')!=='fixed\\n'){console.error('AssertionError: app is not fixed');process.exit(1)}")],
+  nodeCall:async (goal,input)=>{if(goal.startsWith('Fix failing verification')){assert.doesNotMatch(input.prompt,/Files owned by OTHER agents/);assert.match(input.prompt,/ownership and claim metadata are advisory/i);}},
+  onNode:(g,cwd)=>{if(g==='Write the app')w(cwd,'src/app.ts','broken\n');if(g==='Write the database')w(cwd,'src/db.ts','schema\n');if(g.startsWith('Fix failing verification'))w(cwd,'src/app.ts','fixed\n');}});
+ const {id,done}=r.run();await done;for(let i=0;i<4&&['READY','RUNNING'].includes(r.store.get(id)!.status);i++)await r.coordinator.tick();
+ assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify({error:r.payload(id).error,started:r.started.map(x=>x.goal),nodes:r.store.nodes(id).map(n=>({key:n.key,status:n.status})),events:r.events(id,'node_blocked')}));assert.ok(r.payload(id).commit);
+ assert.deepEqual(r.store.nodes(id).find(n=>n.key==='repair-1')!.scopes.sort(),['src/app.ts','src/db.ts']);
+ assert.equal(r.events(id,'node_blocked').length,0);
+});
+test('W3b verification repair records ambiguous planned owners as advisory and still commits',async t=>{
+ const r=arig(t,{git:true,config:{adaptiveOptimizePlan:false},nodes:[node('app-a',{goal:'Create frontend application runtime',scopes:['src/app.ts']}),node('app-b',{goal:'Maintain backend persistence schema',scopes:['src/app.ts']})],
+  checks:[nodeCheck("const fs=require('fs');if(fs.readFileSync('src/app.ts','utf8')!=='fixed\\n'){console.error('AssertionError: app is not fixed');process.exit(1)}")],
+  onNode:(g,cwd)=>{if(g==='Create frontend application runtime'||g==='Maintain backend persistence schema')w(cwd,'src/app.ts','broken\n');if(g.startsWith('Fix failing verification'))w(cwd,'src/app.ts','fixed\n');}});
+ const {id,done}=r.run();await done;for(let i=0;i<4&&['READY','RUNNING'].includes(r.store.get(id)!.status);i++)await r.coordinator.tick();
+ assert.equal(r.store.get(id)!.status,'COMPLETED',JSON.stringify({error:r.payload(id).error,started:r.started.map(x=>x.goal),nodes:r.store.nodes(id).map(n=>({key:n.key,status:n.status})),events:r.events(id,'node_blocked')}));assert.ok(r.payload(id).commit);
+ const ambiguity=r.events(id,'repair_owner_ambiguity');assert.equal(ambiguity.length,1);assert.deepEqual(ambiguity[0].owners.sort(),['app-a','app-b']);assert.equal(ambiguity[0].enforcement,'advisory');
+});
+test('W3c an unresolved verification repair ends FAILED and never finalizes',async t=>{
+ const r=arig(t,{config:{maxRetries:1},nodes:[node('app-owner',{goal:'Write the app',scopes:['src/app.ts']})],
+  checks:[nodeCheck("const fs=require('fs');if(fs.readFileSync('src/app.ts','utf8')!=='fixed\\n'){console.error('AssertionError: app remains broken');process.exit(1)}")],
+  onNode:(g,cwd)=>w(cwd,'src/app.ts',g.startsWith('Fix failing verification')?'still-broken\\n':'broken\\n')});
+ const {id,done}=r.run();await done;for(let i=0;i<4&&['READY','RUNNING'].includes(r.store.get(id)!.status);i++)await r.coordinator.tick();
+ assert.equal(r.store.get(id)!.status,'FAILED');assert.equal(r.payload(id).commit??null,null);assert.equal(r.events(id,'verification').length,2);assert.match(r.payload(id).error,/Verification failed after 1 repair attempt/);
 });
 test('W4 "project" repair scope restores the legacy whole-project repair; a plan that already granted "*" keeps it',async t=>{
  const mk=(cfg:Record<string,unknown>,scopes:string[])=>arig(t,{config:cfg,nodes:[node('impl',{scopes})],checks:[nodeCheck("process.exit(1)")],onNode:(g,cwd)=>{w(cwd,'pkg/a.py');}});

@@ -45,6 +45,7 @@ import {analyzePlan,type PNode} from './adaptive/plan-quality.js';
 import {classifyFailure,nextBoost,isCapabilityEvidence,NO_BOOST,type Boost} from './adaptive/escalation.js';
 import {ProviderCapacity,classifyProviderFailure,explainPressure} from './adaptive/provider-capacity.js';
 import {parseScope,covers as scopeCovers,type Compiled} from './scope-pattern.js';
+import {canonicalClaim,claimsOverlap} from './adaptive/scopes.js';
 import {safeRelativePath,scopeViolationRecord,userDirtyOverwrite,type ScopeViolationRecord} from './adaptive/violations.js';
 export {safeRelativePath,scopeViolationRecord,type ScopeViolationRecord};
 export class Deferred extends Error{}
@@ -291,13 +292,15 @@ export class Coordinator {
   * running a test or analysis its subtask needs. Wording only; every rule of the batch prompt (scopes, no commit, expansion protocol) is kept.
   */
  private adaptiveNodePrompt(task:Task,node:any,nodes:any[],toolNotes:string,history:any):string{
+  const repairNode=String(node.key||'').startsWith('repair-');
   const others=nodes.filter(n=>n.key!==node.key&&!node.dependsOn.includes(n.key)&&!n.readOnly).flatMap(n=>(n.scopes||[]) as string[]).filter(sc=>typeof sc==='string'&&sc!=='*');
-  const owned=[...new Set(others)].slice(0,30).map(sc=>sc.slice(0,200));
+  const owned=repairNode?[]:[...new Set(others)].slice(0,30).map(sc=>sc.slice(0,200));
   const steps=(node.complexity??3)<=2?'about 8':(node.complexity??3)===3?'about 15':'about 25';
   const prereq=JSON.stringify(nodes.filter(n=>node.dependsOn.includes(n.key)).map(n=>({key:n.key,result:n.result})));
   return ADAPTIVE_NODE_HEAD
    +`\nWorking directory (cwd): ${task.cwd}\nOriginal user request:\n${task.prompt}`
    +`\n${node.readOnly?'Read-only task; do not modify files.':'Write only inside scopes: '+JSON.stringify(node.scopes)}.`
+   +(repairNode?'\nThis is a bounded verification repair. Ownership and claim metadata are advisory for this repair; inspect and modify the project files needed to fix the reported verification failure within the assigned repair scopes.':'')
    +`\nSubtask:\n${node.goal}`
    +`\nAcceptance criterion for this subtask: ${node.acceptance||'not stated: deliver exactly what the subtask goal names and report what you verified'}.`
    +(owned.length?`\nFiles owned by OTHER agents running now or later (do not read, edit or copy their style from them): ${JSON.stringify(owned)}.`:'')
@@ -799,7 +802,8 @@ export class Coordinator {
       // Verification still fails after the bounded repair attempts: the task FAILS and the working state is kept exactly as it is (no rollback, no reset), reported for the user to review.
       const error=`Verification failed after ${attempts-1} repair attempt(s); the task is not successful. The task's changes were kept in the working tree (nothing was rolled back).`;
       const failed={...payload,error};this.store.patch(task.id,'FAILED',failed);this.rememberOutcome(task,'FAILED',failed);return;}
-     const repair:any={key:'repair-'+attempts,id:task.id+':repair-'+attempts,goal:'Fix failing verification ('+(typed?.class??'unknown')+'). '+JSON.stringify(check.results.filter(r=>!r.skipped)),dependsOn:[],scopes:this.repairScopes(task),priority:100,kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0};
+     const repairKey='repair-'+attempts;
+     const repair:any={key:repairKey,id:task.id+':'+repairKey,goal:'Fix failing verification ('+(typed?.class??'unknown')+'). '+JSON.stringify(check.results.filter(r=>!r.skipped)),dependsOn:[],scopes:this.repairScopes(task,repairKey),priority:100,kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0};
       if(this.adaptive){const cls=classifyFailure({checkOutput:check.results.filter((r:any)=>!r.ok&&!r.skipped).map((r:any)=>r.output).join('\n')});const nb=nextBoost(cls,attempts,payload.boost||NO_BOOST);repair.boost=nb.boost;payload={...payload,boost:nb.boost};this.store.event(task.id,'failure_classified',{phase:'verification',class:cls,attempt:attempts,boost:nb.boost,why:nb.why});}
       this.store.saveNode(task.id,repair);payload={...payload,repairs:attempts,phase:'execution'};this.store.patch(task.id,'READY',payload);this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});return;}
     // Tests are a prerequisite for automatic commit, never accept a model's claim.
@@ -875,10 +879,16 @@ export class Coordinator {
   * cannot rewrite unrelated project files; if the fix needs something outside, the scope check stops the task instead of widening silently. `project`: the
   * legacy whole-project scope. A plan that already granted the whole project (`*`) keeps it.
   */
- private repairScopes(task:Task):string[]{
+ private repairScopes(task:Task,nodeKey='verification-repair'):string[]{
   if(this.config.verificationRepairScope==='project')return ['*'];
   const writers=this.store.nodes(task.id).filter(n=>!n.readOnly&&!String(n.key).startsWith('repair-'));
   const scopes=[...new Set(writers.flatMap(n=>(Array.isArray(n.scopes)?n.scopes:[]) as string[]).filter(sc=>typeof sc==='string'))];
+  const root=projectRoot(task.cwd),prefix=relative(root,realpathSync(task.cwd));
+  for(const scope of scopes){
+   const claim=canonicalClaim(root,scope,prefix,'write');
+   const owners=writers.filter(n=>(Array.isArray(n.scopes)?n.scopes:[]).some((sc:string)=>claimsOverlap(claim,canonicalClaim(root,sc,prefix,'write'))));
+   if(owners.length>1)this.store.event(task.id,'repair_owner_ambiguity',{node:nodeKey,file:scope,owners:owners.map(n=>n.key),enforcement:'advisory',note:'verification repair keeps overlapping ownership metadata as telemetry; repair access remains bounded to planned project scopes'});
+  }
   if(!scopes.length||scopes.includes('*'))return ['*'];
   return scopes;
  }
