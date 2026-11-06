@@ -419,7 +419,7 @@ export class Coordinator {
  private async runAdaptive(task:Task):Promise<boolean>{
   const root=projectRoot(task.cwd);
   const runner=new AdaptiveRunner({store:this.store,config:this.config,task,root,scopePrefix:relative(root,realpathSync(task.cwd)),now:()=>Date.now(),sampler:()=>this.takeSnapshot(),pressureInfo:()=>this.pressureInfo(),providerLoads:()=>{const pol=this.policyOf(task);return this.providerLoads().map(l=>providerAllowed(pol,l.provider)?l:{...l,eligible:false,state:'excluded by task policy'});},manifest:()=>manifest(root,this.fpLimits),
-   buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted,onReleased)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted,onReleased}),userDirtyChanged:()=>this.userDirtyChanged(task),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
+   buildPrompt:(n,nodes,notes)=>this.nodePrompt(task,n,nodes,notes,true),prepareTools:n=>this.prepareTools(task,n),invoke:(prompt,n,onRouted,onReleased,partialFiles)=>this.invoke(task,prompt,n,'node',undefined,{pool:true,onRouted,onReleased,partialFiles}),userDirtyChanged:()=>this.userDirtyChanged(task),leaderInvoke:prompt=>this.invoke(task,prompt,undefined,'plan'),
    checkpoint:(extra,m)=>this.store.checkpoint(task.id,{fingerprint:m?fingerprintOf(m):this.projectFingerprint(task.cwd),phase:'execution',...extra}),
    avgLatencyMs:()=>{const v=this.caps.map(c=>this.state(c.provider).avgLatencyMs).filter((x):x is number=>typeof x==='number'&&x>0);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;},
    tokensUsed:()=>taskTokenUsage(this.store.db,task.id).total,providerCapacity:()=>this.providerCapacityReport(),shuttingDown:()=>this.stopping,policy:()=>this.policyOf(task),callsLeft:()=>{const b=this.policyOf(task).budget.calls;return b===null?null:Math.max(0,b-this.budgetOf(task).used());}});
@@ -475,7 +475,7 @@ export class Coordinator {
   return c.writerNodeTimeoutMs>0?Math.min(c.nodeTimeoutCeilingMs,c.writerNodeTimeoutMs):c.providerTimeoutMs;
  }
  /** `pool` = called by the adaptive agent pool: control requests are handled by the pool, and when nothing can take the call NOW a NoCapacity error is thrown (before any provider call, no task-level state change). */
- private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;/** planning only: builds the prompt for an attempt (staged = bounded first-phase planning) */promptFor?:(staged:boolean)=>string}={}):Promise<Reply>{
+ private async invoke(task:Task,prompt:string,node?:any,role:'plan'|'final'|'node'='node',prefer?:Provider,opts:{pool?:boolean;onRouted?:()=>void;onReleased?:()=>void;/** adaptive writer nodes: the files this node itself has changed so far (ownership by its claim), for the fallback hand-over */partialFiles?:()=>{path:string;change:string}[];/** planning only: builds the prompt for an attempt (staged = bounded first-phase planning) */promptFor?:(staged:boolean)=>string}={}):Promise<Reply>{
   if(this.stopping){if(opts.pool)throw new ProviderAborted(true,null,0,null);throw new Deferred('worker stopping');}
   if(!opts.pool)this.checkControl(task);await this.ensureQuota();const exclude:Provider[]=[];
   const pol=this.policyOf(task);const budget=this.budgetOf(task);const capsT=this.caps.filter(c=>providerAllowed(pol,c.provider));// the task policy may restrict providers; global availability/quota/capacity still decide among them
@@ -636,12 +636,16 @@ export class Coordinator {
     const failures=(state.failures||0)+1;const blockedUntil=Date.now()+(kind==='quota'?60000:kind==='auth'?300000:15000);
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:false,blockedUntil,failures,total:(state.total||0)+1,lastError:kind});
     if(kind==='quota')await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
+    // A writer node's fallback hand-over names the files THIS node changed (ownership by its own claim), not the whole shared repository: other agents' work is not the failed agent's.
+    let own:{path:string;change:string}[]|null=null;if(node&&!node.readOnly&&opts.partialFiles){try{own=opts.partialFiles();}catch{own=null;}}
     let diff='';try{const pin=this.gitPinFor(task);const tg=(args:string[])=>trustedGit(pin,task.cwd,args,{stdio:['ignore','pipe','ignore']});diff=tg(['diff',...GIT_NO_EXEC_DIFF,'--stat']);const changed=tg(['diff',...GIT_NO_EXEC_DIFF,'--name-only']).trim().split('\n').filter(Boolean);diff+='\n'+changed.map(f=>'diff --git a/'+f+' b/'+f).join('\n');const untracked=tg(['ls-files','--others','--exclude-standard']).trim();if(untracked)diff+='\nUntracked:\n'+untracked;}catch(e:any){if(e instanceof GitUntrusted)this.store.event(task.id,'git_untrusted',{where:'handoff',code:e.code,reason:e.message,note:'Git was not run; the handoff carries no Git-derived file list'});}
+    if(own)diff=own.map(f=>'diff --git a/'+f.path+' b/'+f.path).join('\n');// the repository-wide list above stays an observation only (and keeps its refusal event); the hand-over names only this node's files
     const handoff=handoffPackage({...task,payload:JSON.stringify(payload)},node,this.store.nodes(task.id),diff,error);
     this.store.receipt('handoffs',{...handoff,from:chosen.provider,to:null},task.id);if(!opts.pool)this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase,sessionId:node?.sessionId||null,handoff});
     {// The full handoff repeats the whole original request (and diffs). A planning retry already carries the request in its prompt, so only the failure is added; nodes still get the complete handoff.
      if(planningCall)planSuffix+=`\nA previous planning attempt (${chosen.provider}/${call.model||'default'}) ended without a usable plan: ${error.slice(0,300)}\nDo not repeat broad exploration: plan from the governing documents the request names and a few targeted reads, and answer as soon as the plan is sound.`;
-     else prompt+='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);}
+     else{prompt+='\nHandoff (text/artifacts only):\n'+JSON.stringify(handoff);
+      if(own?.length)prompt+=resumeContext({state:'resumed',count:exclude.length,reason:`${call.provider} ${timedOut?'timed out':kind}`,at:Date.now(),files:own.slice(0,200),total:own.length});}}
     if(kind==='transient')transientError=error;if(kind==='permanent')throw withFacts(new Error(error));
    }finally{if(scratchDir)try{cleanupScratch(scratchDir);}catch{/* cleanup failure is handled by the next bounded filesystem audit */}this.calls.delete(callId);if(budgetHeld&&!dispatched)budget.release(callId,'not dispatched');if(!finished)this.guard.release(reservation!.id,'cancelled');this.providerActive.set(chosen.provider,Math.max(0,(this.providerActive.get(chosen.provider)||1)-1));opts.onReleased?.();}
   }

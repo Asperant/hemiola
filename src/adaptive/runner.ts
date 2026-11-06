@@ -35,7 +35,7 @@ export interface RunnerEnv{
  buildPrompt(node:RNode,nodes:RNode[],toolNotes:string):string;
  prepareTools(node:RNode):Promise<string>;
  /** pool-mode provider call (no task-level waiting, no pause handling) */
- invoke(prompt:string,node:RNode,onRouted?:()=>void,onReleased?:()=>void):Promise<Reply>;
+ invoke(prompt:string,node:RNode,onRouted?:()=>void,onReleased?:()=>void,partialFiles?:()=>{path:string;change:string}[]):Promise<Reply>;
  /** leader call outside the pool (plan continuation) */
  leaderInvoke(prompt:string):Promise<Reply>;
  /** `manifest` = an already computed project manifest to fingerprint (avoids a second full scan) */
@@ -159,8 +159,18 @@ export class AdaptiveRunner{
   try{
   const toolNotes=await e.prepareTools(n);
   const prompt=e.buildPrompt(n,e.store.nodes(e.task.id) as RNode[],toolNotes);
-  return await e.invoke(prompt,n,()=>{this.unrouted.delete(n.key);this.republish();},()=>this.unrouted.add(n.key));
+  return await e.invoke(prompt,n,()=>{this.unrouted.delete(n.key);this.republish();},()=>this.unrouted.add(n.key),()=>this.ownChanges(n));
   }finally{this.unrouted.add(n.key);}// reserve until pool settlement releases the node
+ }
+
+ /**
+  * The files THIS node has changed since the last accepted state, while its call is still being handled (read-only: nothing is absorbed or recorded). Ownership is the same rule as settlement:
+  * only changes inside this node's own claim; changes anywhere else (other agents' scopes, unowned files, the user's) are not its. Used to tell a fallback provider what the failed one left behind.
+  */
+ private ownChanges(n:RNode):{path:string;change:string}[]{
+  const e=this.env;
+  const report=this.ledger.settle(e.manifest(),[{key:n.key,write:!n.readOnly,claims:this.claimsOf(n),startedAt:0}],n.key,{});
+  return report.accepted.map(c=>({path:c.path,change:c.change}));
  }
 
  /**
