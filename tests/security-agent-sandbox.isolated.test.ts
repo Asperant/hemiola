@@ -288,6 +288,11 @@ process.once('message',async m=>{
   const mark=path.join(m.cwd,dir,'attempt');
   if(goal.includes('flaky')&&!fs.existsSync(mark)){fs.mkdirSync(path.join(m.cwd,dir),{recursive:true});fs.writeFileSync(mark,'1');return reply({ok:false,error:'429 rate limit exceeded: quota exhausted'});}
   if(goal.includes('slow')&&!fs.existsSync(mark)){fs.mkdirSync(path.join(m.cwd,dir),{recursive:true});fs.writeFileSync(mark,'1');fs.writeFileSync(path.join(m.cwd,dir,'partial.txt'),'partial\\n');await new Promise(r=>setTimeout(r,120000));}
+  // progress-aware deadline fixtures: steady keeps reporting provider progress for 3 s, then finishes; stuck reports progress for 2 s, starts a process tree (one setsid + TERM-ignoring child) and then goes silent
+  if(goal.includes('steady')&&!fs.existsSync(mark)){fs.mkdirSync(path.join(m.cwd,dir),{recursive:true});fs.writeFileSync(mark,'1');fs.writeFileSync(path.join(m.cwd,dir,'partial.txt'),'partial\\n');const t0=Date.now();while(Date.now()-t0<3000){process.send({orchestrator:'progress',tools:0});await new Promise(r=>setTimeout(r,100));}}
+  if(goal.includes('stuck')&&!fs.existsSync(mark)){fs.mkdirSync(path.join(m.cwd,dir),{recursive:true});fs.writeFileSync(mark,'1');fs.writeFileSync(path.join(m.cwd,dir,'partial.txt'),'partial\\n');const t0=Date.now();
+   const k1=cp.spawn('sleep',['7771'],{stdio:'ignore'});const k2=cp.spawn('sh',['-c','trap "" TERM HUP; exec sleep 7772'],{stdio:'ignore',detached:true});fs.writeFileSync(path.join(m.cwd,dir,'children.json'),JSON.stringify([k1.pid,k2.pid]));
+   while(Date.now()-t0<2000){process.send({orchestrator:'progress',tools:0});await new Promise(r=>setTimeout(r,100));}await new Promise(r=>setTimeout(r,120000));}
   fs.mkdirSync(path.join(m.cwd,dir),{recursive:true});fs.writeFileSync(path.join(m.cwd,dir,'out.txt'),goal+'\\n');fs.writeFileSync(path.join(m.cwd,dir,'evidence.json'),JSON.stringify(ev));
   reply({ok:true,text:'ok '+goal});
  }catch(e){reply({ok:false,error:String(e.message||e)});}
@@ -463,4 +468,37 @@ live('AS25 AGENT-SIDE BROWSER (#21, DOCUMENTED LIMITATION): `orchestrator browse
  assert.equal(seen.mcpBin,'ENOENT');assert.equal(seen.spawn,'ENOENT','the playwright-mcp launcher cannot be started from inside');assert.equal(seen.dataDir,false,'the data directory is deliberately not mounted');
  assert.deepEqual(seen.opt,['orchestrator'],'only the synthetic /opt/orchestrator/bin of the sandbox exists: no vendor browser (e.g. /opt/google/chrome) is visible');
  assert.equal(seen.chrome,'ENOENT');assert.equal(seen.playwrightCache,false,'no browser download cache (HOME is an empty tmpfs)');assert.equal(providerWasExecuted(),'');
+});
+
+// ── progress-aware writer deadline on the real (sandboxed + pid-namespace supervised) path ─────────────────────────────────────────
+const PD_CFG={providerTimeoutMs:1500,maxRetries:0,nodeProgressQuietMs:600,nodeTimeoutCeilingMs:30000,providers:['codex']} as any;
+const sleepers=()=>spawnSync('pgrep',['-f','sleep (7771|7772)$'],{encoding:'utf8'}).stdout.trim().split('\n').filter(Boolean);
+live('AS26 REAL COORDINATOR, progress-aware deadline: a writer that keeps reporting provider progress is NOT cut at the 1.5 s soft deadline; one call, no timeout, no fail-over, no second provider, no wasted work',async t=>{
+ const c=coordFx(t,['Write pkga steady'],PD_CFG);const t0=Date.now();
+ const run=c.run();await run.done;const took=Date.now()-t0;
+ assert.equal(c.store.get(run.id)!.status,'COMPLETED',JSON.stringify(c.payload(run.id).outcome??c.payload(run.id).error));
+ assert.equal(c.events(run.id,'provider_timeout').length,0,'no timeout');assert.equal(c.events(run.id,'provider_fallback').length,0,'no fail-over');
+ const nodeStarts=c.events(run.id,'provider_call_started').filter(e=>e.role==='node');assert.equal(nodeStarts.length,1,'exactly one writer call: the work was not redone');assert.equal(nodeStarts[0].provider,'codex');
+ const mc=c.events(run.id,'model_call').find(e=>e.node==='n0'&&e.outcome==='completed');assert.ok(mc,'the call completed');assert.ok(mc.durationMs>2800,'it ran well past the soft deadline ('+mc.durationMs+' ms)');
+ assert.ok(mc.providerTrace?.deadline?.extensions>=1&&mc.providerTrace.deadline.softMs===1500,'the extension is recorded: '+JSON.stringify(mc.providerTrace));
+ assert.equal(readFileSync(join(c.f.proj,'pkga','partial.txt'),'utf8'),'partial\n');assert.ok(existsSync(join(c.f.proj,'pkga','out.txt')));
+ const nodeSb=c.events(run.id,'worker_sandbox').filter(e=>e.role==='node');assert.equal(nodeSb.filter(e=>e.state==='established').length,1,'one sandboxed worker');
+ assert.ok(nodeSb.filter(e=>e.state==='stopped').every(e=>e.termination?.treeTerminated===true&&e.termination?.basis==='namespace-empty'),JSON.stringify(nodeSb.map(e=>e.termination)));
+ assert.ok(took<30000);
+});
+live('AS27 REAL COORDINATOR, progress-aware deadline: a call that was progressing and then really stalls is stopped once it has been quiet for the window; its whole process tree is verified gone (no survivors, even a TERM-ignoring setsid child); the partial file is kept and the bounded continuation completes the task',async t=>{
+ t.after(()=>{for(const p of sleepers())try{process.kill(+p,'SIGKILL');}catch{/* gone */}});
+ const c=coordFx(t,['Write pkga stuck'],PD_CFG);
+ const run=c.run();await run.done;
+ assert.equal(c.store.get(run.id)!.status,'COMPLETED',JSON.stringify(c.payload(run.id).outcome??c.payload(run.id).error));
+ assert.equal(c.events(run.id,'provider_timeout').length,1,'the stalled call was stopped (a timeout), not left running');
+ const first=c.events(run.id,'model_call').find(e=>e.node==='n0'&&e.outcome==='failed');assert.ok(first,'the stalled call is recorded as failed');
+ assert.ok(first.durationMs>=2400&&first.durationMs<9000,'extended past the 1.5 s soft deadline while it progressed, then stopped ~0.6 s after progress ended ('+first.durationMs+' ms)');
+ assert.ok(first.providerTrace?.deadline?.extensions>=1,'it was extended before it was judged stalled: '+JSON.stringify(first.providerTrace));
+ const stopped=c.events(run.id,'worker_sandbox').filter(e=>e.role==='node'&&e.state==='stopped');assert.ok(stopped.length>=1);
+ assert.ok(stopped.every(e=>e.termination?.treeTerminated===true&&e.termination?.basis==='namespace-empty'),'process-namespace evidence: '+JSON.stringify(stopped.map(e=>e.termination)));
+ const kids=JSON.parse(readFileSync(join(c.f.proj,'pkga','children.json'),'utf8'));assert.ok(kids.length===2&&kids.every((x:unknown)=>Number.isInteger(x)),'the stalled call really started its process tree inside the sandbox: '+JSON.stringify(kids));
+ assert.deepEqual(sleepers(),[],'no process of the stalled call survived (sleep 7771, and the setsid sleep 7772 that ignores SIGTERM)');
+ assert.equal(readFileSync(join(c.f.proj,'pkga','partial.txt'),'utf8'),'partial\n','the partial file survived');assert.ok(existsSync(join(c.f.proj,'pkga','out.txt')),'the continuation finished the work');
+ assert.equal(c.events(run.id,'scope_violation').length,0);assert.equal(c.events(run.id,'security_refused').length,0);
 });
