@@ -18,6 +18,7 @@ if(mode==='linger'){result();linger();}
 else if(mode==='normal'){result();setTimeout(()=>process.exit(0),Number(process.env.FAKE_EXIT_MS||30));}
 else if(mode==='error-linger'){result({status:'ERROR',response:'partial',error:'model refused'});linger();}
 else if(mode==='empty-linger'){result({response:''});linger();}
+else if(mode==='orphan'){result();const kid=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'inherit'});fs.appendFileSync(process.env.FAKE_PID_FILE,' '+kid.pid);kid.unref();setTimeout(()=>process.exit(0),20);}
 else if(mode==='noresult-linger'){linger();}
 else if(mode==='fail'){result({status:'ERROR',response:'',error:'invalid model'});setTimeout(()=>process.exit(1),20);}
 else{process.exit(3);}
@@ -52,6 +53,7 @@ test('AE2 a lingering CLI no longer costs the deadline: the final result is acce
  const {make,alive,pids}=rig(t);const s=await make('linger',150);const t0=Date.now();
  const r=await settle(s.send('plan',{waitForComplete:true,timeout:20000}));const took=Date.now()-t0;
  assert.ok(r.ok,String((r as any).e));assert.equal(r.v.text,'THE PLAN');assert.equal(r.v.event.stop_reason,'end_turn');assert.ok(took<5000,'accepted long before the 20 s deadline ('+took+' ms)');
+ const tr=s.turnTrace;assert.equal(tr.resultFinal,true);assert.equal(tr.resultStatus,'SUCCESS');assert.ok(tr.initMs!==undefined&&tr.resultMs!==undefined&&tr.graceFiredMs>=tr.resultMs+140,'grace fired about 150 ms after the result');assert.equal(tr.exitedBeforeGrace,false);assert.ok(tr.descendantsKilled>=1);
  const st=s.getStats();assert.equal(st.agyConversationId,'conv-1');assert.equal(st.tokensIn,100,'usage of the result event is accounted exactly once');assert.equal(st.tokensOut,7);
  await sleep(300);for(const p of pids())assert.equal(alive(p),false,'pid '+p+' (CLI or its child) is gone');
 });
@@ -59,7 +61,7 @@ test('AE2 a lingering CLI no longer costs the deadline: the final result is acce
 test('AE3 a CLI that exits by itself within the grace period is not interrupted',async t=>{
  const {make}=rig(t);const s=await make('normal',2000,{FAKE_EXIT_MS:'30'});const t0=Date.now();
  const r=await settle(s.send('plan',{waitForComplete:true,timeout:20000}));
- assert.ok(r.ok&&r.v.text==='THE PLAN');assert.ok(Date.now()-t0<1500,'resolved by the normal exit, not by the grace timer');assert.equal(s.getStats().tokensOut,7);
+ assert.ok(r.ok&&r.v.text==='THE PLAN');assert.ok(Date.now()-t0<1500,'resolved by the normal exit, not by the grace timer');assert.equal(s.turnTrace.graceFiredMs,undefined);assert.equal(s.turnTrace.resultFinal,true);assert.ok(s.turnTrace.closeMs!==undefined&&s.turnTrace.exitMs!==undefined);assert.equal(s.getStats().tokensOut,7);
 });
 
 test('AE4 result and process exit at the same moment give exactly one outcome and one accounting (20 races around the grace boundary)',async t=>{
@@ -93,7 +95,7 @@ test('AE6 failures are never turned into successes: an error result keeps the SD
 test('AE7 the deadline still applies when no final result ever arrives, and the tree is killed',async t=>{
  const {make,alive,pids}=rig(t);const s=await make('noresult-linger',100);const t0=Date.now();
  const r=await settle(s.send('plan',{waitForComplete:true,timeout:1500}));
- assert.ok(!r.ok);assert.match(String((r as any).e.message),/Timeout waiting for Antigravity response/);assert.ok(Date.now()-t0>=1400&&Date.now()-t0<6000);
+ assert.ok(!r.ok);assert.match(String((r as any).e.message),/Timeout waiting for Antigravity response/);assert.ok(Date.now()-t0>=1400&&Date.now()-t0<6000);assert.equal(s.turnTrace.resultMs,undefined,'trace: no result ever arrived');assert.ok(s.turnTrace.initMs!==undefined&&s.turnTrace.closeMs===undefined);
  await sleep(300);assert.equal(alive(pids()[0]!),false,'the CLI itself is killed by the SDK deadline path, as before');
 });
 
@@ -101,4 +103,11 @@ test('AE8 stop() while a turn is pending still fails the turn and is not mistake
  const {make}=rig(t);const s=await make('noresult-linger',100,{FAKE_KID:'0'});
  const t0=Date.now();const turn=settle(s.send('plan',{waitForComplete:true,timeout:20000}));await sleep(200);s.stop();
  const r=await turn;assert.ok(!r.ok,'a stopped turn is a failure');assert.ok(Date.now()-t0<5000,'it fails at once, not at the deadline');
+});
+
+test('AE9 the CLI exited but a descendant keeps the pipe open (close never comes): the final result is still accepted after the grace period',async t=>{
+ const {make}=rig(t);const s=await make('orphan',150);const t0=Date.now();
+ const r=await settle(s.send('plan',{waitForComplete:true,timeout:20000}));
+ assert.ok(r.ok,String((r as any).e));assert.equal(r.v.text,'THE PLAN');assert.ok(Date.now()-t0<5000);
+ const tr=s.turnTrace;assert.equal(tr.exitedBeforeGrace,true,'trace tells this case apart: the CLI process was already gone');assert.ok(tr.exitMs!==undefined&&tr.graceFiredMs!==undefined);assert.equal(s.getStats().tokensOut,7);
 });

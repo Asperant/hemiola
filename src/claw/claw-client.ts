@@ -33,7 +33,7 @@ export type ContainmentReport={state:'requested'|'established'|'failed'|'stopped
  *  - containment unavailable: always false. */
 export class ProviderAborted extends Error{constructor(public readonly confirmed:boolean,public readonly terminatedBy:'SIGTERM'|'SIGKILL'|null,public readonly terminationMs:number,public readonly pid:number|null,public readonly termination?:Termination){super(confirmed?'Provider call stopped on request; process group terminated':'Provider call stop requested; termination NOT confirmed');this.name='ProviderAborted';}}
 /** Provider-reported usage that was available when the call FAILED (partial, never invented): attached to the error by the worker when the SDK had already counted tokens. */
-export type Reply={text:string;sessionId?:string;usage?:any;model?:string;/** How the worker's process tree ended (present for supervised workers). */termination?:Termination;/** Set by the coordinator: what the routing layer actually sent. */routed?:{provider:string;model?:string;effort?:string}};
+export type Reply={text:string;sessionId?:string;usage?:any;/** Antigravity only: timing facts of the turn (see AgyTurnTrace); observation, never a decision input. */trace?:any;model?:string;/** How the worker's process tree ended (present for supervised workers). */termination?:Termination;/** Set by the coordinator: what the routing layer actually sent. */routed?:{provider:string;model?:string;effort?:string}};
 export type Executor=(input:Invocation)=>Promise<Reply>;
 const PROVIDER_WORKER=new URL('./provider-worker.js',import.meta.url);
 type Kind='plain'|'contained'|'sandboxed';
@@ -133,7 +133,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
   if(pendingReply!==undefined){
    const r=pendingReply;
    if(r&&r.ok)finish(undefined,Object.assign(r,{termination:term}));
-   else finish(Object.assign(new Error(redact(r?.error||'Provider failed')),{sessionId:r?.sessionId,usage:r?.usage,blocked:r?.blocked&&!tree.gone?{...r.blocked,termination:term}:r?.blocked,termination:term}));
+   else finish(Object.assign(new Error(redact(r?.error||'Provider failed')),{sessionId:r?.sessionId,usage:r?.usage,trace:r?.trace,blocked:r?.blocked&&!tree.gone?{...r.blocked,termination:term}:r?.blocked,termination:term}));
    return;
   }
   if(aborting){finish(new ProviderAborted(tree.gone,aborting.by,Date.now()-aborting.at,worker?.pid??null,term));return;}
@@ -189,7 +189,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
     return;
    }
    if(aborting||failing||replied)return;replied=true;
-   const typed=(r:any)=>Object.assign(new Error(redact(r.error||'Provider failed')),{sessionId:r.sessionId,usage:r.usage,blocked:r.blocked});
+   const typed=(r:any)=>Object.assign(new Error(redact(r.error||'Provider failed')),{sessionId:r.sessionId,usage:r.usage,trace:r.trace,blocked:r.blocked});
    if(!sup){if(r.ok)finish(undefined,r);else finish(typed(r));return;}
    // Supervised: the reply is held until the namespace is gone, so a resolved call never has live descendants. The worker normally exits by itself right after replying; a bounded wait, then the hard kill.
    pendingReply=r;clearTimeout(idleTimer);
