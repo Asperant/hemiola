@@ -32,6 +32,7 @@ import type {Capability} from './claw/capability-check.js';
 import {handoffPackage} from './handoff/handoff-package.js';
 import {redact} from './security.js';
 import {AdaptiveRunner,NoCapacity} from './adaptive/runner.js';
+import {extractRepairRequest} from './adaptive/repair.js';
 import {resumeContext,type FailureFacts} from './adaptive/recovery.js';
 import {IncompleteWork,StopError} from './errors.js';
 import {buildOutcome,nodeStatusReport,classifyChecks,deterministicEligible,deterministicFinalReport} from './outcome.js';
@@ -562,6 +563,18 @@ export class Coordinator {
      if(parsed.kind==='malformed'){// a result line the orchestrator cannot read is a formatting problem: observed, the reply is kept as the node's result and final verification decides
       this.store.event(task.id,'result_contract_invalid',{node:active.node,callId,provider:call.provider,reason:parsed.why,enforcement:'advisory',note:'the reply is kept as the result of the call'});
       return result;
+     }
+     // Some agents incorrectly label an ordinary project defect as an external blocker. Hand it to the existing bounded repair path only when
+     // the final progress already contains a valid structured request. Explicit auth/security/permission blockers stay terminal; runner hard-boundaries
+     // (Git metadata, traversal and pre-existing user changes) are checked before any accepted result can queue a repair.
+     const blockerText=parsed.kind==='blocked'?`${parsed.reason}\n${parsed.progress}`:'';
+     if(parsed.kind==='blocked'&&node&&!/\b(?:security|permission|forbidden|unauthori[sz]ed|authori[sz]ation|not authorized|credentials?|token|login|authentication|sandbox|protected path|hard boundary|privileges?|elevated access|access denied|access control)\b/i.test(blockerText)&&!looksLikeAuth([parsed.reason,...parsed.progress.split('\n')])){
+      const repair=extractRepairRequest(parsed.progress);
+      if(repair.request){
+       result.text=parsed.progress;
+       this.store.event(task.id,'agent_blocked_repair_handoff',{callId,node:active.node,provider:call.provider,files:repair.request.files,reason:'valid structured REPAIR_REQUEST on agent_blocked response'});
+       return result;
+      }
      }
      const at=Date.now();const base={provider:call.provider,node:active.node,callId,at,progress:cleanLine(parsed.progress,4000)||undefined};
      const info:BlockedInfo=parsed.kind==='needs_input'?blockedFrom('clarification_requested',{...base,question:parsed.question,options:parsed.options,evidence:[parsed.question.slice(0,160)]})
