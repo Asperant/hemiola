@@ -211,3 +211,18 @@ test('Z11 a refinement with MORE time-out exposure is still not adopted (the ear
  const r=arig(t,{planTexts:[plan(fineNodes),plan(coarseNodes)]});const {id,done}=r.run('Build the app');await done;
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.deepEqual(r.store.nodes(id).map(n=>n.key).sort(),['api','db','ui']);
 });
+
+// ---------------------------------------------------------------- coarse plans for a large request
+const QD_PROMPT='Target a substantive but maintainable implementation around 5000 to 7500 LOC. Keep all changes inside this repository.';
+test('Z12 a "LOC" size hint is read like "lines", and it makes a coarse backend/frontend plan oversized so one refinement is requested',()=>{
+ assert.equal(lineHint(QD_PROMPT),7500);assert.equal(lineHint('about 800 LOC'),800);assert.equal(lineHint('1,000-1,200 LOC of code'),1200);assert.equal(lineHint('the LOC counter'),null);
+ const coarse=[sn('root-config',{scopes:['package.json','tsconfig.json']}),sn('backend',{scopes:['backend']}),sn('frontend',{scopes:['frontend']})];
+ const without=analyzeSizing(coarse,{callTimeoutMs:T});assert.deepEqual(without.oversized,[],'without the hint a directory scope is only a ~3 file guess');
+ const a=analyzeSizing(coarse,{callTimeoutMs:T,prompt:QD_PROMPT});assert.ok(a.oversized.includes('backend')&&a.oversized.includes('frontend'));
+ assert.ok(sizingProblems(a,coarse.length,T,null).soft.length>=2);
+});
+test('Z13 the planner and refinement prompts ask for as many small nodes as the work needs and for minimal dependencies',async()=>{
+ const {planningPrompt}=await import('../src/planner.js');const {refinementPromptSuffix}=await import('../src/plan-validation.js');
+ const p=planningPrompt('x','',true);assert.match(p,/MANY small nodes/);assert.match(p,/never fold independent components/);assert.match(p,/ONLY where a node truly reads files or interfaces/);
+ assert.doesNotMatch(refinementPromptSuffix(['p'],'{}'),/Do not make the plan larger than needed/);assert.match(refinementPromptSuffix(['p'],'{}'),/do not merge nodes to reduce the count/);
+});

@@ -18,9 +18,9 @@ const cf=(c:number|undefined)=>0.6+0.2*Math.min(5,Math.max(1,c??3));
 const dirWeight=(d:string):number=>/(^|\/)(tests?|spec|__tests__)(\/|$)/i.test(d)?0.9:/(^|\/)(docs?|examples?|fixtures|samples?|data|assets)(\/|$)/i.test(d)?0.4:1;
 const fileWeight=(f:string):number=>/(^|[/_.-])(tests?|spec)([/_.-]|$)/i.test(f)?0.9:/\.(md|rst|txt)$/i.test(f)?0.5:/\.(json|ya?ml|toml|ini|cfg|csv)$/i.test(f)?0.3:1;
 
-/** "about 1,000-1,200 lines", "~800 lines" in the request -> the upper figure; null when absent. */
+/** "about 1,000-1,200 lines", "~800 lines", "5000 to 7500 LOC" in the request -> the upper figure; null when absent. */
 export function lineHint(prompt:string):number|null{
- const m=/(\d[\d.,]*)\s*(?:-|–|—|to)\s*(\d[\d.,]*)\s*(?:meaningful\s+|total\s+|new\s+)?lines/i.exec(prompt)??/(\d[\d.,]*)\s*\+?\s*(?:meaningful\s+|total\s+|new\s+)?lines\s+of\s+(?:code|implementation|python|source)/i.exec(prompt)??/(?:about|around|approximately|~)\s*(\d[\d.,]*)\s*lines/i.exec(prompt);
+ const m=/(\d[\d.,]*)\s*(?:-|–|—|to)\s*(\d[\d.,]*)\s*(?:meaningful\s+|total\s+|new\s+)?(?:lines|LOC\b)/i.exec(prompt)??/(\d[\d.,]*)\s*\+?\s*(?:meaningful\s+|total\s+|new\s+)?(?:lines\s+of\s+(?:code|implementation|python|source)|LOC\b)/i.exec(prompt)??/(?:about|around|approximately|~)\s*(\d[\d.,]*)\s*(?:lines|LOC\b)/i.exec(prompt);
  if(!m)return null;const num=(s:string)=>Number(s.replace(/[.,](?=\d{3}(\D|$))/g,'').replace(',','.'));
  const v=Math.max(...[m[1],m[2]].filter(Boolean).map(x=>num(x!)).filter(Number.isFinite));
  return Number.isFinite(v)&&v>=50&&v<=200000?Math.round(v):null;
