@@ -186,3 +186,28 @@ test('Z11c fragment merging is OFF by default: tiny independent nodes keep their
  const r=arig(t,{planTexts:[plan(tiny)],onNode:(g,cwd)=>{for(const m of g.matchAll(/\b(f\d\d)\.txt/g))w(cwd,m[1]+'.txt');}});const {id,done}=r.run();await done;
  assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(r.events(id,'plan_fragments_merged').length,0);assert.equal(r.calls.filter(c=>c.role==='node').length,40);
 });
+
+// ---------------------------------------------------------------- which plan wins: time-out exposure, not a raw count of oversized nodes
+const files=(dir:string,n:number)=>Array.from({length:n},(_,i)=>`${dir}/f${i}.ts`);
+// coarse: two huge nodes (12 files each). fine: three nodes at the 8-file bound (flagged oversized by file count, but each far below the huge ones in time)
+const coarseNodes=[{key:'backend',scopes:files('server',12),complexity:3},{key:'frontend',scopes:files('client',12),complexity:3}];
+const fineNodes=[{key:'api',scopes:files('server/api',8),complexity:3},{key:'db',scopes:files('server/db',8),complexity:3,dependsOn:[]},{key:'ui',scopes:files('client',8),complexity:3}];
+const analyze=(ns:any[])=>analyzeSizing(ns.map(n=>({goal:'Implement the module in full with tests',kind:'code',readOnly:false,dependsOn:[],...n})),{callTimeoutMs:300_000});
+test('Z9 excessSeconds is the summed estimated time BEYOND a call deadline: finer nodes lower it, extra tiny nodes cannot dilute it',()=>{
+ const coarse=analyze(coarseNodes),fine=analyze(fineNodes);
+ assert.ok(coarse.oversized.length===2&&fine.oversized.length===3,'the finer plan has MORE oversized-flagged nodes (file-count bound)');
+ assert.ok(fine.excessSeconds<coarse.excessSeconds,`exposure ${fine.excessSeconds} < ${coarse.excessSeconds}`);
+ const diluted=analyze([...coarseNodes,...Array.from({length:10},(_,i)=>({key:'tiny'+i,scopes:[`docs/n${i}.md`],complexity:1}))]);
+ assert.equal(diluted.excessSeconds,coarse.excessSeconds,'ten tiny nodes change nothing about the exposure');
+ assert.equal(analyze([{key:'small',scopes:['a.ts','b.ts']}]).excessSeconds,0);
+});
+test('Z10 the refinement with MORE oversized-flagged nodes but LESS time-out exposure is adopted (run34/run36: the coarse plan used to win on the raw count)',async t=>{
+ const r=arig(t,{planTexts:[plan(coarseNodes),plan(fineNodes)]});const {id,done}=r.run('Build the app');await done;
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.equal(plans(r).length,2);
+ assert.deepEqual(r.store.nodes(id).map(n=>n.key).sort(),['api','db','ui'],'the finer, lower-exposure plan runs');
+ assert.equal(r.events(id,'plan_refinement_requested').length,1);
+});
+test('Z11 a refinement with MORE time-out exposure is still not adopted (the earlier plan stands)',async t=>{
+ const r=arig(t,{planTexts:[plan(fineNodes),plan(coarseNodes)]});const {id,done}=r.run('Build the app');await done;
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);assert.deepEqual(r.store.nodes(id).map(n=>n.key).sort(),['api','db','ui']);
+});

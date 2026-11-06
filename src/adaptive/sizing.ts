@@ -48,7 +48,7 @@ function finish(key:string,files:number,lines:number,reasons:string[],callTimeou
  return {key,writer:true,files,lines,seconds,level,reasons,weight};
 }
 
-export type SizingAnalysis={estimates:SizeEstimate[];oversized:string[];large:string[];fragmented:string[];totalLines:number;hint:number|null};
+export type SizingAnalysis={estimates:SizeEstimate[];oversized:string[];large:string[];fragmented:string[];totalLines:number;hint:number|null;/** estimated seconds the writer nodes run BEYOND one call's deadline, summed: the time-out exposure of the plan (finer nodes lower it; tiny extra nodes cannot dilute it) */excessSeconds:number};
 /**
  * Estimates every node; when the request carries a size hint, the hinted total is apportioned over the writer nodes by file weight and a node's estimate
  * never falls below its apportioned share (a directory scope with a vague goal is then still recognised as the big node it is).
@@ -64,7 +64,7 @@ export function analyzeSizing(nodes:SizeNode[],ctx:{callTimeoutMs:number;prompt?
  const writers=est.filter(e=>e.writer);
  return {estimates:est,oversized:writers.filter(e=>e.level==='oversized').map(e=>e.key),large:writers.filter(e=>e.level==='large').map(e=>e.key),
   fragmented:writers.length>=SIZING.minFragmentedNodes&&writers.filter(e=>e.lines<=SIZING.tinyLines).length>=SIZING.minFragmentedNodes?writers.filter(e=>e.lines<=SIZING.tinyLines).map(e=>e.key):[],
-  totalLines:writers.reduce((a,e)=>a+e.lines,0),hint};
+  totalLines:writers.reduce((a,e)=>a+e.lines,0),hint,excessSeconds:writers.reduce((a,e)=>a+Math.max(0,e.seconds-ctx.callTimeoutMs/1000),0)};
 }
 
 export type ManualConstraints={maxNodes:number|null;maxNodeMinutes:number|null;preferredNodeFiles:number|null};

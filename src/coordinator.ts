@@ -658,7 +658,7 @@ export class Coordinator {
   const manual=pol.breakdown.mode==='manual'?{maxNodes:pol.breakdown.requestedMaxNodes,maxNodeMinutes:pol.breakdown.maxNodeMinutes,preferredNodeFiles:pol.breakdown.preferredNodeFiles}:null;
   const deadline=this.callTimeoutMs(task,'node',{readOnly:false});
   const asNodes=(p:Plan)=>p.nodes as unknown as (SizeNode&{dependsOn:string[];priority?:number;tools?:string[]})[];
-  if(this.config.nodeSizing==='off'&&!manual)return {plan,hard:[],soft:[],analysis:{estimates:[],oversized:[],large:[],fragmented:[],totalLines:0,hint:null}};
+  if(this.config.nodeSizing==='off'&&!manual)return {plan,hard:[],soft:[],analysis:{estimates:[],oversized:[],large:[],fragmented:[],totalLines:0,hint:null,excessSeconds:0}};
   let analysis=analyzeSizing(asNodes(plan),{callTimeoutMs:deadline,prompt:task.prompt});
   if(this.adaptive&&this.config.adaptiveOptimizePlan&&this.config.nodeFragmentMerge&&analysis.fragmented.length){
    const m=mergeFragments(asNodes(plan),analysis.estimates,2*this.parallelSlots());const before=plan.nodes.length;
@@ -679,9 +679,11 @@ export class Coordinator {
   const adaptiveMode=this.config.schedulerMode==='adaptive';const pol=this.policyOf(task);const budget=this.budgetOf(task);
   const mk=(staged:boolean)=>planningPrompt(task.prompt,this.memory.retrieve(task.cwd,task.prompt),adaptiveMode,staged,this.planningHints(pol));
   const maxRepairs=pol.budget.planRepairs,maxRefine=pol.budget.planRefinements;let suffix='';let rejected=0,refined=0;
-  type Candidate={plan:Plan;result:Reply;planning:unknown;soft:string[];maxSeconds:number;oversized:number};
+  type Candidate={plan:Plan;result:Reply;planning:unknown;soft:string[];maxSeconds:number;oversized:number;excess:number};
   let fallback:Candidate|null=null;
-  const pick=(a:Candidate,b:Candidate|null):Candidate=>!b?a:(a.oversized<b.oversized||(a.oversized===b.oversized&&a.maxSeconds<b.maxSeconds))?a:b;
+  // The better plan is the one with the LESS estimated time-out exposure (seconds beyond a call's deadline, summed over nodes); ties: fewer oversized nodes, then the shorter longest node.
+  // A raw count of oversized nodes would punish a finer plan for having more nodes; the exposure measures the risk itself, and extra tiny nodes cannot dilute it.
+  const pick=(a:Candidate,b:Candidate|null):Candidate=>!b?a:(a.excess<b.excess||(a.excess===b.excess&&(a.oversized<b.oversized||(a.oversized===b.oversized&&a.maxSeconds<b.maxSeconds))))?a:b;
   for(;;){
    let result:Reply;
    try{result=await this.invoke(task,mk(this.planningStaged(task)),undefined,'plan',undefined,{promptFor:s=>mk(s)+suffix});}
@@ -702,7 +704,7 @@ export class Coordinator {
     const sized=this.sizePlan(task,reviewed,pol);
     if(sized.hard.length)throw new PlanValidationError(sized.hard,'constraint');
     const ws=sized.analysis.estimates.filter(e=>e.writer);
-    candidate={plan:sized.plan,result,planning,soft:sized.soft,maxSeconds:Math.max(0,...ws.map(e=>e.seconds)),oversized:sized.analysis.oversized.length};
+    candidate={plan:sized.plan,result,planning,soft:sized.soft,maxSeconds:Math.max(0,...ws.map(e=>e.seconds)),oversized:sized.analysis.oversized.length,excess:sized.analysis.excessSeconds};
    }catch(e:any){
     const problems=describePlanProblems(e);
     if(fallback){// a refinement attempt produced something unusable: the earlier valid plan stands
