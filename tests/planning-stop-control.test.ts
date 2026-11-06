@@ -165,3 +165,20 @@ test('P15 küçük istekte aşamalı planlama KAPALI (geriye dönük uyum): ilk 
  assert.equal(b.store.get(j.id)!.status,'PAUSED');assert.equal(plans(b).length,1);
  const c=arig(t,{nodes:[node('a')],config:{schedulerMode:'batch'},planCall:async()=>{throw TIMEOUT();}});const k=c.run();await k.done;await rerun(c,k.id);assert.ok(plans(c).length<=3);assert.equal(c.store.get(k.id)!.status,'BLOCKED');
 });
+
+// ── cancel/pause during a REFINEMENT planning call must end the task (a cancelled task never runs again) ─────────────────────────
+const files=(dir:string,n:number)=>Array.from({length:n},(_,i)=>`${dir}/f${i}.ts`);
+const coarsePlan=JSON.stringify({nodes:[{key:'backend',goal:'Implement the backend in full with tests',scopes:files('server',12),dependsOn:[],priority:10,readOnly:false,kind:'code',complexity:3}],checks:[]});
+for(const action of ['cancel','pause'] as const){
+ test(`P18 ${action} while the REFINEMENT planning call runs: the earlier valid plan is NOT resurrected — the task stays ${action==='cancel'?'CANCELLED':'PAUSED'}, no node starts, no provider call is left running`,async t=>{
+  let id='';const aborted:boolean[]=[];
+  const r=arig(t,{config:{stopPollMs:100},planTexts:[coarsePlan],planCall:async(n,input)=>{if(n===2){id=r.store.tasks()[0]!.id;r.store.requestControl(id,action);await hangUntilAbort(input,()=>aborted.push(true));}}});
+  const run=r.run();await run.done;
+  const want=action==='cancel'?'CANCELLED':'PAUSED';
+  assert.equal(r.store.get(run.id)!.status,want,'the control was applied');assert.equal(plans(r).length,2,'the refinement call was the one interrupted');
+  assert.equal(aborted.length,1,'the in-flight provider call was terminated');assert.equal(r.events(run.id,'planning_fallback_accepted').length,0,'a control stop is not a "failed refinement"');
+  assert.equal(r.store.nodes(run.id).length,0,'no DAG was created');assert.equal(r.started.length,0,'no agent started');
+  const log=types(r,run.id);assert.equal(log.filter((x:string)=>x==='RUNNING').length,1,'RUNNING is entered once (never again after the stop)');
+  await r.coordinator.tick();await sleep(50);assert.equal(r.store.get(run.id)!.status,want,'still '+want+' after another scheduler tick');assert.equal(plans(r).length,2);assert.equal(r.started.length,0);
+ });
+}

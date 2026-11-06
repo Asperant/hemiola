@@ -688,6 +688,7 @@ export class Coordinator {
    let result:Reply;
    try{result=await this.invoke(task,mk(this.planningStaged(task)),undefined,'plan',undefined,{promptFor:s=>mk(s)+suffix});}
    catch(e:any){
+    if(e instanceof ControlStop||this.stopping)throw e;// a user cancel/pause (or a worker shutdown) ends the task: it is never a "failed refinement" that the earlier plan may replace
     if(fallback){
      this.store.event(task.id,'planning_fallback_accepted',{reason:redact(String(e?.message??e)).slice(0,300),kept:'the last valid fallback plan',attempts:this.planningState(task).attempts.length});
      return fallback;
