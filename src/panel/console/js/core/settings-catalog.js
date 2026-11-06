@@ -80,6 +80,7 @@ export const CATALOG=[
  E('autoResumeInterrupted','tasks','Kesilen görevleri kendiliğinden sürdür','Servis yeniden başlayınca yarıda kalan görevi otomatik sürdür.','Kapalıyken görev duraklatılır, siz devam ettirirsiniz.','file','bool','autoResumeInterrupted'),
  E('writerNodeTimeoutMs','tasks','Yazıcı düğüm süresi','0 = genel tavan.','Yazıcı ajanın süre sınırı.','file','ms','writerNodeTimeoutMs'),
  E('nodeTimeoutCeilingMs','tasks','Tek ajan çağrısı azami süresi','Hiçbir düğüm çağrısı bunu aşamaz.','Aşılırsa çağrı sonlandırılır.','file','ms','nodeTimeoutCeilingMs'),
+ E('nodeProgressQuietMs','tasks','Çalışan ajanı kesme eşiği','Süre dolduğunda, bu kadar süredir ilerleme göstermeyen çağrı sonlandırılır; ilerleyen çağrı tavana kadar sürer (0 = kapalı).','Düşük değer çalışan ajanı erken keser.','file','ms','nodeProgressQuietMs'),
  E('planningStagedPromptChars','tasks','Aşamalı planlama: istem eşiği','İstem bu uzunluğu aşarsa aşamalı planlama.','Büyük işleri sınırlı ilk fazla başlatır.','file','int','planningStagedPromptChars'),
  E('planningStagedFiles','tasks','Aşamalı planlama: dosya eşiği','Proje bu dosya sayısını aşarsa aşamalı planlama.','Büyük projelerde planlamayı sınırlar.','file','int','planningStagedFiles'),
  E('fingerprintMaxBytes','tasks','Proje parmak izi: bayt sınırı','Parmak izi hesaplanacak azami boyut.','Aşılırsa kapsam bilgisi eksik kalır.','file','bytes','fingerprintMaxBytes'),

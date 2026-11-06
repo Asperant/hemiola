@@ -329,7 +329,7 @@ live('AS17 REAL COORDINATOR, fail-over and retry: a provider that reports exhaus
  const ev=JSON.parse(readFileSync(join(c.f.proj,'pkga','evidence.json'),'utf8'));assert.match(String(ev.git),/EROFS|Read-only/);
 });
 live('AS18 REAL COORDINATOR, partial writer: a writer that times out after a partial write INSIDE the sandbox leaves verified-empty process-namespace evidence; its file is kept; the bounded continuation is dispatched and is itself confined; the task completes',async t=>{
- const c=coordFx(t,['Write pkga slow'],{providerTimeoutMs:1500,maxRetries:0,nodeTimeoutMs:1500} as any);
+ const c=coordFx(t,['Write pkga slow'],{providerTimeoutMs:1500,maxRetries:0,nodeTimeoutMs:1500,nodeProgressQuietMs:0/* this test is about the fixed deadline: the writer must be cut at 1.5 s */} as any);
  const run=c.run();await run.done;
  assert.equal(c.store.get(run.id)!.status,'COMPLETED',JSON.stringify(c.payload(run.id).outcome??c.payload(run.id).error));
  assert.equal(c.events(run.id,'provider_timeout').length,1);assert.ok(c.events(run.id,'node_partial_recovered').length<=1);

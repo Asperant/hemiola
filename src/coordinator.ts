@@ -54,6 +54,8 @@ export class PlanningBlocked extends StopError{constructor(message:string,attemp
 export type PlanAttempt={n:number;provider:string;model:string|null;effort:string|null;/** tier of the model used (absent in records written before the economic routing policy) */tier?:string|null;staged:boolean;callId:string;startedAt:number;endedAt:number|null;durationMs:number|null;outcome:'completed'|'timeout'|'failed'|'stopped'|'interrupted';errorClass?:string;error?:string};
 /** A provider call that is running right now in this worker (published in the heartbeat and used for cancellation). */
 export type ActiveCall={callId:string;taskId:string;node:string;role:string;provider:string;model:string|null;effort:string|null;attempt:number;staged:boolean;startedAt:number;deadlineAt:number;timeoutMs:number;pid:number|null;ac:AbortController;stop:{action:'pause'|'cancel';requestedAt:number;dispatchedAt:number|null;termination:'pending'|'sigterm'|'sigkill'|'confirmed'|'unconfirmed'}|null};
+/** Provider observations carried by a reply or an error (Antigravity turn trace, soft-deadline extensions) for the model_call event. */
+const traceOf=(x:any):unknown=>x&&(x.trace||x.deadline)?{...(x.trace??{}),...(x.deadline?{deadline:x.deadline}:{})}:undefined;
 export const isTimeout=(m:string)=>/Timeout waiting for|Provider timeout/i.test(m);
 /**
  * Structured facts about WHY a provider call failed and whether its process tree was verified gone — the evidence automatic continuation of a partial writer is decided
@@ -453,6 +455,16 @@ export class Coordinator {
   * the task's budget.nodeDeadlineMs, else the global writerNodeTimeoutMs (0 = same as providerTimeoutMs), never above nodeTimeoutCeilingMs. The preferred remedy for
   * a long node is a smaller node (sizing, plan refinement); a longer deadline is the explicit, bounded exception.
   */
+ /**
+  * Progress-aware deadline for a writer node call (see Invocation.extend): the fixed call deadline stays the SOFT limit; a call that keeps showing provider progress is allowed to continue up to
+  * nodeTimeoutCeilingMs instead of being killed (and redone by another provider) while it works. Not for the planner, final/read-only calls, a deadline the task fixed itself, or Antigravity (its CLI
+  * enforces its own print timeout and shows no usable progress).
+  */
+ extendFor(task:Pick<Task,'id'|'payload'>,role:string,provider:string,node?:{readOnly?:boolean}):{ceilingMs:number;quietMs:number}|undefined{
+  const c=this.config;if(role!=='node'||node?.readOnly||provider==='antigravity'||c.nodeProgressQuietMs<=0)return undefined;
+  if(this.policyOf(task).budget.nodeDeadlineMs!==null)return undefined;
+  const soft=this.callTimeoutMs(task,role,node);return c.nodeTimeoutCeilingMs>soft?{ceilingMs:c.nodeTimeoutCeilingMs,quietMs:c.nodeProgressQuietMs}:undefined;
+ }
  callTimeoutMs(task:Pick<Task,'id'|'payload'>,role:string,node?:{readOnly?:boolean}):number{
   const c=this.config;
   // Planning (and the leader's plan continuations) is the one phase where a silent provider blocks EVERYTHING, and a healthy planner answers in seconds: it gets its own, shorter deadline
@@ -529,13 +541,13 @@ export class Coordinator {
     this.calls.set(callId,active);this.startStopWatch();
     dispatched=true;this.store.event(task.id,'provider_call_started',{callId,node:active.node,role,provider:call.provider,model:call.model||null,effort:call.effort||null,attempt:attemptNo,staged,startedAt:invocationStarted,deadlineAt:active.deadlineAt,timeoutMs,resumedSession:!!(node&&priorProvider===chosen.provider&&priorSession)});
     scratchDir=freshScratch(task.id,active.node);
-    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,sessionId:priorProvider===chosen.provider?priorSession:undefined,scratchDir,signal:active.ac.signal,readOnly:node?node.readOnly===true:true/* planner and reporter never write */,inactivityMs:this.config.providerInactivityMs[call.provider]??0,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId, node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
+    const result=await this.executor({id:node?.id||task.id,provider:call.provider,cwd:task.cwd,prompt:sendPrompt,model:call.model,effort:call.effort,timeout:timeoutMs,extend:this.extendFor(task,role,call.provider,node),sessionId:priorProvider===chosen.provider?priorSession:undefined,scratchDir,signal:active.ac.signal,readOnly:node?node.readOnly===true:true/* planner and reporter never write */,inactivityMs:this.config.providerInactivityMs[call.provider]??0,hooks:{onSandbox:info=>this.store.event(task.id,'worker_sandbox',{callId, node:active.node,role,provider:call.provider,...info}),onContainment:info=>this.store.event(task.id,'worker_containment',{callId,node:active.node,role,provider:call.provider,...info}),onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
     const scratch=scratchUsage(scratchDir);
     this.store.event(task.id,'scratch_audit',{node:active.node,callId,files:scratch.files,bytes:scratch.bytes,...(scratch.truncated?{truncated:true}:{}),enforcement:'observe',note:'scratch output is disposable, excluded from project ownership and discarded; it never stops the task'});
     if(planningCall)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:'completed'});
     if(this.adaptive)this.pcap.onSuccess(chosen.provider);finishCall('completed');// the call ended: its estimate is now 'settling' until this provider's next complete post-call observation
     this.store.setProvider(chosen.provider,{...this.state(chosen.provider),healthy:true,blockedUntil:0,failures:0,total:(state.total||0)+1,successes:(state.successes||0)+1,avgLatencyMs:state.avgLatencyMs?state.avgLatencyMs*.8+(Date.now()-invocationStarted)*.2:Date.now()-invocationStarted,avgTokens:state.avgTokens?state.avgTokens*.8+Math.ceil((prompt.length+result.text.length)/4)*.2:Math.ceil((prompt.length+result.text.length)/4)});
-    const recs=usageRecords(callId,chosen.provider,sendPrompt.length,result.text.length,result.usage);recordUsage(this.store.db,task.id,recs);this.modelCallEvent(task,node,role,callId,call,invocationStarted,'completed',recs,undefined,result.trace);
+    const recs=usageRecords(callId,chosen.provider,sendPrompt.length,result.text.length,result.usage);recordUsage(this.store.db,task.id,recs);this.modelCallEvent(task,node,role,callId,call,invocationStarted,'completed',recs,undefined,traceOf(result));
     // Adaptive mode: the post-call quota observation (a slow CLI/endpoint read) runs OFF the critical path — the call is already finished and its
     // reservation is settling (still counted by the guard), so the provider slot and the pool can move on at once. Batch mode keeps awaiting it.
     if(this.adaptive)this.observeInBackground(task,chosen.provider,chosen.scope,beforeRem);else await this.afterCall(task,chosen.provider,chosen.scope,beforeRem);
@@ -591,7 +603,7 @@ export class Coordinator {
     const timedOut=isTimeout(error);if(timedOut&&node){const resumed=!!node.sessionId;node.sessionId=undefined;this.store.saveNode(task.id,node);this.store.event(task.id,'fresh_session_required',{node:active.node,callId,reason:'provider timeout/failure never resumes the old provider session',sessionDropped:resumed});}const failUsage=e?.usage&&e.usage.partial?{...e.usage,source:'reported'}:undefined;const frecs=usageRecords(callId,chosen.provider,sendPrompt.length,0,failUsage);recordUsage(this.store.db,task.id,frecs);
     this.store.event(task.id,'provider_error',{provider:chosen.provider,kind,error,callId,...(timedOut?{classification:'timeout'}:{})});
     if(timedOut)this.store.event(task.id,'provider_timeout',{callId,provider:chosen.provider,model:call.model||null,effort:call.effort||null,role,node:active.node,attempt:attemptNo,durationMs:Date.now()-invocationStarted,timeoutMs,classification:'timeout',fallback:'the next eligible provider is tried; otherwise a bounded task-level retry'});
-    this.modelCallEvent(task,node,role,callId,call,invocationStarted,'failed',frecs,timedOut?'timeout':kind,e?.trace);
+    this.modelCallEvent(task,node,role,callId,call,invocationStarted,'failed',frecs,timedOut?'timeout':kind,traceOf(e));
     if(planningCall&&!compatErr)this.recordPlanAttempt(task,{n:attemptNo,provider:call.provider,model:call.model||null,effort:call.effort||null,tier:sel.option.tier,staged,callId,startedAt:invocationStarted,endedAt:Date.now(),durationMs:Date.now()-invocationStarted,outcome:timedOut?'timeout':'failed',errorClass:timedOut?'timeout':kind,error:error.slice(0,200)});
     lastFailure={provider:chosen.provider,model:call.model||null,effort:call.effort||null,callId,kind:timedOut?'timeout':kind};
     // Structured facts about WHY the call failed and whether its process tree was verified gone: the adaptive runner needs them to decide, from evidence, whether a writer that left files behind may be continued.

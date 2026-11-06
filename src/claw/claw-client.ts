@@ -9,7 +9,7 @@ import {agentLaunch} from '../sandbox/agent.js';
 import {verifySandbox,verifyAgentSandbox,verifyContainment,waitNamespaceEmpty,processesInPidNamespace} from '../sandbox/verify.js';
 import {probeContainment} from '../sandbox/capability.js';
 import {cleanEvidence,stallInfo} from '../providers/interaction.js';
-export type Invocation={id:string;provider:Provider;cwd:string;prompt:string;model?:string;effort?:string;sessionId?:string;timeout?:number;/** Per-call disposable directory outside the project, mounted only at ORCHESTRATOR_SCRATCH. */scratchDir?:string;/** Controlled cancellation (user STOP/CANCEL): aborting terminates the provider process group and rejects with ProviderAborted. */signal?:AbortSignal;/** The call must not modify the project (read-only node, planner, reporter). With sandbox mode `enforce-readonly` this decides whether the worker is wrapped in bwrap; absent/false = not sandboxed. */readOnly?:boolean;/** Inactivity watchdog (0/absent = off): the call is terminated as `stalled` when the provider shows no progress for this long. Only provider-derived progress resets it; it is suspended while a tool call is in flight; the total `timeout` still applies. */inactivityMs?:number;/** Lifecycle hooks (pid known / termination progress / whether the sandbox was applied). */hooks?:{onSpawn?:(pid:number)=>void;onTerminate?:(info:{signal:'SIGTERM'|'SIGKILL'})=>void;onSandbox?:(info:SandboxReport)=>void;onContainment?:(info:ContainmentReport)=>void}};
+export type Invocation={id:string;provider:Provider;cwd:string;prompt:string;model?:string;effort?:string;sessionId?:string;timeout?:number;/** Progress-aware deadline (writer node calls of providers that show progress): `timeout` becomes a SOFT deadline. When it passes, a call that showed progress (or has a tool in flight) within `quietMs` keeps running, re-checked until it goes quiet for `quietMs` or `ceilingMs` since the start is reached. The provider's own hard timer is moved to `ceilingMs`. Absent = the plain fixed deadline. */extend?:{ceilingMs:number;quietMs:number};/** Per-call disposable directory outside the project, mounted only at ORCHESTRATOR_SCRATCH. */scratchDir?:string;/** Controlled cancellation (user STOP/CANCEL): aborting terminates the provider process group and rejects with ProviderAborted. */signal?:AbortSignal;/** The call must not modify the project (read-only node, planner, reporter). With sandbox mode `enforce-readonly` this decides whether the worker is wrapped in bwrap; absent/false = not sandboxed. */readOnly?:boolean;/** Inactivity watchdog (0/absent = off): the call is terminated as `stalled` when the provider shows no progress for this long. Only provider-derived progress resets it; it is suspended while a tool call is in flight; the total `timeout` still applies. */inactivityMs?:number;/** Lifecycle hooks (pid known / termination progress / whether the sandbox was applied). */hooks?:{onSpawn?:(pid:number)=>void;onTerminate?:(info:{signal:'SIGTERM'|'SIGKILL'})=>void;onSandbox?:(info:SandboxReport)=>void;onContainment?:(info:ContainmentReport)=>void}};
 /** Lifecycle of the OS isolation of one call, reported through `hooks.onSandbox`:
  *  requested   bwrap is about to be started (nothing is running yet)
  *  established the worker was inspected from the host and IS inside the sandbox (only now does it receive its request)
@@ -33,7 +33,7 @@ export type ContainmentReport={state:'requested'|'established'|'failed'|'stopped
  *  - containment unavailable: always false. */
 export class ProviderAborted extends Error{constructor(public readonly confirmed:boolean,public readonly terminatedBy:'SIGTERM'|'SIGKILL'|null,public readonly terminationMs:number,public readonly pid:number|null,public readonly termination?:Termination){super(confirmed?'Provider call stopped on request; process group terminated':'Provider call stop requested; termination NOT confirmed');this.name='ProviderAborted';}}
 /** Provider-reported usage that was available when the call FAILED (partial, never invented): attached to the error by the worker when the SDK had already counted tokens. */
-export type Reply={text:string;sessionId?:string;usage?:any;/** Antigravity only: timing facts of the turn (see AgyTurnTrace); observation, never a decision input. */trace?:any;model?:string;/** How the worker's process tree ended (present for supervised workers). */termination?:Termination;/** Set by the coordinator: what the routing layer actually sent. */routed?:{provider:string;model?:string;effort?:string}};
+export type Reply={text:string;sessionId?:string;usage?:any;/** Antigravity only: timing facts of the turn (see AgyTurnTrace); observation, never a decision input. */trace?:any;/** Present when the soft deadline was extended: how often, and the facts of the last decision. */deadline?:{softMs:number;extensions:number;extendedMs:number;lastQuietMs:number};model?:string;/** How the worker's process tree ended (present for supervised workers). */termination?:Termination;/** Set by the coordinator: what the routing layer actually sent. */routed?:{provider:string;model?:string;effort?:string}};
 export type Executor=(input:Invocation)=>Promise<Reply>;
 const PROVIDER_WORKER=new URL('./provider-worker.js',import.meta.url);
 type Kind='plain'|'contained'|'sandboxed';
@@ -62,7 +62,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
  if(input.signal?.aborted){reject(new ProviderAborted(true,null,0,null));return;}// never spawn after a stop
  if(input.inactivityMs&&input.inactivityMs>0&&containment?.mode!=='pidns-required'){reject(new Error(`Inactivity watchdog refused: it requires processContainment "pidns-required" (verified, fail-closed process-tree termination), not "${containment?.mode??'off'}"; nothing was started`));return;}// a stall report is only truthful when the tree end is verified
  let settled=false;let timedOut=false;let aborting:{at:number;by:'SIGTERM'|'SIGKILL'|null}|null=null;let exited=false;let failing:(Error&{termination?:Termination})|null=null;
- let timer:NodeJS.Timeout|undefined;let worker:ChildProcess|undefined;let onAbort:(()=>void)|undefined;
+ let timer:NodeJS.Timeout|undefined;let extTimer:NodeJS.Timeout|undefined;let extInfo={softMs:0,extensions:0,extendedMs:0,lastQuietMs:0};let worker:ChildProcess|undefined;let onAbort:(()=>void)|undefined;
  let kind:Kind='plain';let lifecycle:'none'|'requested'|'established'|'ended'='none';let stderrTail='';let unavailable=false;
  let stalled=false;let stallIdle=0;let lastProgress=0;let toolsOpen=0;let evidence:string[]=[];let replied=false;let idleTimer:NodeJS.Timeout|undefined;
  let pidNs:string|null=null;let establishedAtExit=false;let requestSent=false;let stopStarted=false;let hardKilled=false;let pendingReply:any=undefined;
@@ -71,7 +71,7 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
  const supervised=()=>kind!=='plain';
  /** supervision timing: the settings of the feature that started this worker, then the other one, then the default */
  const t=(k:keyof Supervision,d:number):number=>((kind==='sandboxed'?sandbox:containment)?.[k]??containment?.[k]??sandbox?.[k]??d);
- const finish=(error?:Error,value?:Reply)=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(stopTimer);clearTimeout(hardTimer);clearTimeout(drainTimer);clearTimeout(idleTimer);if(onAbort)input.signal?.removeEventListener('abort',onAbort);if(error)reject(error);else resolve(value!);};
+ const finish=(error?:Error,value?:Reply)=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(extTimer);if(extInfo.extensions>0){if(error)Object.assign(error,{deadline:{...extInfo}});else if(value)value.deadline={...extInfo};}clearTimeout(stopTimer);clearTimeout(hardTimer);clearTimeout(drainTimer);clearTimeout(idleTimer);if(onAbort)input.signal?.removeEventListener('abort',onAbort);if(error)reject(error);else resolve(value!);};
  // The group is signalled, not just the worker: the worker leads its own process group (detached), so this also reaches the provider CLI and anything it spawned in that group.
  // Supervised, the leader is the bwrap supervisor and its death tears down the whole pid namespace (setsid, double fork, scrubbed environment and ignored signals do not matter).
  const kill=(signal:NodeJS.Signals)=>{if(worker?.pid)try{process.kill(-worker.pid,signal);}catch{try{worker.kill(signal);}catch{/* already gone */}}};
@@ -176,11 +176,25 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
    setTimeout(()=>{if(!settled)finish(new ProviderAborted(false,aborting!.by,Date.now()-aborting!.at,w.pid??null,termInfo(null,'none','forced')));},10000).unref();
   };
   input.signal?.addEventListener('abort',onAbort,{once:true});
-  timer=setTimeout(()=>{
+  const expire=()=>{
    timedOut=true;
    if(sup){beginStop(true);return;}
    kill('SIGTERM');setTimeout(()=>{kill('SIGKILL');finish(Object.assign(new Error('Provider timeout; reconcile checkpoint before retry'),{termination:termInfo(null,'none','forced')}));},3000).unref();
-  },(input.timeout||300000)+(sup?t('deadlineGraceMs',15000):15000));
+  };
+  const soft=input.timeout||300000;const ext=input.extend&&input.extend.ceilingMs>soft&&input.extend.quietMs>0?input.extend:undefined;
+  timer=setTimeout(expire,(ext?ext.ceilingMs:soft)+(sup?t('deadlineGraceMs',15000):15000));// backstop: the provider's own timer (moved to the ceiling when extended) normally fires first
+  if(ext){
+   // Progress-aware deadline: at the soft deadline a call that is demonstrably alive (provider progress within quietMs, or a tool call in flight) is left running; it is judged again
+   // every few seconds and ends when it goes quiet for quietMs or reaches the ceiling. Codex progress is coarse (nothing arrives while one long model step runs), hence the generous quietMs.
+   extInfo.softMs=soft;const began=Date.now();const every=Math.max(50,Math.min(15000,Math.floor(ext.quietMs/4)));
+   const judge=()=>{
+    if(busy())return;
+    const now=Date.now();const quiet=toolsOpen>0?0:now-lastProgress;extInfo.lastQuietMs=quiet;
+    if(quiet>=ext.quietMs||now-began>=ext.ceilingMs){expire();return;}
+    extInfo.extensions++;extInfo.extendedMs=now-began-soft;extTimer=setTimeout(judge,every);extTimer.unref();
+   };
+   extTimer=setTimeout(judge,soft);extTimer.unref();
+  }
   // Control messages from the worker are not replies. `progress`/`evidence` come from the provider's own events (never from a worker timer); only the first non-control message is the reply.
   w.on('message',(r:any)=>{
    if(r&&typeof r==='object'&&typeof r.orchestrator==='string'){
@@ -223,8 +237,9 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
   if(w.pid)hook('onSpawn',()=>input.hooks?.onSpawn?.(w.pid!));
   const send=()=>{
    requestSent=true;lastProgress=Date.now();armIdle();
-   if(!sup)w.send(input&&{...input,signal:undefined,hooks:undefined});
-   else try{w.send({...input,signal:undefined,hooks:undefined},undefined,undefined,()=>{/* a failed write is reported by the 'error'/'exit' handlers above */});}catch{/* channel already closed: same */}
+   const wire=input.extend&&input.extend.ceilingMs>(input.timeout||300000)?{...input,timeout:input.extend.ceilingMs}:input;
+   if(!sup)w.send(input&&{...wire,signal:undefined,hooks:undefined});
+   else try{w.send({...wire,signal:undefined,hooks:undefined},undefined,undefined,()=>{/* a failed write is reported by the 'error'/'exit' handlers above */});}catch{/* channel already closed: same */}
   };
   if(failing||settled)return;// a hook failure above already terminated the worker: it must not be handed work while it dies
   if(!sup){send();return;}
