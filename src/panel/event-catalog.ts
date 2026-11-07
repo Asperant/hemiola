@@ -43,7 +43,7 @@ add('security','info','worker_sandbox','worker_containment');
 add('security','info','scratch_audit');
 add('security','info','scope_audit');
 add('security','error','user_dirty_overwrite');
-add('recovery','info','node_repair_requested');
+add('recovery','info','node_repair_requested','agent_blocked_repair_handoff');
 add('recovery','info','node_repair_redirected');
 add('recovery','warning','repair_owner_ambiguity');
 add('recovery','warning','result_contract_invalid','node_repair_refused','checkpoint_mismatch');
