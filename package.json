@@ -10,6 +10,7 @@
     "build": "tsc && node scripts/ensure-bin-modes.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node scripts/run-tests.mjs",
+    "test:browser": "npm run build && node scripts/run-browser-tests.mjs",
     "doctor": "node dist/src/cli.js doctor",
     "verify-dist": "node scripts/verify-dist.mjs .",
     "stage-release": "node scripts/stage-release.mjs"

@@ -34,8 +34,9 @@ export async function startFixture(o:FixtureOpts={}){
  const panel=createPanel({store,dataDir:data,sourceDir:SOURCE,port:o.port??0,token:TOKEN,config,resources:res,capabilities:async()=>caps,sessionFile:o.sessionFile?join(dir,'sessions.json'):undefined,isAlive:()=>alive,rootUi:o.rootUi??'console',liveConfigPath:cfgPath,
   scheduler:{configPath:cfgPath,lock:async<T>(fn:()=>Promise<T>)=>fn(),verifyTimeoutMs:200,sleep:async()=>{},restartWorker:async()=>{throw new Error('restart disabled in fixtures');}}} as any);
  await panel.listen();const port=panel.address().port;
+ let closing:Promise<void>|null=null;
  return {dir,data,cwd,store,panel,port,base:`http://127.0.0.1:${port}`,seeded,cfgPath,beat,
-  async close(){clearInterval(timer);await panel.close();store.close();if(!o.dir)rmSync(dir,{recursive:true,force:true});}};
+  close(){return closing??(closing=(async()=>{clearInterval(timer);try{await panel.close();}finally{try{store.close();}finally{if(!o.dir)rmSync(dir,{recursive:true,force:true});}}})());}};
 }
 export const loginUrl=(base:string)=>`${base}/login?key=${TOKEN}`;
 // CLI: node dist/tests/console-fixture-server.js [scenario flags as JSON] — prints the base URL and keeps running

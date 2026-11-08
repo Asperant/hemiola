@@ -14,32 +14,39 @@ const CHROME=process.env.CHROME_BIN||['/usr/bin/google-chrome','/usr/bin/chromiu
 const available=existsSync(PW)&&!!CHROME;
 let browser:any;
 const SKIP=available?false:'no playwright-core / Chrome found (set PLAYWRIGHT_CORE and CHROME_BIN)';
-test.before(async()=>{if(!available)return;const {chromium}=createRequire(import.meta.url)(PW);browser=await chromium.launch({executablePath:CHROME,args:['--no-sandbox']});});
+test.before(async()=>{if(!available)return;const {chromium}=createRequire(import.meta.url)(PW);browser=await chromium.launch({headless:true,executablePath:CHROME,args:['--no-sandbox','--disable-gpu','--disable-background-networking','--renderer-process-limit=4']});});
 test.after(async()=>{if(browser)await browser.close();});
 
 type Page=any;
 const freePort=()=>new Promise<number>(res=>{const s=createServer();s.listen(0,'127.0.0.1',()=>{const p=(s.address() as any).port;s.close(()=>res(p));});});
 async function open(t:any,fx:FixtureOpts={},o:{w?:number;h?:number;scheme?:'light'|'dark';hash?:string;keepErrors?:boolean}={}){
- const f=await startFixture(fx);t.after(()=>f.close());
- const ctx=await browser.newContext({viewport:{width:o.w??1440,height:o.h??900},colorScheme:o.scheme??'dark'});t.after(()=>ctx.close());
+ const f=await startFixture(fx);let fixtureClosing:Promise<void>|null=null;const closeFixture=()=>fixtureClosing??(fixtureClosing=f.close());t.after(()=>closeFixture());
+ const ctx=await browser.newContext({viewport:{width:o.w??1440,height:o.h??900},colorScheme:o.scheme??'dark'});let closing:Promise<void>|null=null;const close=()=>closing??(closing=(async()=>{try{await ctx.close();}finally{await closeFixture();}})());t.after(()=>close());
  const page:Page=await ctx.newPage();const errors:string[]=[];
  page.on('pageerror',(e:any)=>errors.push('PAGEERROR '+e.message));page.on('console',(m:any)=>{if(m.type()==='error')errors.push('CONSOLE '+m.text());});page.on('requestfailed',(r:any)=>{if(!/\/api\/stream/.test(r.url()))errors.push('REQFAIL '+r.url());});
  await page.goto(loginUrl(f.base));await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});
  if(o.hash)await go(page,f.base,o.hash);
- return {f,page,errors,ctx};
+ return {f,page,errors,ctx,close};
 }
 async function go(page:Page,base:string,hash:string){await page.evaluate((h:string)=>{location.hash=h;},hash);await settle(page);}
 async function settle(page:Page){await page.waitForTimeout(150);await page.waitForFunction(()=>{const v=document.querySelector('#view');return !!v&&!v.querySelector('[aria-busy="true"]')&&v.children.length>0;},null,{timeout:15000});await page.waitForTimeout(250);}
 const text=(page:Page,sel='#view')=>page.evaluate((s:string)=>document.querySelector(s)?.textContent||'',sel);
 
+test('safe smoke: local console fixture starts and renders the main landmark',{skip:SKIP},async t=>{
+ const {page,errors}=await open(t,{empty:true});
+ assert.equal(await page.evaluate(()=>document.documentElement.lang),'tr');
+ assert.ok(await page.$('main#main'),'main landmark rendered');assert.deepEqual(errors,[]);
+});
+
 test('every route renders without console errors, CSP violations or failed requests (light and dark)',{skip:SKIP},async t=>{
  for(const scheme of ['dark','light'] as const){
-  const {f,page,errors}=await open(t,{tasks:['completed','parallel','budget','refused','withheld','cleanup','hostile'],sandboxProbe:true},{scheme});
+  const {f,page,errors,close}=await open(t,{tasks:['completed','parallel','budget','refused','withheld','cleanup','hostile'],sandboxProbe:true},{scheme});
   const ids=f.seeded.ids;
   const routes=['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.completed+'/files','#/tasks/'+ids.completed+'/verification','#/tasks/'+ids.completed+'/security','#/tasks/'+ids.completed+'/usage','#/tasks/'+ids.completed+'/events','#/tasks/'+ids.completed+'/result',
   '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory','#/settings','#/settings/models','#/settings/scheduler','#/settings/safety','#/settings/diagnostics','#/settings/about'];
   for(const h of routes){await go(page,f.base,h);const body=await text(page);assert.ok(body.trim().length>40,`${scheme} ${h}: empty page`);assert.ok(!/Bu bölüm yüklenemedi|Görünüm çizilemedi/.test(body),`${scheme} ${h}: error box on a healthy fixture`);assert.ok(!/\[object |undefined|NaN/.test(body),`${scheme} ${h}: leaked JS value in the page text`);}
   assert.deepEqual(errors,[],scheme+': '+errors.join('\n'));
+  await close();
  }
 });
 
@@ -175,10 +182,11 @@ test('tablet (1024): collapsed rail, drawer overlays the content with a scrim, w
 test('no page-level horizontal overflow on key pages at 1920, 1440, 1024 and 390 px (long titles, paths and hashes included)',{skip:SKIP},async t=>{
  const sizes=[[1920,1080],[1440,900],[1024,768],[390,844]] as const;
  for(const [w,h] of sizes){
-  const {page,f}=await open(t,{tasks:['completed','parallel','budget','cleanup','large','hostile']},{w,h});
+  const {page,f,close}=await open(t,{tasks:['completed','parallel','budget','cleanup','large','hostile']},{w,h});
   const ids=f.seeded.ids;
   for(const hh of ['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.cleanup,'#/tasks/'+ids.large+'/dag','#/runs','#/providers/codex','#/system','#/security','#/events','#/projects','#/settings/safety','#/settings/models']){
    await go(page,f.base,hh);const over=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);assert.ok(over<=1,`${w}px ${hh}: page overflows by ${over}px`);}
+  await close();
  }
 });
 
@@ -225,8 +233,10 @@ test('UNKNOWN / STALE are never drawn as numbers: unknown quota is hatched + "bi
  await go(u.page,u.f.base,'#/providers/claude');assert.match(await text(u.page),/Kota verisi yok — bilinmiyor|Bilinmiyor/);
  await go(u.page,u.f.base,'#/tasks/'+u.f.seeded.ids.completed+'/usage');assert.match(await text(u.page),/BİLİNMİYOR/);
  await go(u.page,u.f.base,'#/runs');await u.page.click('#view tr[data-href] >> nth=0');await u.page.waitForSelector('#drawer:not([hidden])');assert.match(await text(u.page,'#drawer'),/BİLİNMİYOR/);
+ await u.close();
  const s=await open(t,{tasks:['completed'],quota:'stale'},{hash:'#/overview'});assert.match(await text(s.page,'#lanes'),/eski/);assert.ok(await s.page.$('#lanes .bar.stale'));
  await go(s.page,s.f.base,'#/providers');assert.match(await text(s.page),/eski/);
+ await s.close();
 });
 
 test('overview is a control room: heartbeat-derived live runs, provider lanes, queue, attention; worker offline / providers unavailable are stated, not hidden',{skip:SKIP},async t=>{
@@ -234,12 +244,18 @@ test('overview is a control room: heartbeat-derived live runs, provider lanes, q
  assert.equal(await a.page.$$eval('#active-runs tbody tr',(r:any[])=>r.length),4);assert.match(await text(a.page,'.strip'),/Çalışan çağrı\s*4/);assert.equal(await a.page.$$eval('#lanes .lane',(r:any[])=>r.length),3);
  assert.match(await text(a.page,'#queue'),/Sırada/);assert.match(await text(a.page,'#attention'),/Görev bütçesi tükendi/);assert.ok(await a.page.$('#active-runs .badge'),'protection badge on each run');
  assert.match(await text(a.page,'#lanes'),/Eşzamanlılık\s*\d\/2/);assert.ok(!(await text(a.page,'.strip')).includes('64'),'the ready=64 probe is not shown anywhere');
+ await a.close();
  const off=await open(t,{tasks:['parallel','completed'],worker:'offline'},{hash:'#/overview'});
  assert.match(await text(off.page),/Worker çalışmıyor — görevler ilerleyemez/);assert.match(await text(off.page,'.strip'),/çevrimdışı/);assert.match(await text(off.page,'#active-runs'),/Canlı çalıştırma yok|Worker çalışmıyor/);assert.match(await text(off.page,'.top'),/Worker çevrimdışı/);assert.equal(await off.page.$$eval('#active-runs tbody tr',(r:any[])=>r.length),0,'persisted RUNNING nodes are not shown as live runs');
+ await off.close();
  const stale=await open(t,{tasks:['completed'],worker:'stale'},{hash:'#/overview'});assert.match(await text(stale.page,'.strip'),/nabız eski/);
+ await stale.close();
  const un=await open(t,{tasks:['completed'],providerUnavailable:'codex'},{hash:'#/overview'});assert.match(await text(un.page,'#lanes'),/Kullanılamıyor/);
+ await un.close();
  const calm=await open(t,{tasks:['completed']},{hash:'#/overview'});assert.match(await text(calm.page,'#attention'),/Müdahale gerektiren bir durum yok/);
+ await calm.close();
  const emptyP=await open(t,{empty:true},{hash:'#/overview'});assert.match(await text(emptyP.page,'#active-runs'),/Şu an çalışan ajan yok/);assert.match(await text(emptyP.page,'#queue'),/Kuyruk boş/);
+ await emptyP.close();
 });
 
 test('security page: posture, coverage and events are evidence-based and link to tasks and runs; protection badges carry text',{skip:SKIP},async t=>{
@@ -285,7 +301,7 @@ test('runs: global table opens a lifecycle drawer at #/runs/<callId>; the drawer
 });
 
 test('providers: list → detail as one entity; read-only note; estimate only with enough data and labelled Tahmini; no write controls',{skip:SKIP},async t=>{
- const {page,f}=await open(t,{tasks:['completed']},{hash:'#/providers'});
+ const {page,f,close}=await open(t,{tasks:['completed']},{hash:'#/providers'});
  assert.equal(await page.$$eval('#view tbody tr',(r:any[])=>r.length),3);await page.click('#view tr[data-href] >> nth=1');await settle(page);assert.match(await page.evaluate(()=>location.hash),/^#\/providers\/(claude|codex|antigravity)$/);
  const body=await text(page);for(const s of ['Durum ve politika','Kota','Kullanım (son 24 saat)','Modeller ve yetenek','Adaptif eşzamanlılık durumu','Rezervasyonlar','Son hatalar'])assert.ok(body.includes(s),s);
  assert.match(body,/Salt okunur görünüm/);assert.match(body,/Eğilim için yeterli veri yok/);assert.ok(!/Tahmini tükenme/.test(body),'no estimate without data');assert.match(body,/Doğrulanmıyor/);
@@ -293,13 +309,16 @@ test('providers: list → detail as one entity; read-only note; estimate only wi
  const now=Date.now();for(let i=0;i<12;i++)f.store.db.prepare('INSERT INTO quota_snapshots(provider,payload,created_at) VALUES(?,?,?)').run('codex',JSON.stringify({provider:'codex',window:'five_hour',remaining:90-i*4,resetsAt:now+3*3600e3,fetchedAt:now-(12-i)*5*60_000-1000,freshness:'fresh',source:'observed'}),now-(12-i)*5*60_000-1000);
  f.store.db.prepare("DELETE FROM quota_snapshots WHERE provider='codex' AND json_extract(payload,'$.window')='five_hour' AND created_at>?").run(now-60_000);
  await go(page,f.base,'#/providers/codex');await page.waitForFunction(()=>document.querySelector('#view')!.textContent!.includes('Tahmini'),null,{timeout:8000});assert.match(await text(page),/tükenme/);
+ await close();
  const dr=await open(t,{tasks:['completed']},{hash:'#/overview?drawer=provider:claude'});await dr.page.waitForSelector('#drawer:not([hidden])');assert.match(await text(dr.page,'#drawer'),/Tam ayrıntı/);
+ await dr.close();
 });
 
 test('system: scheduler + resources + capacity + health in one page; the only write is the guarded scheduler change; guard reasons are shown; failure rolls back visibly',{skip:SKIP},async t=>{
  const busy=await open(t,{tasks:['parallel']},{hash:'#/system'});
  const b=await text(busy.page);for(const s of ['Sistem durumu','Zamanlayıcı','Kaynaklar','Sağlayıcı kapasitesi','Kuyruk nedenleri','Sınırlayan faktör','RAM'])assert.ok(b.includes(s),s);assert.ok(!b.includes('Aktif / başlatılıyor / hazır'),'no fake ready counter');
  assert.equal(await busy.page.isDisabled('button[data-act="apply"]'),true);assert.match(b,/çalışan görevler varken ayar değiştirilemez/);
+ await busy.close();
  const idle=await open(t,{tasks:['completed']},{hash:'#/system'});const before=readFileSync(idle.f.cfgPath,'utf8');
  assert.equal(await idle.page.isDisabled('button[data-act="apply"]'),true,'nothing changed yet');
  await idle.page.click('button[data-act="set-mode"][data-arg="batch"]');assert.equal(await idle.page.isDisabled('button[data-act="apply"]'),false);
@@ -446,8 +465,8 @@ test('accessibility basics: landmarks, names, focus order, dialog semantics and 
  await page.keyboard.press('Shift+Tab');assert.ok(await page.evaluate(()=>!!document.activeElement!.closest('.modal')));
  await page.keyboard.press('Escape');await page.waitForSelector('.modal',{state:'detached'});assert.ok(await page.evaluate(()=>document.activeElement?.getAttribute('data-arg')?.endsWith(':retry')),'focus returns to the control that opened the dialog');
  // reduced motion honoured; focus ring visible
- const rm=await browser.newContext({reducedMotion:'reduce',viewport:{width:1280,height:800}});t.after(()=>rm.close());const p2=await rm.newPage();await p2.goto(loginUrl(f.base));await p2.waitForFunction(()=>(window as any).__consoleReady===true);
- assert.equal(await p2.evaluate(()=>getComputedStyle(document.querySelector('.skel')||document.body).animationName==='none'||!document.querySelector('.skel')),true);
+ await page.emulateMedia({reducedMotion:'reduce'});
+ assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('.skel')||document.body).animationName==='none'||!document.querySelector('.skel')),true);
  await page.keyboard.press('Tab');const ring=await page.evaluate(()=>{const e=document.activeElement as HTMLElement;const cs=getComputedStyle(e);return cs.outlineStyle!=='none'&&parseFloat(cs.outlineWidth)>=2;});assert.equal(ring,true,'focus ring is visible');
 });
 
@@ -456,7 +475,7 @@ test('theme: light, dark and auto all apply semantic tokens; status is never col
  const surf=async()=>page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--surface').trim());
  const light=await surf();await page.click('button[data-act="theme"]');const next=await page.evaluate(()=>document.documentElement.getAttribute('data-theme'));assert.ok(['light','dark'].includes(next!));
  await page.click('button[data-act="theme"]');await page.click('button[data-act="theme"]');assert.equal(await page.evaluate(()=>document.documentElement.getAttribute('data-theme')),null,'back to auto');
- const dark=await open(t,{tasks:['completed']},{hash:'#/tasks',scheme:'dark'});assert.notEqual(await dark.page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--surface').trim()),light,'auto follows prefers-color-scheme');
+ const dark=await open(t,{tasks:['completed']},{hash:'#/tasks',scheme:'dark'});assert.notEqual(await dark.page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--surface').trim()),light,'auto follows prefers-color-scheme');await dark.close();
  for(const h of ['#/tasks','#/overview','#/runs']){await go(page,f.base,h);assert.ok(await page.$$eval('.badge',(bs:any[])=>bs.every(b=>(b.textContent||'').trim().length>0||b.getAttribute('aria-label')||b.querySelector('.sr'))),h+': every badge has text');assert.ok(await page.$$eval('.badge:not(.plain):not(.mono)',(bs:any[])=>bs.every(b=>!!b.querySelector('svg')||b.classList.contains('plain'))),h+': every status badge has an icon');}
 });
 
