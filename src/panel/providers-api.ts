@@ -63,13 +63,14 @@ const lastSuccess=(store:Store,p:string)=>{const r=store.db.prepare("SELECT crea
 export function providerSummary(d:Deps,p:ProviderName){
  const st=q.quotaStatus(d.store,d.policy,d.now).find(x=>x.provider===p)!;const state=q.providerStatesOf(d.store).find(x=>x.provider===p)!;const cap=capacityOf(d.hb,p);const info=infoOf(d.hb,p);const capab=d.caps.find(c=>c.provider===p);
  const calls=(Array.isArray(d.hb?.activity?.calls)?d.hb.activity.calls:[]).filter((c:any)=>c.provider===p);
- const policy=d.config.providerPolicy[p];const enabledByConfig=d.config.providers.includes(p)&&policy?.enabled!==false;
- const disabled=!!(info?.userDisabled)||policy?.enabled===false||!d.config.providers.includes(p);
+ const policy=d.config.providerPolicy[p];const enabledByConfig=d.config.providers.includes(p)&&policy?.enabled!==false;const enabledBySettings=d.store.providerEnabled(p);
+ const disabled=!!(info?.userDisabled)||!enabledBySettings||policy?.enabled===false||!d.config.providers.includes(p);
  const authError=cap?.status==='auth_error';
  return {provider:p,
   availability:{cliAvailable:capab?capab.available:null,health:capab?.health??null,version:capab?.version??null,fullAccess:capab?.fullAccess??null,workerSees:info?{available:!!info.available,health:info.health??null}:null},
   auth:{state:authError?'auth_required':'not_observed',note:'Oturum durumu doğrudan doğrulanmaz; yalnızca yetki hatası gözlenirse bildirilir.'},
-  policy:{enabled:!disabled,enabledByConfig,userDisabled:disabled,maxConcurrency:policy?.maxConcurrency??null},
+  policy:{enabled:!disabled,enabledByConfig,userDisabled:!!info?.userDisabled,maxConcurrency:policy?.maxConcurrency??null},
+  settings:{enabled:enabledBySettings,canEnable:enabledByConfig,revision:d.store.settingsRevision()},
   capacity:cap?{status:cap.status??null,reason:clip(cap.reason,200),until:cap.until||null,limit:num(cap.limit),ceiling:num(cap.ceiling),active:num(cap.active)??calls.length,lastFailure:cap.lastFailure??null}:{status:null,reason:null,until:null,limit:null,ceiling:null,active:calls.length,lastFailure:null},
   activeCalls:calls.length,cooldown:state.blockedUntil>d.now?{until:state.blockedUntil,reason:state.lastError}:null,lastError:state.lastError,lastSuccessAt:lastSuccess(d.store,p),
   quota:{usable:st.usable,state:st.state,reason:st.reason,blockedBy:st.blockedBy,scopes:st.scopes},

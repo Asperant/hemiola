@@ -104,12 +104,12 @@ test('C4 migrasyon: eski veritabanı (user_version=1) eklemeli olarak yükseltil
  const before=new Database(file,{readonly:true});const rowsBefore=JSON.stringify(before.prepare('SELECT id,task_id,provider,source,payload,created_at,call_id FROM usage_events ORDER BY id').all());before.close();
  const s=new Store(file);
  assert.equal(Number(s.db.pragma('user_version',{simple:true})),SCHEMA_VERSION);
- assert.deepEqual((s.db.prepare('SELECT version,name FROM schema_migrations ORDER BY version').all() as any[]).map(r=>r.version),[1,2,3,4,5,6,7,8]);
+ assert.deepEqual((s.db.prepare('SELECT version,name FROM schema_migrations ORDER BY version').all() as any[]).map(r=>r.version),[1,2,3,4,5,6,7,8,9]);
  assert.ok((s.db.prepare('PRAGMA table_info(usage_events)').all() as any[]).some(c=>c.name==='usage_schema'));
  assert.equal(JSON.stringify(s.db.prepare('SELECT id,task_id,provider,source,payload,created_at,call_id FROM usage_events ORDER BY id').all()),rowsBefore,'legacy usage rows untouched');
  assert.equal((s.db.prepare("SELECT COUNT(*) n FROM usage_events WHERE usage_schema IS NOT NULL").get() as any).n,0,'legacy rows keep NULL = schema 1');
  const u=usageTotals(s.db,{taskId:'old'});assert.deepEqual([u.reported.input,u.reported.output,u.reported.cacheRead,u.reported.inputSemantics],[1000,50,null,'unknown']);assert.equal(u.localRequests,1);
- s.close();const again=new Store(file);assert.equal((again.db.prepare('SELECT COUNT(*) n FROM schema_migrations').get() as any).n,8,'second open adds nothing');
+ s.close();const again=new Store(file);assert.equal((again.db.prepare('SELECT COUNT(*) n FROM schema_migrations').get() as any).n,9,'second open adds nothing');
  assert.equal((again.db.pragma('integrity_check',{simple:true})),'ok');again.close();
 });
 test('C4 migrasyon: eski sürüm user_version\'ı 1\'e sıfırlasa bile yeni sürüm tutarlı biçimde yeniden yükseltir; DAHA YENİ sürümü düşürmez',t=>{
@@ -162,5 +162,5 @@ test('C4 migrasyon: worker ve panel AYNI ANDA eski veritabanını açar (ayrı s
  const script=`import {Store} from ${JSON.stringify(new URL('../src/queue/task-store.js',import.meta.url).href)};const s=new Store(process.argv[1]);s.close();`;
  const runs=await Promise.all(Array.from({length:6},()=>new Promise<number>(res=>{const c=spawn(process.execPath,['--input-type=module','-e',script,file],{stdio:['ignore','ignore','pipe']});let err='';c.stderr.on('data',d=>err+=d);c.on('exit',code=>{if(code)console.error(err.slice(0,300));res(code??1);});})));
  assert.deepEqual(runs,[0,0,0,0,0,0]);
- const db=new Database(file,{readonly:true});assert.equal((db.prepare("SELECT COUNT(*) n FROM pragma_table_info('usage_events') WHERE name='usage_schema'").get() as any).n,1);assert.equal((db.prepare('SELECT COUNT(*) n FROM schema_migrations').get() as any).n,8);assert.equal(Number(db.pragma('user_version',{simple:true})),SCHEMA_VERSION);assert.equal(db.pragma('integrity_check',{simple:true}),'ok');db.close();
+ const db=new Database(file,{readonly:true});assert.equal((db.prepare("SELECT COUNT(*) n FROM pragma_table_info('usage_events') WHERE name='usage_schema'").get() as any).n,1);assert.equal((db.prepare('SELECT COUNT(*) n FROM schema_migrations').get() as any).n,9);assert.equal(Number(db.pragma('user_version',{simple:true})),SCHEMA_VERSION);assert.equal(db.pragma('integrity_check',{simple:true}),'ok');db.close();
 });

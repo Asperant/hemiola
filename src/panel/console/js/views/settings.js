@@ -34,14 +34,15 @@ export default {
     const g=route.id||'general';
     const jobs=[settle(get('/api/settings'))];
     if(g==='models')jobs.push(settle(get('/api/models')));
+    if(g==='providers')jobs.push(settle(get('/api/providers')));
     if(g==='tasks')jobs.push(settle(get('/api/task-defaults')));
     if(g==='diagnostics'||g==='about'||g==='updates')jobs.push(settle(get('/api/system')));
     if(g==='updates'||g==='diagnostics')jobs.push(settle(get('/api/updates')));
     if(g==='about')jobs.push(settle(get('/api/config')));
     const r=await Promise.all(jobs);
-    return {settings:r[0],models:g==='models'?r[1]:null,taskDefaults:g==='tasks'?r[1]:null,system:(g==='diagnostics'||g==='about'||g==='updates')?r[1]:null,updates:(g==='updates'||g==='diagnostics')?r[g==='models'?3:2]:null,config:g==='about'?r[2]:null};
+    return {settings:r[0],models:g==='models'?r[1]:null,providers:g==='providers'?r[1]:null,taskDefaults:g==='tasks'?r[1]:null,system:(g==='diagnostics'||g==='about'||g==='updates')?r[1]:null,updates:(g==='updates'||g==='diagnostics')?r[g==='models'?3:2]:null,config:g==='about'?r[2]:null};
   },
-  acts:{theme(arg,el,ctx){savePrefs({theme:arg});ctx.repaint();},density(arg,el,ctx){savePrefs({density:arg});ctx.repaint();},'restore-dismissed'(arg,el,ctx){restoreDismissed();ctx.repaint();},async 'model-toggle'(arg,el,ctx){const [provider,model]=decodeURIComponent(arg).split('\n');if(!provider||!model)return;el.disabled=true;try{await post('/api/models',{provider,model,enabled:el.dataset.enabled!=='true',revision:Number(el.dataset.revision)});toast(el.dataset.enabled==='true'?'Model yeni görevler için kapatıldı.':'Model yeni görevler için açıldı.');ctx.refresh();}catch(e){toast(e.message||'Model ayarı kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},async 'save-task-defaults'(arg,el,ctx){const f=document.querySelector('#task-default-form');if(!f)return;const value=(name)=>f.querySelector(`[name="${name}"]`)?.value||'';const number=(name)=>value(name)===''?null:Number(value(name));const body={revision:Number(f.dataset.revision),maxActiveAgents:number('maxActiveAgents'),allowedProviders:[...f.querySelectorAll('[name="allowedProviders"]:checked')].map(x=>x.value),budget:{calls:number('calls'),durationMs:number('durationMinutes')===null?null:Number(value('durationMinutes'))*60_000,tokens:number('tokens')}};el.disabled=true;try{await post('/api/task-defaults',body);toast('Yeni görev varsayılanları kaydedildi.');ctx.refresh();}catch(e){toast(e.message||'Ayarlar kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},async bind(name,value,el,ctx){if(!name.startsWith('model-effort:'))return;const [provider,model]=decodeURIComponent(name.slice(13)).split('\n');if(!provider||!model)return;el.disabled=true;try{await post('/api/models',{provider,model,effort:value||null,revision:Number(el.dataset.revision)});toast('Model tercihi kaydedildi; yeni yönlendirmelerde kullanılır.');ctx.refresh();}catch(e){toast(e.message||'Effort tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}}},
+  acts:{theme(arg,el,ctx){savePrefs({theme:arg});ctx.repaint();},density(arg,el,ctx){savePrefs({density:arg});ctx.repaint();},'restore-dismissed'(arg,el,ctx){restoreDismissed();ctx.repaint();},async 'provider-toggle'(provider,el,ctx){if(!provider)return;el.disabled=true;try{await post(`/api/providers/${provider}/preferences`,{enabled:el.dataset.enabled!=='true',revision:Number(el.dataset.revision)});toast(el.dataset.enabled==='true'?'Sağlayıcı yeni çağrılarda kapatıldı.':'Sağlayıcı yeni çağrılarda açıldı.');ctx.refresh();}catch(e){toast(e.message||'Sağlayıcı tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},async 'model-toggle'(arg,el,ctx){const [provider,model]=decodeURIComponent(arg).split('\n');if(!provider||!model)return;el.disabled=true;try{await post('/api/models',{provider,model,enabled:el.dataset.enabled!=='true',revision:Number(el.dataset.revision)});toast(el.dataset.enabled==='true'?'Model yeni görevler için kapatıldı.':'Model yeni görevler için açıldı.');ctx.refresh();}catch(e){toast(e.message||'Model ayarı kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},async 'save-task-defaults'(arg,el,ctx){const f=document.querySelector('#task-default-form');if(!f)return;const value=(name)=>f.querySelector(`[name="${name}"]`)?.value||'';const number=(name)=>value(name)===''?null:Number(value(name));const body={revision:Number(f.dataset.revision),maxActiveAgents:number('maxActiveAgents'),allowedProviders:[...f.querySelectorAll('[name="allowedProviders"]:checked')].map(x=>x.value),budget:{calls:number('calls'),durationMs:number('durationMinutes')===null?null:Number(value('durationMinutes'))*60_000,tokens:number('tokens')}};el.disabled=true;try{await post('/api/task-defaults',body);toast('Yeni görev varsayılanları kaydedildi.');ctx.refresh();}catch(e){toast(e.message||'Ayarlar kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},async bind(name,value,el,ctx){if(!name.startsWith('model-effort:'))return;const [provider,model]=decodeURIComponent(name.slice(13)).split('\n');if(!provider||!model)return;el.disabled=true;try{await post('/api/models',{provider,model,effort:value||null,revision:Number(el.dataset.revision)});toast('Model tercihi kaydedildi; yeni yönlendirmelerde kullanılır.');ctx.refresh();}catch(e){toast(e.message||'Effort tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}}},
   render(m,route,ctx){
     const g=GROUPS.some(x=>x[0]===route.id)?route.id:'general';const now=ctx.serverNow();
     const advanced=['scheduler','quota','safety','updates','diagnostics','about'];const isAdvanced=advanced.includes(g);const shown=GROUPS.filter(([id])=>isAdvanced?advanced.includes(id):!advanced.includes(id));
@@ -50,6 +51,7 @@ export default {
     let body;
     if(g==='general')body=general(ctx);
     else if(g==='models')body=modelSettings(m.models);
+    else if(g==='providers')body=h('div',{class:'stack',style:{gap:'var(--gap)'}},providerPreferences(m.providers),settingsGroup(g,m,now));
     else if(g==='diagnostics')body=diagnostics(m,now);
     else if(g==='about')body=about(m);
     else if(g==='tasks')body=h('div',{class:'stack',style:{gap:'var(--gap)'}},taskDefaultsForm(m.taskDefaults),settingsGroup(g,m,now));
@@ -57,6 +59,16 @@ export default {
     return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Ayarlar'),h('div',{class:'sub'},'Güvenlik sınırları korumalıdır. Gelişmiş yapılandırma yalnızca gerektiğinde gösterilir.'))),primary,nav,body);
   },
 };
+function providerPreferences(result){
+  if(!result||!result.ok)return section('Sağlayıcı kullanımı',errBox(result?.error||'Sağlayıcı durumu alınamadı.'));
+  const rows=result.data.items||[];
+  if(!rows.length)return section('Sağlayıcı kullanımı',empty('Sağlayıcı bulunamadı','Yerel yapılandırmayı kontrol edin.'));
+  return section('Sağlayıcı kullanımı',h('div',{class:'stack'},h('p',{class:'muted'},'Sağlayıcıyı kapatmak yeni yönlendirmelerde onu devre dışı bırakır; başlamış çağrılar tamamlanır. Bu ayar CLI girişini veya hesap erişimini doğrulamaz. Giriş ve kimlik bilgileri sağlayıcının kendi CLI’ında yönetilir.'),
+    rows.map(p=>{const cfg=p.policy.enabledByConfig;const enabled=p.settings?.enabled!==false;const availability=p.availability?.cliAvailable===false?'CLI bulunamadı':p.availability?.health==='unavailable'?'CLI kullanılamıyor':p.availability?.cliAvailable===true?'CLI bulundu; hesap erişimi çağrı sırasında doğrulanır':'CLI durumu bilinmiyor';
+      return h('div',{class:'srow','data-provider':p.provider},h('div',{class:'grow'},h('div',{class:'row'},h('b',null,providerName(p.provider)),tag(enabled&&cfg?'yeni çağrılarda açık':'kapalı')),h('div',{class:'muted'},availability),p.settings?.canEnable===false?h('div',{class:'faint'},'Sistem yapılandırmasında kapalı; panel bu sınırı açamaz.'):null),
+        p.settings?.canEnable?h('button',{type:'button',class:['btn','sm',enabled?'':'primary'],'data-act':'provider-toggle','data-arg':p.provider,'data-enabled':String(enabled),'data-revision':String(p.settings.revision),'aria-pressed':String(enabled)},enabled?'Yeni çağrılarda kapat':'Yeni çağrılarda aç'):tag('yapılandırma yönetiyor'));
+    })),{id:'provider-use',sub:'Değişiklikler yeni sağlayıcı seçimlerine hemen uygulanır'});
+}
 function modelSettings(result){
   if(!result||!result.ok)return section('Modeller',errBox(result?.error||'Model listesi alınamadı.'));
   const data=result.data;const rows=data.models||[];

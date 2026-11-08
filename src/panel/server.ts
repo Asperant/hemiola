@@ -110,6 +110,13 @@ export function createPanel(opts:PanelOptions){
   }
    if(path==='/api/tasks'){const b=await body(req);return send(res,201,createTask(store,b));}
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
+   const providerSetting=/^\/api\/providers\/(claude|codex|antigravity)\/preferences$/.exec(path);
+   if(providerSetting){const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['enabled','revision'].includes(k))||typeof b.enabled!=='boolean'||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Sağlayıcı tercihi veya ayar revizyonu geçersiz.',400);
+    const provider=providerSetting[1]!;const cfg=fresh().value;const canEnable=cfg.providers.includes(provider as any)&&cfg.providerPolicy[provider as 'claude']?.enabled!==false;
+    if(b.enabled&&!canEnable)throw new ControlError('Bu sağlayıcı sistem yapılandırmasında kapalı; panel tercihi bu sınırı açamaz.',409);
+    const changed=store.updateProviderPreference(provider,b.enabled,b.revision);if(changed.status==='conflict')throw new ControlError('Ayarlar başka bir ekranda değişti; güncel değerleri yükleyip yeniden deneyin.',409,'settings_conflict');
+    return send(res,200,{provider,enabled:b.enabled,revision:changed.revision,appliesTo:'new routing decisions; active provider calls continue'});
+   }
    if(path==='/api/models'){
     const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['provider','model','enabled','effort','revision'].includes(k))||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Ayar revizyonu eksik veya model ayarı geçersiz; ekranı yenileyin.',400);
     if(!['claude','codex','antigravity'].includes(b.provider)||typeof b.model!=='string'||b.model.length<1||b.model.length>120||('enabled'in b&&typeof b.enabled!=='boolean')||('effort'in b&&b.effort!==null&&typeof b.effort!=='string')||(!('enabled'in b)&&!('effort'in b)))throw new ControlError('Sağlayıcı, model ve geçerli model ayarı gerekli.',400);

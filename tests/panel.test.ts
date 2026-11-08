@@ -82,6 +82,15 @@ test('model settings require the local CSRF session and persist enabled state; u
  assert.equal(after.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').selectedEffort,'high');
 });
 
+test('provider preferences require session and revision, can only restrict config, and are audited atomically',async t=>{
+ const f=await setup(t);const s=await login(f.base);assert.equal((await fetch(f.base+'/api/providers/codex/preferences',{method:'POST'})).status,401);
+ const before=await (await fetch(f.base+'/api/providers',{headers:{cookie:s.cookie}})).json() as any;const codex=before.items.find((p:any)=>p.provider==='codex');assert.equal(codex.settings.enabled,true);assert.equal(codex.settings.canEnable,true);
+ const changed=await post(f.base,'/api/providers/codex/preferences',s,{enabled:false,revision:codex.settings.revision});assert.equal(changed.status,200);const changedBody=await changed.json() as any;assert.equal(changedBody.revision,codex.settings.revision+1);
+ assert.equal((await post(f.base,'/api/providers/codex/preferences',s,{enabled:true,revision:codex.settings.revision})).status,409,'stale screens cannot re-enable after a newer edit');
+ const after=await (await fetch(f.base+'/api/providers',{headers:{cookie:s.cookie}})).json() as any;const current=after.items.find((p:any)=>p.provider==='codex');assert.equal(current.settings.enabled,false);assert.equal(current.policy.enabled,false);
+ const audit=f.store.events('settings').filter((e:any)=>e.type==='provider_preference_changed');assert.equal(audit.length,1);assert.deepEqual(JSON.parse((audit[0] as any).payload),{provider:'codex',enabled:false,revision:changedBody.revision,source:'local-panel'});
+});
+
 test('task defaults require session and CSRF, validate safely, persist, and apply only when a new panel task is submitted',async t=>{
  const f=await setup(t);const s=await login(f.base);
  assert.equal((await fetch(f.base+'/api/task-defaults')).status,401);

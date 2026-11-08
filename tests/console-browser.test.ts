@@ -344,6 +344,11 @@ test('Settings separate basic and advanced choices; saved task defaults persist 
  await go(page,f.base,'#/settings/tasks');await page.click('.tabs[aria-label="Ayar düzeyi"] [data-tab="advanced"]');await settle(page);assert.match(await text(page),/Eşzamanlılık/);assert.equal(await page.getAttribute('.tabs[aria-label="Ayar düzeyi"] [data-tab="advanced"]','aria-selected'),'true');
 });
 
+test('provider Settings can safely disable routing while keeping CLI/account readiness distinct',{skip:SKIP},async t=>{
+ const {page}=await open(t,{empty:true},{hash:'#/settings/providers'});const row=page.locator('#provider-use [data-provider="codex"]');assert.ok(await row.isVisible());assert.match(await row.textContent(),/CLI bulundu; hesap erişimi çağrı sırasında doğrulanır/);assert.equal(await row.locator('button').getAttribute('aria-pressed'),'true');
+ await row.locator('button').click();await page.waitForFunction(()=>document.querySelector('#provider-use [data-provider="codex"] button')?.getAttribute('aria-pressed')==='false',{timeout:8000});assert.match(await row.textContent(),/kapalı/);
+});
+
 test('projects: derived workspaces list and detail (tasks, git, memory, events, usage); "new task here" prefills the directory',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['completed','budget']},{hash:'#/projects'});
  assert.match(await text(page),/project/);await page.click('#view tr[data-href] >> nth=0');await settle(page);assert.match(await page.evaluate(()=>location.hash),/^#\/projects\//);

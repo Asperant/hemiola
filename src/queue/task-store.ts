@@ -4,7 +4,7 @@ import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {redact} from '../security.js';
 export type Task={id:string;prompt:string;cwd:string;status:string;priority:number;payload:string;next_at:number;created_at:number;updated_at:number};
-export const SCHEMA_VERSION=8;
+export const SCHEMA_VERSION=9;
 export class Store {
  db:Database.Database;
  constructor(file:string){mkdirSync(dirname(file),{recursive:true,mode:0o700});this.db=new Database(file);chmodSync(file,0o600);this.db.pragma('journal_mode = WAL');this.db.pragma('busy_timeout = 5000');this.db.pragma('foreign_keys = ON');
@@ -29,6 +29,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS workspaces(root TEXT PRIMARY KEY,is_git INTEGER NOT NULL,added_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS task_defaults(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL,updated_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS settings_revision(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS provider_preferences(provider TEXT PRIMARY KEY,enabled INTEGER NOT NULL,last_seen INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS quota_reservations(id INTEGER PRIMARY KEY,instance TEXT,task_id TEXT,provider TEXT,scope TEXT,five REAL,weekly REAL,status TEXT,created_at INTEGER,closed_at INTEGER);
  CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);`);
   this.migrate();
@@ -55,6 +56,7 @@ export class Store {
   *  6 workspaces : locally registered project folders for onboarding and task creation.
   *  7 task_defaults : validated defaults for new tasks submitted from the local panel.
   *  8 settings_revision : optimistic concurrency token for operator-editable settings.
+  *  9 provider_preferences : local per-provider enablement, which can only further restrict config policy.
   */
  private versioned(){
   const record=this.db.prepare('INSERT OR IGNORE INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)');
@@ -67,6 +69,7 @@ export class Store {
    record.run(6,'workspaces',Date.now());
    record.run(7,'task_defaults',Date.now());
    this.db.prepare('INSERT OR IGNORE INTO settings_revision(id,revision) VALUES(1,0)').run();record.run(8,'settings_revision',Date.now());
+   record.run(9,'provider_preferences',Date.now());
    const cur=Number(this.db.pragma('user_version',{simple:true}));if(cur<SCHEMA_VERSION)this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
   }).immediate();// serialised: the worker and the panel may open (and migrate) the same database at the same moment
  }
@@ -127,6 +130,14 @@ export class Store {
  setTaskDefaults(payload:Record<string,unknown>){this.db.prepare('INSERT INTO task_defaults(id,payload,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at').run(JSON.stringify(payload),Date.now());}
  settingsRevision(){return Number((this.db.prepare('SELECT revision FROM settings_revision WHERE id=1').get() as {revision:number}|undefined)?.revision??0);}
  settingsSnapshot(){return this.db.transaction(()=>({revision:this.settingsRevision(),taskDefaults:this.taskDefaults()}))();}
+ providerEnabled(provider:string){const row=this.db.prepare('SELECT enabled FROM provider_preferences WHERE provider=?').get(provider) as {enabled:number}|undefined;return row?row.enabled===1:true;}
+ disabledProviderKeys(){return (this.db.prepare('SELECT provider FROM provider_preferences WHERE enabled=0').all() as {provider:string}[]).map(r=>r.provider);}
+ updateProviderPreference(provider:string,enabled:boolean,expectedRevision:number){return this.db.transaction(()=>{
+  const revision=this.settingsRevision();if(revision!==expectedRevision)return {status:'conflict' as const};
+  const next=revision+1;this.db.prepare('INSERT INTO provider_preferences(provider,enabled,last_seen) VALUES(?,?,?) ON CONFLICT(provider) DO UPDATE SET enabled=excluded.enabled,last_seen=excluded.last_seen').run(provider,enabled?1:0,Date.now());
+  this.db.prepare('UPDATE settings_revision SET revision=? WHERE id=1').run(next);this.event('settings','provider_preference_changed',{provider,enabled,revision:next,source:'local-panel'});
+  return {status:'ok' as const,revision:next};
+ }).immediate();}
  updateTaskDefaults(payload:Record<string,unknown>,expectedRevision:number){return this.db.transaction(()=>{
   const revision=this.settingsRevision();if(revision!==expectedRevision)return null;
   this.setTaskDefaults(payload);const next=revision+1;this.db.prepare('UPDATE settings_revision SET revision=? WHERE id=1').run(next);

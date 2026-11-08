@@ -142,7 +142,7 @@ test('system: worker/panel/build/db/maintenance/queue; the heartbeat probe value
  const f=await startFixture({tasks:['completed','parallel']});t.after(()=>f.close());const s=await login(f.base);
  const sys=(await get(f.base,s,'/api/system')).body;
  assert.equal(sys.scheduler.worker.capacity.factors.counters.ready,null);assert.equal(sys.scheduler.worker.capacity.factors.counters.readyAssumed,64);
- assert.equal(sys.worker.health.state,'busy');assert.equal(sys.panel.rootUi,'console');assert.ok(sys.build.version);assert.ok(sys.build.node.startsWith('v'));assert.equal(sys.db.integrity,'ok');assert.equal(sys.db.schemaVersion,7);
+ assert.equal(sys.worker.health.state,'busy');assert.equal(sys.panel.rootUi,'console');assert.ok(sys.build.version);assert.ok(sys.build.node.startsWith('v'));assert.equal(sys.db.integrity,'ok');assert.equal(sys.db.schemaVersion,9);
  assert.equal(sys.maintenance.active,false);assert.ok(sys.resources.history.length>=1);assert.equal(sys.resources.ceilings.cpuRatio,0.85);
  assert.equal(sys.queue.tasks.running,1);assert.equal(sys.queue.nodes.ready,2);assert.equal(sys.queue.nodes.waitingByReason.files,1);
  // a worker that already reports the real value is passed through untouched

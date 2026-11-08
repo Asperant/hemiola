@@ -112,12 +112,20 @@ test('disabled models are excluded from pins and automatic provider fallbacks',(
  assert.equal(agyDisabled.ranked.length,0);assert.equal(agyDisabled.rejected[0]!.state,'no_capable_model');assert.match(agyDisabled.rejected[0]!.reason,/All supported codex models are disabled/);
 });
 
+test('operator-disabled providers are excluded before preference scoring and remaining providers can still serve the call',()=>{
+ const profile=classifyTask('Rename the variable foo to bar');const r=rankProviders(ALL,healthy(),st,{profile,disabledProviders:['claude','codex']});
+ assert.ok(r.ranked.length>0);assert.ok(r.ranked.every(c=>c.provider==='antigravity'));
+ assert.equal(r.rejected.find(x=>x.provider==='claude')?.state,'operator_disabled');assert.equal(r.rejected.find(x=>x.provider==='codex')?.state,'operator_disabled');
+ const pinned=rankProviders([claude],healthy(),st,{profile,disabledProviders:['claude'],pinned:{claude:'sonnet'}});assert.equal(pinned.ranked.length,0,'a pinned leader cannot bypass a global provider disable');
+});
+
 test('saved model effort is restricted to the installed CLI per-model choices',()=>{
  const model='gpt-6.1-sol';const cap={...codex,metadata:{...codex.metadata!,[model]:{description:'workhorse',efforts:['low','high']}}};
  const selected=selectOptions(cap,classifyTask('Rename the variable foo to bar'),{modelEfforts:{[`codex:${model}`]:'low'}});
  assert.ok(selected.selections.some(s=>s.option.model===model&&s.option.effort==='low'&&s.option.sendEffort==='low'));
  const stale=selectOptions(cap,classifyTask('Rename the variable foo to bar'),{modelEfforts:{[`codex:${model}`]:'medium'}});
- assert.ok(stale.selections.every(s=>s.option.model!==model),'stale or unsupported effort preference excludes that model; another eligible model may serve as fallback');
+ assert.ok(stale.selections.some(s=>s.option.model===model),'stale effort preference must not make a model unusable');
+ assert.ok(stale.selections.filter(s=>s.option.model===model).every(s=>s.option.effort!=='medium'),'only the CLI-reported levels remain eligible');
 });
 
 test('verified history steers routing: a model that keeps failing validated runs is avoided when an alternative exists',()=>{
@@ -136,6 +144,12 @@ test('router skips providers lacking quota and chooses the economical capable on
  assert.ok(['codex','antigravity'].includes(r.ranked[0]!.provider));assert.match(r.ranked[0]!.selection.reason,/cheapest option whose capability is established/);
  const hard=chooseProvider(ALL,healthy(now),st,{now,profile:classifyTask('Design the system architecture and trade-offs')})!;
  assert.equal(hard.selection.option.tier,'strong');assert.equal(hard.selection.option.effort,'medium');assert.equal(hard.selection.option.capability.tier.confidence,'cli-metadata');// verified metadata is preferred over a name-based estimate
+});
+
+test('persisted provider disablement reaches every coordinator routing decision and fallback skips the provider',async t=>{
+ const h=harness(t,{caps:[claude,codex]});const changed=h.store.updateProviderPreference('claude',false,h.store.settingsRevision());assert.equal(changed.status,'ok');
+ const id=h.store.submit('Rename the variable foo to bar',h.cwd);for(let i=0;i<20&&h.store.get(id)!.status!=='COMPLETED';i++)await h.coordinator.tick();
+ assert.equal(h.store.get(id)!.status,'COMPLETED');assert.ok(h.calls.length>0);assert.ok(h.calls.every(c=>c.provider==='codex'),'disabled provider is skipped for plan, node, and final fallback calls');
 });
 
 // ---------- quota gate ----------
