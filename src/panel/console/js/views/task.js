@@ -1,6 +1,6 @@
 // Task detail — the main product screen. Top = decision, middle = evidence (tabs), bottom = raw detail (folded). Sticky summary rail on the right (a strip on narrow screens).
 import {h} from '../core/dom.js';
-import {get,settle,qs} from '../core/api.js';
+import {get,post,settle,qs} from '../core/api.js';
 import {section,statusBadge,badge,toneBadge,phases,tabs,errBox,skeleton,kv,meter,protectionBadge,runBadge,mono,tick,btn,empty,fold,table,rawBlock} from '../ui/components.js';
 import {icon} from '../ui/icons.js';
 import {taskActionList} from '../ui/actions.js';
@@ -11,6 +11,7 @@ import {fmtClock,fmtDur,fmtNum,fmtCompact,baseName,shortId,fmtDateTime,midTrunc}
 import {link,setQuery} from '../core/router.js';
 import * as T from './task-tabs.js';
 import {dagZoom,dagFit,dagActual} from '../ui/dag.js';
+import {toast} from '../ui/toast.js';
 
 export const TABS=[['overview','Genel'],['dag','Plan & DAG'],['runs','Çalıştırmalar'],['files','Dosyalar & Git'],['verification','Doğrulama'],['security','Güvenlik'],['usage','Kullanım'],['events','Olaylar'],['result','Sonuç']];
 const eventTabs={events:{},security:{category:'security,git'},verification:{type:'verification,verification_failure_typed,verification_refused'}};
@@ -31,14 +32,21 @@ export const taskDetail={
     const jobs=[settle(get('/api/tasks/'+id)),settle(get('/api/tasks/'+id+'/live')),settle(get('/api/runs'+qs({task:id,limit:200})))];
     const ev=eventTabs[tab];if(ev)jobs.push(settle(get('/api/events'+qs({v:2,task:id,limit:100,category:ev.category,type:ev.type,before:route.query.before}))));
     const [task,live,runs,events]=await Promise.all(jobs);
+    const diff=tab==='files'?await settle(get('/api/tasks/'+id+'/diff')):null;
     const items=runs.ok?runs.data.items:[];
-    return {id,task,live,runs,events:events||(prev&&prev.events)||null,eventsTab:ev?tab:prev&&prev.eventsTab,nodes:task.ok?annotateNodes(task.data,items):[]};
+    return {id,task,live,runs,diff,events:events||(prev&&prev.events)||null,eventsTab:ev?tab:prev&&prev.eventsTab,nodes:task.ok?annotateNodes(task.data,items):[]};
   },
   acts:{
     'dag-zoom'(arg,el){dagZoom(el.closest('.dag-wrap'),arg==='in'?1.2:1/1.2);},'dag-fit'(arg,el){dagFit(el.closest('.dag-wrap'));},'dag-actual'(arg,el){dagActual(el.closest('.dag-wrap'));},
     clone(arg,el,ctx){const t=ctx.model.task.data;const used=t.budget&&t.budget.calls;openNewTask({prompt:t.prompt,cwd:t.cwd,calls:used&&used.limit?Math.max(10,used.limit*3):null});},
     bind(name,value){setQuery({[name]:value||null});},
     dagview(arg){setQuery({view:arg==='table'?'table':null});},
+    async 'revert-task'(arg,el,ctx){
+      const [id,commit,head]=arg.split(':');if(!id||!commit||!head)return;
+      if(!confirm('Bu görev commit’ini geri alan yeni bir commit oluşturulsun mu? Depo temiz olmalı; dosyalar silinmez.'))return;
+      try{await post(`/api/tasks/${id}/revert`,{expectCommit:commit,expectHead:head});toast('Geri alma commit’i oluşturuldu.');ctx.refresh();}
+      catch(e){toast(e.message||'Geri alma tamamlanamadı.',{tone:'bad'});}
+    },
   },
   render(m,route,ctx){
     if(!m.task.ok)return h('div',null,section('Görev',errBox(m.task.error,false)),btn('Görevlere dön',{href:'#/tasks'}));

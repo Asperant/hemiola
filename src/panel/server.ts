@@ -13,6 +13,8 @@ import {configPath} from '../config.js';
 import {ControlError,controlTask,createTask} from './control.js';
 import {createSchedulerAdmin,type AdminDeps} from './scheduler-admin.js';
 import {createConsoleApi} from './console-api.js';
+import {taskDiff,revertTaskCommit} from './task-git-review.js';
+import {withMaintenance} from '../updates/maintenance.js';
 import {resourceSample,type ResourceSample} from './system-api.js';
 import {liveCallsOf} from './runs.js';
 import {schema} from '../../config/schema.js';
@@ -72,6 +74,7 @@ export function createPanel(opts:PanelOptions){
    if(path==='/api/overview'){const ov:any=q.overview(store,heartbeat(),opts.resources(),now(),policy());ov.service.worker=workerH();return send(res,200,ov);}
    if(path==='/api/tasks'){const sp=url.searchParams;const n=(k:string)=>{const v=Number(sp.get(k));return Number.isFinite(v)&&v>0?v:undefined;};return send(res,200,q.taskList(store,{status:sp.get('status')||undefined,statuses:sp.get('statuses')?.split(',').filter(Boolean),q:sp.get('q')||undefined,limit:Number(sp.get('limit'))||50,offset:Number(sp.get('offset'))||0,project:sp.get('project')||undefined,provider:sp.get('provider')||undefined,since:n('since'),until:n('until'),sort:sp.get('sort')||undefined,dir:sp.get('dir')||undefined,outcome:sp.get('outcome')||undefined,now:now(),cfg:config}));}
    const m=/^\/api\/tasks\/([0-9a-f-]{36})$/.exec(path);if(m){const d=q.taskDetail(store,m[1]!,now(),config);return d?send(res,200,d):fail(res,404,'Görev bulunamadı.');}
+   const td=/^\/api\/tasks\/([0-9a-f-]{36})\/diff$/.exec(path);if(td)return send(res,200,taskDiff(store,td[1]!));
    if(path==='/api/agents')return send(res,200,q.agents(store,now()));
    if(path==='/api/quota')return send(res,200,{rows:q.quotaRows(store,now()),providerStatus:q.quotaStatus(store,policy(),now()),stopPercent:config.quotaStopPercent,weeklyStopPercent:config.quotaWeeklyStopPercent,staleAfterMs:q.QUOTA_STALE_MS,...q.quotaTransfers(store)});
    if(path==='/api/events'&&url.searchParams.get('v')!=='2')return send(res,200,q.recentEvents(store,Math.min(Number(url.searchParams.get('limit'))||100,300),url.searchParams.get('problems')==='1'));
@@ -110,6 +113,7 @@ export function createPanel(opts:PanelOptions){
    return send(res,200,{values:candidate,revision,appliesTo:'new tasks submitted through the panel or CLI',activeTasksChanged:false});
   }
    if(path==='/api/tasks'){const b=await body(req);return send(res,201,createTask(store,b));}
+   const gr=/^\/api\/tasks\/([0-9a-f-]{36})\/revert$/.exec(path);if(gr){const b=await body(req);let result;try{result=await withMaintenance(opts.dataDir,async()=>revertTaskCommit(store,gr[1]!,{expectCommit:b?.expectCommit,expectHead:b?.expectHead}));}catch(e:any){if(e instanceof ControlError)throw e;throw new ControlError('Başka bir bakım işlemi sürüyor; geri alma yapılmadı.',409,'maintenance_busy');}return send(res,200,result);}
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
    if(path==='/api/settings/config'){const b=await body(req);const result=await admin.applySetting(b);cfgCache.at=-1e15;return send(res,200,result);}
    if(path==='/api/routing-preferences'){
