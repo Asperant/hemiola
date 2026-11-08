@@ -142,7 +142,7 @@ test('system: worker/panel/build/db/maintenance/queue; the heartbeat probe value
  const f=await startFixture({tasks:['completed','parallel']});t.after(()=>f.close());const s=await login(f.base);
  const sys=(await get(f.base,s,'/api/system')).body;
  assert.equal(sys.scheduler.worker.capacity.factors.counters.ready,null);assert.equal(sys.scheduler.worker.capacity.factors.counters.readyAssumed,64);
- assert.equal(sys.worker.health.state,'busy');assert.equal(sys.panel.rootUi,'console');assert.ok(sys.build.version);assert.ok(sys.build.node.startsWith('v'));assert.equal(sys.db.integrity,'ok');assert.equal(sys.db.schemaVersion,9);
+ assert.equal(sys.worker.health.state,'busy');assert.equal(sys.panel.rootUi,'console');assert.ok(sys.build.version);assert.ok(sys.build.node.startsWith('v'));assert.equal(sys.db.integrity,'ok');assert.equal(sys.db.schemaVersion,11);
  assert.equal(sys.maintenance.active,false);assert.ok(sys.resources.history.length>=1);assert.equal(sys.resources.ceilings.cpuRatio,0.85);
  assert.equal(sys.queue.tasks.running,1);assert.equal(sys.queue.nodes.ready,2);assert.equal(sys.queue.nodes.waitingByReason.files,1);
  // a worker that already reports the real value is passed through untouched
@@ -215,7 +215,9 @@ test('task detail: outcome, budget, effective policy, commit withheld, git trust
  assert.equal(b.retry.allowed,false,'1 of 3 calls used: not enough room for plan+node+final');assert.deepEqual(b.retry.reasons,['budget_exhausted']);
  const w=(await get(f.base,s,`/api/tasks/${f.seeded.ids.withheld}`)).body;assert.deepEqual(w.commitWithheld.files,['.github/workflows/ci.yml','package-lock.json']);assert.equal(w.gitTrust.state,'pinned');assert.equal(w.gitTrust.root,f.cwd);
  const c=(await get(f.base,s,`/api/tasks/${f.seeded.ids.cleanup}`)).body;assert.equal(c.outcome.cleanupVerified,false);assert.deepEqual(c.retry.requires.sort(),['cleanup','reconcile']);assert.equal(c.retry.level,'caution');
- const d=(await get(f.base,s,`/api/tasks/${f.seeded.ids.completed}`)).body;assert.equal(d.retry.allowed,false);assert.equal(d.report.counts.verified,4);assert.equal(d.metrics.concurrency.peak,4);assert.equal(d.nodes[0].acceptance.length,1);assert.ok(d.nodes[0].tools.includes('write'));assert.equal(d.verification[0].results[0].isolation,'bwrap');
+ const completedId=f.seeded.ids.completed!;const terminalAt=Date.now()-5_000;ev(f.store,completedId,'COMPLETED',{},terminalAt);
+ f.store.db.prepare('UPDATE tasks SET updated_at=? WHERE id=?').run(terminalAt+60_000,completedId);
+ const d=(await get(f.base,s,`/api/tasks/${completedId}`)).body;assert.equal(d.finishedAt,terminalAt,'later row updates must not extend the task completion time');assert.equal(d.retry.allowed,false);assert.equal(d.report.counts.verified,4);assert.equal(d.metrics.concurrency.peak,4);assert.equal(d.nodes[0].acceptance.length,1);assert.ok(d.nodes[0].tools.includes('write'));assert.equal(d.verification[0].results[0].isolation,'bwrap');
  const big=(await get(f.base,s,`/api/tasks/${f.seeded.ids.large}`)).body;assert.equal(big.nodes.length,60);assert.ok(big.nodes.some((n:any)=>n.kind==='verify'));
  // secrets / session handles: planted in payload + nodes, must not appear anywhere in any task API response
  f.store.db.prepare("UPDATE tasks SET payload=json_set(payload,'$.leaderSessionId','SESSION-SECRET-123') WHERE id=?").run(f.seeded.ids.completed);
