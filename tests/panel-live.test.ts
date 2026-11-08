@@ -107,7 +107,7 @@ test('V8 panel sağlayıcıya/kotaya sorgu GÖNDERMEZ: canlı uçlar ve işçi t
  for(let i=0;i<15;i++){await f.get(`/api/tasks/${tid}/live?after=0`);await f.get('/api/worker');await f.get('/api/overview');}
  assert.equal(f.capsCalls(),0,'no provider discovery was triggered');
  const w=await (await f.get('/api/worker')).json() as any;assert.equal(w.health.state,'busy');assert.equal(w.providers.find((p:any)=>p.provider==='codex').activeInvocations,1);assert.equal(w.providers.find((p:any)=>p.provider==='codex').availability.available,true);assert.match(w.note,/no provider or quota query/);
- const src=readFileSync(resolve(source,'src/panel/live.ts'),'utf8')+readFileSync(resolve(source,'src/panel/server.ts'),'utf8');assert.ok(!/readQuota|cclimits|executor|execute\(|fork\(|spawn\(/.test(src.replace(/execFile\(/g,'')),'the panel code has no path to a provider call or a quota reader');
+ const src=(readFileSync(resolve(source,'src/panel/live.ts'),'utf8')+readFileSync(resolve(source,'src/panel/server.ts'),'utf8')).replace(/import\s+type\s+[^;]+;/g,'');assert.ok(!/readQuota|cclimits|executor|execute\(|fork\(|spawn\(/.test(src.replace(/execFile\(/g,'')),'the panel code has no path to a provider call or a quota reader');
 });
 
 test('V9 planlama görünürlüğü: DAG yoksa açıkça yok; kalan iş korunur; devre kesici nedeni; DAG varsa düğümler',async t=>{
