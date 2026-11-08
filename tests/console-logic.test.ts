@@ -21,6 +21,25 @@ test('task DAG annotations use the active/latest provider call and mark redirect
  assert.equal(out[1].provider,'codex');assert.equal(out[1].model,'planned');assert.equal(out[1].redirected,false);
 });
 
+test('task DAG retries separate the live/latest attempt from accumulated call time',async()=>{
+ const {annotateNodes}=await load('views/task.js');
+ const out=annotateNodes({nodes:[{key:'retry',provider:'codex',model:'planned',status:'RUNNING',attempts:2,startedAt:50}],scheduler:{dynamic:[],pool:{active:[]}}},[
+  {role:'node',node:'retry',provider:'codex',model:'planned',startedAt:10,endedAt:40,durationMs:30,live:false},
+  {role:'node',node:'retry',provider:'claude',model:'actual',startedAt:50,live:true},
+ ]);
+ assert.equal(out[0].attemptCount,2);assert.equal(out[0].startedAt,50,'the current attempt start is used');
+ assert.equal(out[0].lastDurationMs,null,'an in-flight attempt does not inherit the previous attempt duration');
+ assert.equal(out[0].totalDurationMs,30,'the completed prior call remains available as the total so far');
+ assert.equal(out[0].provider,'claude');assert.equal(out[0].redirected,true);
+});
+
+test('DAG source provides separate readable attempt lines and a text-only legend',()=>{
+ const dag=readFileSync(join(JS,'ui/dag.js'),'utf8');
+ assert.match(dag,/Deneme #\$\{n\.attemptCount/);assert.match(dag,/Toplam \$\{n\.attemptCount\} deneme/);
+ assert.match(dag,/w:248,h:76/);assert.match(dag,/Doğrulama adımı/);
+ assert.doesNotMatch(dag,/W: yazıcı|┄ R:|✓ doğrulama düğümü|\+ dinamik eklendi/);
+});
+
 test('Turkish dictionaries are complete: every StopCode, every emitted event type, every config key',async()=>{
  const i18n=await load('core/i18n.js');const cat=await load('core/settings-catalog.js');
  const errors=readFileSync(join(SOURCE,'src/errors.ts'),'utf8');const union=errors.slice(errors.indexOf('export type StopCode='),errors.indexOf('export type StopFacts'));
