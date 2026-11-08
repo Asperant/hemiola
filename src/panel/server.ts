@@ -106,7 +106,7 @@ export function createPanel(opts:PanelOptions){
    }
    const checked=parseTaskPolicy(candidate);if(!checked.ok)throw new ControlError('Görev varsayılanları geçersiz: '+checked.errors.join('; '),400);
    const revision=store.updateTaskDefaults(candidate,b.revision);if(revision===null)throw new ControlError('Ayarlar başka bir ekranda değişti; güncel değerleri yükleyip yeniden deneyin.',409,'settings_conflict');
-   return send(res,200,{values:candidate,revision,appliesTo:'new tasks submitted from the panel',activeTasksChanged:false});
+   return send(res,200,{values:candidate,revision,appliesTo:'new tasks submitted through the panel or CLI',activeTasksChanged:false});
   }
    if(path==='/api/tasks'){const b=await body(req);return send(res,201,createTask(store,b));}
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}

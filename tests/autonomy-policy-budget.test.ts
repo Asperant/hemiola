@@ -43,6 +43,15 @@ test('P2 resolution: a task can only TIGHTEN the global limits; the global value
  assert.equal(d.budget.calls,null);assert.equal(d.agents.max,null);assert.equal(d.providers,null);assert.equal(d.budget.retries,2);assert.equal(d.budget.planningAttempts,3);assert.equal(d.agents.mode,'auto');
  assert.equal(providerAllowed(d,'claude'),true);assert.equal(providerAllowed(resolvePolicy((parseTaskPolicy({allowedProviders:['codex']}) as any).policy,cfg()),'claude'),false);
 });
+test('saved task defaults are enforced by Store.submit for non-panel callers and captured with the task',t=>{
+ const s=tmpStore(t);s.setTaskDefaults({maxActiveAgents:2,allowedProviders:['codex'],budget:{calls:10,durationMs:600_000}});
+ const requested=parseTaskPolicy({agentSelectionMode:'manual',maxActiveAgents:4,desiredAgents:3,maxParallelWriters:3,allowedProviders:['claude','codex'],budget:{calls:20,tokens:20_000}});
+ assert.equal(requested.ok,true);
+ const id=s.submit('Apply saved defaults','/tmp',0,(requested as any).policy);const stored=JSON.parse(s.get(id)!.payload);
+ assert.deepEqual(stored.policy,{agentSelectionMode:'manual',maxActiveAgents:2,desiredAgents:2,maxParallelWriters:2,allowedProviders:['codex'],workBreakdownMode:'auto',budget:{calls:10,durationMs:600_000,tokens:20_000}});
+ assert.deepEqual(stored.settingsSnapshot.taskDefaults,s.taskDefaults());assert.ok(stored.settingsSnapshot.capturedAt>0);
+ assert.throws(()=>s.submit('Reject conflicting defaults','/tmp',0,{allowedProviders:['claude']}),/do not overlap/);
+});
 test('P3 command line: recognised flags become a validated policy and never leak into the prompt; typos are errors',()=>{
  const r=policyFromArgs(['Fix','the','bug','--max-calls','8','--max-agents','2','--providers','codex,claude','--max-minutes','30']);
  assert.deepEqual(r.words,['Fix','the','bug']);assert.equal(r.error,undefined);assert.deepEqual(r.policy!.budget,{calls:8,durationMs:1800000});assert.equal(r.policy!.maxActiveAgents,2);assert.deepEqual(r.policy!.allowedProviders,['codex','claude']);
@@ -159,7 +168,7 @@ test('R2 per-role deadlines: planning/read-only/final keep providerTimeoutMs; a 
  const shorter=arig(t,{nodes,delay:3,config:{providerTimeoutMs:60000}});const d=shorter.run('Do the work',shorter.cwd,{budget:{nodeDeadlineMs:45000}});await d.done;assert.equal(by(shorter,'node',false),45000,'a task may tighten');
 });
 test('R3 an invalid stored policy stops the task before anything runs (fail closed, nothing dispatched)',async t=>{
- const r=arig(t,{nodes:[node('a')]});const id=r.store.submit('Do the work',r.cwd,0,{budget:{calls:1}});await r.coordinator.tick();
+ const r=arig(t,{nodes:[node('a')]});const id=r.store.submit('Do the work',r.cwd);r.store.mergePayload(id,{policy:{budget:{calls:1}}});await r.coordinator.tick();
  assert.equal(r.store.get(id)!.status,'BLOCKED');assert.equal(r.calls.length,0);assert.equal(r.payload(id).outcome.code,'plan_constraints_unmet');assert.match(r.payload(id).error,/Invalid task policy/);
 });
 test('R4 legacy tasks (no policy, no startedAt) run exactly as before and receive an audit-friendly startedAt',async t=>{

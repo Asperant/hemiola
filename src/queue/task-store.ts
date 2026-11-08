@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import {randomUUID} from 'node:crypto';
+import {applyTaskDefaults,parseTaskPolicy} from '../policy.js';
 import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {redact} from '../security.js';
@@ -154,8 +155,22 @@ export class Store {
   this.event('settings','model_preference_changed',{provider,model,...(patch.enabled!==undefined?{enabled:patch.enabled}:{}),...(patch.effort!==undefined?{effort:patch.effort}:{}),revision:next,source:'local-panel'});
   return {status:'ok' as const,revision:next};
  }).immediate();}
- /** `policy` = an already VALIDATED task policy (see policy.ts parseTaskPolicy); it is stored in the payload and resolved against the global configuration at run time. */
- submit(prompt:string,cwd:string,priority=0,policy?:unknown,settingsSnapshot?:unknown){const id=randomUUID();const now=Date.now();const payload={...(policy===undefined?{}:{policy}),...(settingsSnapshot===undefined?{}:{settingsSnapshot})};this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,JSON.stringify(payload),now,now);this.event(id,'submitted',policy===undefined?{cwd}:{cwd,policy:true,...(settingsSnapshot?{settingsRevision:(settingsSnapshot as any).revision}:{})});return id;}
+ /** `policy` is validated and restricted by the same persisted defaults for every submission path (panel, CLI, and future callers). */
+ submit(prompt:string,cwd:string,priority=0,policy?:unknown,settingsSnapshot?:unknown){
+  const snapshot=settingsSnapshot??{...this.settingsSnapshot(),capturedAt:Date.now()};
+  const defaults=(snapshot as any)?.taskDefaults??{};
+  const hasDefaults=!!defaults&&typeof defaults==='object'&&!Array.isArray(defaults)&&Object.keys(defaults).length>0;
+  let effectivePolicy:unknown=policy;
+  if(policy!==undefined||hasDefaults){
+   const parsed=parseTaskPolicy(policy);if(!parsed.ok)throw new Error('Invalid task policy: '+parsed.errors.join('; '));
+   effectivePolicy=hasDefaults?applyTaskDefaults(parsed.policy,defaults):parsed.policy;
+  }
+  const id=randomUUID();const now=Date.now();
+  const payload={...(effectivePolicy===undefined?{}:{policy:effectivePolicy}),...(settingsSnapshot!==undefined||hasDefaults?{settingsSnapshot:snapshot}: {})};
+  this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,JSON.stringify(payload),now,now);
+  const revision=settingsSnapshot!==undefined||hasDefaults?(snapshot as any)?.revision:undefined;
+  this.event(id,'submitted',effectivePolicy===undefined?{cwd,...(revision===undefined?{}:{settingsRevision:revision})}:{cwd,policy:true,...(revision===undefined?{}:{settingsRevision:revision})});return id;
+ }
  get(id:string){return this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Task|undefined;}
  tasks(){return this.db.prepare('SELECT * FROM tasks ORDER BY priority DESC,created_at').all() as Task[];}
  patch(id:string,status:string,payload:unknown,nextAt=0){this.db.transaction(()=>{if(['COMPLETED','FAILED','BLOCKED','CANCELLED','PAUSED'].includes(status))this.db.prepare('DELETE FROM task_controls WHERE task_id=?').run(id);this.db.prepare('UPDATE tasks SET status=?,payload=?,next_at=?,updated_at=? WHERE id=?').run(status,redact(JSON.stringify(payload)),nextAt,Date.now(),id);this.event(id,status,{nextAt});})();}

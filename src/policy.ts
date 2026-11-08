@@ -61,6 +61,35 @@ export function parseTaskPolicy(raw:unknown):{ok:true;policy:TaskPolicy}|{ok:fal
  return r.success?{ok:true,policy:r.data}:{ok:false,errors:r.error.issues.slice(0,8).map(i=>`${i.path.join('.')||'(policy)'}: ${i.message}`.slice(0,200))};
 }
 
+/** Apply persisted task defaults as ceilings/restrictions over a task's requested policy. */
+export function applyTaskDefaults(policy:TaskPolicy,rawDefaults:unknown):TaskPolicy{
+ const parsed=parseTaskPolicy(rawDefaults);
+ if(!parsed.ok)throw new Error('Invalid task defaults: '+parsed.errors.join('; '));
+ const defaults=parsed.policy;
+ const requested={...policy,budget:{...policy.budget}};
+ if(defaults.maxActiveAgents!==undefined){
+  const limit=Math.min(defaults.maxActiveAgents,requested.maxActiveAgents??defaults.maxActiveAgents);
+  requested.maxActiveAgents=limit;
+  if(requested.desiredAgents!==undefined)requested.desiredAgents=Math.min(limit,requested.desiredAgents);
+  if(requested.maxParallelWriters!==undefined)requested.maxParallelWriters=Math.min(limit,requested.maxParallelWriters);
+ }
+ if(defaults.allowedProviders){
+  const allowed=requested.allowedProviders??defaults.allowedProviders;
+  const providers=defaults.allowedProviders.filter(p=>allowed.includes(p));
+  if(!providers.length)throw new Error('Selected providers do not overlap with task defaults.');
+  requested.allowedProviders=providers;
+ }
+ for(const [key,value] of Object.entries(defaults.budget)){
+  if(typeof value==='number'){
+   const current=requested.budget[key as keyof typeof requested.budget];
+   requested.budget[key as keyof typeof requested.budget]=Math.min(value,typeof current==='number'?current:value) as never;
+  }
+ }
+ const checked=parseTaskPolicy(requested);
+ if(!checked.ok)throw new Error('Task defaults conflict with the requested policy: '+checked.errors.join('; '));
+ return checked.policy;
+}
+
 export type EffectivePolicy={
  agents:{mode:'auto'|'manual';max:number|null;desired:number|null;maxWriters:number|null};
  providers:Provider[]|null;

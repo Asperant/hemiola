@@ -134,11 +134,11 @@ function taskDefaultsForm(result){
   if(!result||!result.ok)return section('Yeni görev varsayılanları',errBox(result?.error||'Ayarlar alınamadı.'));
   const v=result.data.values||{},budget=v.budget||{};const input=(name,label,value,{min=1,max=null,help=''}={})=>h('label',{class:'field'},h('span',null,label),h('input',{class:'input',type:'number',name,value:value??'',min,max,step:1,'aria-label':label}),help?h('span',{class:'muted'},help):null);
   const providers=v.allowedProviders||['claude','codex','antigravity'];
-  return section('Yeni görev varsayılanları',h('div',{id:'task-default-form',class:'stack','data-revision':String(result.data.revision)},h('p',{class:'muted'},'Bu değerler panelden başlatılan yeni görevlere uygulanır. Her görevin kendi sınırını daha sıkı belirleyebilirsiniz; geçerli sistem sınırları her zaman üstündür. Çalışan görevler değişmez.'),
+  return section('Yeni görev varsayılanları',h('div',{id:'task-default-form',class:'stack','data-revision':String(result.data.revision)},h('p',{class:'muted'},'Bu değerler panelden veya CLI’dan başlatılan yeni görevlere uygulanır. Her görevin kendi sınırını daha sıkı belirleyebilirsiniz; geçerli sistem sınırları her zaman üstündür. Çalışan görevler değişmez.'),
     input('maxActiveAgents','Aynı anda çalışacak ajan üst sınırı',v.maxActiveAgents,{min:1,max:64,help:'Boş bırakılırsa sistem varsayılanı kullanılır.'}),
     h('fieldset',{class:'stack'},h('legend',null,'Bu görevlerde kullanılabilecek sağlayıcılar'),...['claude','codex','antigravity'].map(p=>h('label',{class:'check'},h('input',{type:'checkbox',name:'allowedProviders',value:p,checked:providers.includes(p)}),providerName(p))),h('span',{class:'muted'},'Hepsi seçiliyse sağlayıcı kısıtı uygulanmaz.')),
     h('fieldset',{class:'stack'},h('legend',null,'Görev bütçesi · boş alanlarda sistem varsayılanı'),input('calls','En çok sağlayıcı çağrısı',budget.calls,{min:3,max:1000}),input('durationMinutes','En çok çalışma süresi (dakika)',budget.durationMs?Math.ceil(budget.durationMs/60_000):null,{min:1,max:10080}),input('tokens','En çok girdi ve çıktı tokenı',budget.tokens,{min:1000}),h('span',{class:'muted'},'Sınırlar görev tarafından artırılamaz; çağrı bütçesi sağlayıcı maliyetini sınırlamaya yardımcı olur.')),
-    btn('Varsayılanları kaydet',{act:'save-task-defaults',cls:'primary'})),{id:'task-defaults',sub:'Kaydedildiğinde hemen geçerli olur · yalnızca yeni panel görevleri'});
+    btn('Varsayılanları kaydet',{act:'save-task-defaults',cls:'primary'})),{id:'task-defaults',sub:'Kaydedildiğinde hemen geçerli olur · yeni panel ve CLI görevleri'});
 }
 function settingsGroup(g,m,now){
   const s=m.settings;if(!s.ok)return section('Ayarlar',errBox(s.error));const d=s.data;const meta=group(g);
