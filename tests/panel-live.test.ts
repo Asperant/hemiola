@@ -41,8 +41,9 @@ test('V2 görev durumu: kalıcı RUNNING ama işçi çevrimdışı → "işçi �
  f.writeHb(hb({at:NOW-90_000},[]));let d=await f.live(tid);assert.equal(d.effective.code,'worker_unavailable');assert.equal(d.task.status,'RUNNING');assert.equal(d.worker.state==='offline'||d.worker.state==='stale',true);assert.equal(d.currentCall,null);
  // fresh heartbeat with this task's call in flight
  f.store.event(tid,'provider_call_started',{callId:'T:leader:c1',node:'plan',role:'plan',provider:'codex',model:'gpt-6-astra',effort:'high',attempt:1,staged:false,startedAt:NOW-65_000,deadlineAt:NOW+235_000,timeoutMs:300_000});
- f.writeHb(hb({},[call({taskId:tid})]));d=await f.live(tid);
+ f.writeHb(hb({},[call({taskId:tid}),call({callId:'T:node:a2',taskId:tid,role:'node',node:'a'})]));d=await f.live(tid);
  assert.equal(d.effective.code,'planning_call');assert.equal(d.worker.state,'busy');const c=d.currentCall;assert.equal(c.source,'worker');assert.deepEqual([c.provider,c.model,c.effort,c.attempt,c.timeoutMs],['codex','gpt-6-astra','high',1,300000]);assert.equal(c.elapsedMs,65_000);assert.equal(c.progress,'Waiting for provider response');assert.equal(c.deadlineAt-c.startedAt,300000);
+ assert.equal(d.activeCalls,2,'the task summary can show the current in-flight count separately from its saved scheduler snapshot');
  void id;
 });
 

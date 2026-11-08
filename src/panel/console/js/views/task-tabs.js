@@ -6,7 +6,7 @@ import {dagSvg,dagLegend} from '../ui/dag.js';
 import {ganttSvg} from '../ui/gantt.js';
 import {listProtection} from '../core/logic.js';
 import {providerName,roleName,EFFECTIVE,EVENT_LABEL,stopInfo,WAIT_REASON,EVENT_CATEGORY,protection,CALL_OUTCOME,limitingInfo} from '../core/i18n.js';
-import {fmtDur,fmtClock,fmtDateTime,fmtTime,fmtNum,fmtCompact,fmtPct,shortId,firstLine} from '../core/format.js';
+import {fmtDur,fmtClock,fmtDateTime,fmtTime,fmtNum,fmtCompact,fmtPct,fmtAgo,shortId,firstLine} from '../core/format.js';
 import {link} from '../core/router.js';
 import {eventTable} from './event-list.js';
 
@@ -64,7 +64,7 @@ function dag({t,runs,m,route,now}){
         {label:'Kapsam',num:true,render:n=>String(n.scopes.length)},{label:'Sağlayıcı / model',render:n=>n.provider?h('span',null,`${providerName(n.provider)} · ${n.model||'varsayılan'}`,n.redirected?tag('yeniden yönlendirildi'):null):'—'},{label:'Deneme ve süre',render:n=>h('span',null,`#${n.attemptCount||1} · `,n.status==='RUNNING'&&liveWorker&&n.startedAt?h('span',{'data-tick':'elapsed','data-ts':n.startedAt},fmtClock(now-n.startedAt)):n.lastDurationMs!=null?fmtDur(n.lastDurationMs):n.durationMs!=null?fmtDur(n.durationMs):n.durMs!=null?fmtDur(n.durMs):'—',n.totalDurationMs!=null&&n.attemptCount>1?h('span',{class:'faint'},` · toplam ${fmtDur(n.totalDurationMs)} (${n.attemptCount} deneme)`):null)},
         {label:'',render:n=>(n.dynamic?tag('dinamik'):null)}]}));
   const sc=t.scheduler;
-  return stack(section('Plan & bağımlılık grafiği',body,{id:'dagbox',sub:`${nodes.length} düğüm`}),poolBox(sc),selectionBox(sc),qualityBox(sc),
+  return stack(section('Plan & bağımlılık grafiği',body,{id:'dagbox',sub:`${nodes.length} adım`}),poolBox(sc,m.live?.ok?m.live.data:null,now),selectionBox(sc),qualityBox(sc),
     sc&&sc.dynamic.length?section('Dinamik eklenen alt görevler',table({rows:sc.dynamic,key:d=>String(d.at),caption:'Dinamik genişleme',cols:[{label:'Zaman',render:d=>h('span',{class:'mono'},fmtTime(d.at))},{label:'Genişleten',render:d=>d.parent?mono(d.parent):'—'},{label:'Eklenenler',render:d=>d.nodes.map(n=>n.key).join(', ')},{label:'Neden',cls:'wrap',render:d=>d.reason||'—'},{label:'Bütçe',render:d=>d.budget?'kayıtlı':'—'}]}),{flush:true,sub:sc.rejected.length?`${sc.rejected.length} öneri reddedildi`:null}):null);
 }
 // ---------------------------------------------------------------- Çalıştırmalar
@@ -177,11 +177,11 @@ function result({t}){
 
 // ---------------------------------------------------------------- Plan & DAG: pool, model selection, plan quality
 const WAIT_KEYS=[['files','files'],['resources','resources'],['quota','quota'],['capacity','capacity'],['starvationGuard','starvation-guard'],['dependencies','dependencies']];
-function poolBox(sc){
+function poolBox(sc,live,now){
   const p=sc&&sc.pool;if(!p)return null;const w=p.waiting||{};const hist=(p.history||[]).map(x=>({t:x[0],v:x[1]}));
-  return section('Havuz özeti',h('div',{class:'stack'},kv([['Aktif ajan',`${p.active.length} (en yüksek ${p.peakActive})`],['Hazır alt görev',String(p.ready)],['Tamamlanan',`${p.completed} / ${p.total}`],['Dinamik eklenen',String(p.dynamicNodes)],
+  return section('Kaydedilen yürütme özeti',h('div',{class:'stack'},live?h('div',{class:'muted'},`Bu görevde şu an uçuşta ${live.activeCalls??0} sağlayıcı çağrısı.`):null,kv([['Son kayıt',p.at?fmtAgo(p.at,now):'zaman bilinmiyor'],['Son kayıttaki çalışan adımlar',`${p.active.length} (bu yürütmedeki tepe ${p.peakActive})`],['Son kayıttaki sıradaki adımlar',String(p.ready)],['Tamamlanan adımlar',`${p.completed} / ${p.total}`],['Sonradan eklenen adımlar',String(p.dynamicNodes)],
     ['Bekleyenler',h('span',{class:'row'},WAIT_KEYS.filter(([k])=>w[k]>0).map(([k,r])=>h('span',{class:'chip','data-k':k},(WAIT_REASON[r]||r)+': '+w[k])),WAIT_KEYS.every(([k])=>!(w[k]>0))?'bekleyen yok':null)],
-    ['Kapasite kararı',p.capacity?limitingInfo(p.capacity.limiting).label:'kayıt yok'],p.budgetStop?['Bütçe',h('span',{class:'tone-warn'},'bütçe nedeniyle durdu (ayrıntı Gelişmiş)')]:null]),
+    ['Son kayıttaki kapasite kararı',p.capacity?limitingInfo(p.capacity.limiting).label:'kayıt yok'],p.budgetStop?['Bütçe',h('span',{class:'tone-warn'},'bütçe nedeniyle durdu (ayrıntı Gelişmiş)')]:null]),
     hist.length>1?h('div',{class:'row nw'},h('span',{class:'muted'},'Aktif ajan sayısı'),spark(hist,{w:220,h:30,min:0,label:'Aktif ajan sayısı zaman içinde'})):null,
     p.waitingDetail&&p.waitingDetail.length?fold(`Bekleyen alt işlerin nedenleri (${p.waitingDetail.length}) (Gelişmiş)`,h('ul',{style:{margin:0,paddingLeft:'18px'}},p.waitingDetail.map(x=>h('li',{'data-k':x.key},mono(x.key),' — '+(WAIT_REASON[x.reason]||x.reason)+': '+x.detail)))):null),{id:'pool'});
 }
