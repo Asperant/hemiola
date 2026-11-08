@@ -14,7 +14,7 @@ export function dagSvg(nodes,{selected=null,hrefFor=()=>null,compact=false,now=D
   const edges=lay.edges.map(e=>{const mx=(e.x1+e.x2)/2;
     return s('path',{class:'dag-edge','marker-end':'url(#arr)',d:`M${e.x1} ${e.y1}C${mx} ${e.y1} ${mx} ${e.y2} ${e.x2} ${e.y2}`,'data-k':e.from+'>'+e.to});});
   const els=nodes.map(n=>{const p=lay.pos.get(n.key);const [tone,stl]=STATE[n.status]||STATE.READY;const wait=n.wait&&n.status!=='COMPLETED'&&n.status!=='RUNNING';const ticking=live&&n.status==='RUNNING'&&n.startedAt;
-    const label=`${n.key}: ${stl}${ticking?`, geçen ${fmtDur(now-n.startedAt)}`:''}, ${n.readOnly?'salt okunur':'yazıcı'}${n.dynamic?', dinamik eklendi':''}${wait?', bekliyor: '+(WAIT_REASON[n.wait.reason]||n.wait.reason):''}`;
+    const label=`${n.key}: ${stl}${ticking?`, geçen ${fmtDur(now-n.startedAt)}`:''}, ${n.readOnly?'salt okunur':'yazıcı'}${n.dynamic?', dinamik eklendi':''}${n.redirected?', yönlendirildi':''}${wait?', bekliyor: '+(WAIT_REASON[n.wait.reason]||n.wait.reason):''}`;
     const href=hrefFor(n);
     return s('g',{class:['dag-node','st-'+tone,n.readOnly?'ro':'wr',selected===n.key&&'sel'],transform:`translate(${p.x+pad} ${p.y+pad})`,'data-k':'n:'+n.key,'data-href':href,tabindex:href?0:null,role:'link','aria-label':label},
       s('title',null,label+' — '+trunc(n.goal,200)),
@@ -22,7 +22,7 @@ export function dagSvg(nodes,{selected=null,hrefFor=()=>null,compact=false,now=D
       s('rect',{class:'bar',width:n.readOnly?0:4,height:p.h}),
       s('text',{class:'k',x:12,y:16},trunc(n.key,compact?18:22)),
       s('text',{class:'g',x:12,y:compact?29:32},trunc(n.goal,compact?26:32)),
-      compact?null:s('text',{class:'m',x:12,y:p.h-6},trunc((n.provider?providerName(n.provider)+(n.model?' · '+n.model:''):'yönlendirildi'),28),ticking?s('tspan',{'data-tick':'elapsed','data-ts':String(n.startedAt)},' · '+fmtDur(now-n.startedAt)):n.durationMs!=null?' · '+fmtDur(n.durationMs):n.durMs!=null?' · '+fmtDur(n.durMs):''),
+      compact?null:s('text',{class:'m',x:12,y:p.h-6},trunc((n.provider?providerName(n.provider)+(n.model?' · '+n.model:''):'yönlendirildi'),n.redirected?17:28),n.redirected?s('tspan',{class:'redirected'},' · yönlendirildi'):null,ticking?s('tspan',{'data-tick':'elapsed','data-ts':String(n.startedAt)},' · '+fmtDur(now-n.startedAt)):n.durationMs!=null?' · '+fmtDur(n.durationMs):n.durMs!=null?' · '+fmtDur(n.durMs):''),
       s('text',{class:'rw',x:p.w-8,y:15,'text-anchor':'end'},(n.readOnly?'R':'W')+(n.kind==='verify'?' ✓':'')+(n.dynamic?' +':'')),
       s('text',{class:'st',x:p.w-8,y:p.h-6,'text-anchor':'end'},wait?'⏳ '+(WAIT_REASON[n.wait.reason]||n.wait.reason):stl));});
   const vp=s('g',{class:'dag-vp'},...edges,...els);

@@ -11,6 +11,16 @@ const JS=join(SOURCE,'src/panel/console/js');
 const load=(p:string)=>import(pathToFileURL(join(JS,p)).href) as Promise<any>;
 const walk=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?(['public','console'].includes(e.name)?[]:walk(join(dir,e.name))):e.name.endsWith('.ts')?[join(dir,e.name)]:[]);
 
+test('task DAG annotations use the active/latest provider call and mark redirects from the planned route',async()=>{
+ const {annotateNodes}=await load('views/task.js');const nodes=[{key:'a',provider:'codex',model:'planned',status:'RUNNING'},{key:'b',provider:'codex',model:'planned',status:'COMPLETED'}];
+ const out=annotateNodes({nodes,scheduler:{dynamic:[],pool:{active:[]}}},[
+  {role:'node',node:'a',provider:'codex',model:'planned',startedAt:100,live:false},
+  {role:'node',node:'a',provider:'claude',model:'actual',startedAt:200,live:true},
+ ]);
+ assert.equal(out[0].provider,'claude');assert.equal(out[0].model,'actual');assert.equal(out[0].redirected,true);
+ assert.equal(out[1].provider,'codex');assert.equal(out[1].model,'planned');assert.equal(out[1].redirected,false);
+});
+
 test('Turkish dictionaries are complete: every StopCode, every emitted event type, every config key',async()=>{
  const i18n=await load('core/i18n.js');const cat=await load('core/settings-catalog.js');
  const errors=readFileSync(join(SOURCE,'src/errors.ts'),'utf8');const union=errors.slice(errors.indexOf('export type StopCode='),errors.indexOf('export type StopFacts'));

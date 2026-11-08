@@ -45,6 +45,7 @@
 .dag-node.crit .box{stroke-width:2.4}.dag-node.sel .box{stroke:var(--accent);stroke-width:3}
 .dag-node:focus-visible .box{stroke:var(--focus);stroke-width:3}
 .dag-node text{font:11px var(--font);fill:var(--text)}.dag-node .k{font-weight:700;font-family:var(--mono)}.dag-node .g,.dag-node .m,.dag-node .st{fill:var(--text-2)}.dag-node .rw{font-weight:700;fill:var(--text-2)}
+.dag-node .m .redirected{fill:var(--warn)}
 /* ---- Gantt ---- */
 .gantt-box{overflow:auto;border:var(--bw) solid var(--border);border-radius:var(--r-2);background:var(--surface-2)}
 .gantt-svg{display:block;min-width:640px}.gantt-svg text{font:11px var(--font);fill:var(--text-2)}.gantt-svg .gl{fill:var(--text)}.gantt-svg .gx{stroke:var(--border);stroke-dasharray:2 3}.gantt-svg .gh{stroke:var(--border)}
