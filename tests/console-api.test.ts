@@ -18,7 +18,7 @@ const post=(base:string,s:{cookie:string;csrf:string},path:string,body:unknown={
 
 test('all new console read endpoints require a session; none accepts a state-changing method',async t=>{
  const f=await startFixture({tasks:['completed']});t.after(()=>f.close());
- const paths=['/api/runs','/api/runs/x','/api/events?v=2','/api/events/1','/api/security','/api/settings','/api/system','/api/attention','/api/providers','/api/providers/claude','/api/quota/history?provider=claude&window=five_hour','/api/quota/reservations','/api/usage/series','/api/projects','/api/projects/detail?root=/x','/api/search?q=abc'];
+ const paths=['/api/runs','/api/runs/x','/api/events?v=2','/api/events/1','/api/security','/api/settings','/api/task-defaults','/api/system','/api/attention','/api/providers','/api/providers/claude','/api/quota/history?provider=claude&window=five_hour','/api/quota/reservations','/api/usage/series','/api/projects','/api/projects/detail?root=/x','/api/search?q=abc'];
  for(const p of paths){const r=await fetch(f.base+p);assert.equal(r.status,401,p);}
  const s=await login(f.base);
  // Host header check covers the console endpoints and its static assets as well
@@ -142,7 +142,7 @@ test('system: worker/panel/build/db/maintenance/queue; the heartbeat probe value
  const f=await startFixture({tasks:['completed','parallel']});t.after(()=>f.close());const s=await login(f.base);
  const sys=(await get(f.base,s,'/api/system')).body;
  assert.equal(sys.scheduler.worker.capacity.factors.counters.ready,null);assert.equal(sys.scheduler.worker.capacity.factors.counters.readyAssumed,64);
- assert.equal(sys.worker.health.state,'busy');assert.equal(sys.panel.rootUi,'console');assert.ok(sys.build.version);assert.ok(sys.build.node.startsWith('v'));assert.equal(sys.db.integrity,'ok');assert.equal(sys.db.schemaVersion,2);
+ assert.equal(sys.worker.health.state,'busy');assert.equal(sys.panel.rootUi,'console');assert.ok(sys.build.version);assert.ok(sys.build.node.startsWith('v'));assert.equal(sys.db.integrity,'ok');assert.equal(sys.db.schemaVersion,7);
  assert.equal(sys.maintenance.active,false);assert.ok(sys.resources.history.length>=1);assert.equal(sys.resources.ceilings.cpuRatio,0.85);
  assert.equal(sys.queue.tasks.running,1);assert.equal(sys.queue.nodes.ready,2);assert.equal(sys.queue.nodes.waitingByReason.files,1);
  // a worker that already reports the real value is passed through untouched

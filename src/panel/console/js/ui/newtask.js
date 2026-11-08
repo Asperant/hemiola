@@ -13,14 +13,18 @@ const num=(el)=>{const v=el.value.trim();if(v==='')return undefined;const n=Numb
 export function openNewTask(pre={}){
   if(!actionsAllowed(window.innerWidth).newTask){toast('Yeni görev yalnızca masaüstünden başlatılır.',{tone:'bad'});return null;}
   const f={prompt:h('textarea',{rows:6,maxlength:20000,placeholder:'Ne yapılmasını istiyorsunuz?','data-autofocus':'1','aria-label':'Görev açıklaması'}),
-    cwd:h('input',{type:'text',list:'projdl',placeholder:'/home/kullanici/proje',spellcheck:'false','aria-label':'Proje dizini (mutlak yol)'}),
-    priority:h('input',{type:'number',min:0,max:100,placeholder:'0'}),mode:'auto',desired:h('input',{type:'number',min:1,max:64,placeholder:'ör. 3'}),maxActive:h('input',{type:'number',min:1,max:64,placeholder:'sınırsız'}),
+    cwd:h('input',{type:'text',placeholder:'/home/kullanici/proje',spellcheck:'false','aria-label':'Proje klasörünün mutlak yolu'}),
+    priority:h('input',{type:'number',min:0,max:100,placeholder:'0'}),mode:'auto',desired:h('input',{type:'number',min:1,max:64,placeholder:'ör. 3'}),maxActive:h('input',{type:'number',min:1,max:64,placeholder:'sınırsız','aria-label':'Eşzamanlı ajan üst sınırı'}),
     breakdown:'auto',files:h('input',{type:'number',min:1,max:30,placeholder:'ör. 5'}),nodeMin:h('input',{type:'number',min:1,max:120,placeholder:'ör. 20'}),maxNodes:h('input',{type:'number',min:1,max:500,placeholder:'ör. 20'}),
-    calls:h('input',{type:'number',min:3,max:1000,placeholder:'sınırsız'}),minutes:h('input',{type:'number',min:1,max:10080,placeholder:'ör. 60'}),tokens:h('input',{type:'number',min:1000,placeholder:'ör. 500000'})};
+    calls:h('input',{type:'number',min:3,max:1000,placeholder:'sınırsız','aria-label':'En çok sağlayıcı çağrısı'}),minutes:h('input',{type:'number',min:1,max:10080,placeholder:'ör. 60','aria-label':'En çok çalışma süresi (dakika)'}),tokens:h('input',{type:'number',min:1000,placeholder:'ör. 500000','aria-label':'En çok token'})};
   const provs=Object.keys(PROVIDER_NAME).map(p=>({p,el:h('input',{type:'checkbox',checked:true,'aria-label':PROVIDER_NAME[p]})}));
-  const dl=h('datalist',{id:'projdl'});
-  get('/api/projects').then(r=>{for(const p of (r.items||[]).slice(0,30))dl.append(h('option',{value:p.root},p.name));}).catch(()=>{});
+  const projectSelect=h('select',{class:'input','aria-label':'Mevcut proje seç'},h('option',{value:''},'Mevcut projeyi seçin'));
+  if(pre.cwd){projectSelect.append(h('option',{value:pre.cwd,selected:true},pre.cwd));projectSelect.value=pre.cwd;}
+  get('/api/projects').then(r=>{for(const p of (r.items||[]).slice(0,200)){const existing=[...projectSelect.options].find(o=>o.value===p.root);if(existing)existing.textContent=`${p.name} · ${p.root}`;else projectSelect.append(h('option',{value:p.root},`${p.name} · ${p.root}`));}if(pre.cwd)projectSelect.value=pre.cwd;}).catch(()=>{});
+  projectSelect.addEventListener('change',()=>{if(projectSelect.value)f.cwd.value=projectSelect.value;});
   f.prompt.value=pre.prompt||'';f.cwd.value=pre.cwd||'';if(pre.calls)f.calls.value=String(pre.calls);
+  const providerInputs=new Map(provs.map(x=>[x.p,x.el]));
+  get('/api/task-defaults').then(r=>{const v=r.values||{},b=v.budget||{};if(!f.maxActive.value&&v.maxActiveAgents)f.maxActive.value=String(v.maxActiveAgents);if(!f.calls.value&&b.calls)f.calls.value=String(b.calls);if(!f.minutes.value&&b.durationMs)f.minutes.value=String(Math.ceil(b.durationMs/60000));if(!f.tokens.value&&b.tokens)f.tokens.value=String(b.tokens);if(Array.isArray(v.allowedProviders))for(const [p,input] of providerInputs)input.checked=v.allowedProviders.includes(p);}).catch(()=>toast('Görev varsayılanları yüklenemedi; bu görev için değerleri elle girebilirsiniz.',{tone:'bad'}));
   const summary=h('div',{class:'stack',style:{gap:'6px'}},h('b',null,'Özet'),h('div',{class:'muted'},'Güvenlik duruşu yükleniyor…'));
   get('/api/security').then(s=>{const p=s.posture;summary.replaceChildren(h('b',null,'Özet'),
     h('div',null,'Ajan dosya koruması: ',h('b',null,SANDBOX_MODE[p.sandbox.mode]||p.sandbox.mode)),h('div',null,'Süreç denetimi: ',h('b',null,CONTAINMENT_MODE[p.containment.mode]||p.containment.mode)),
@@ -31,7 +35,7 @@ export function openNewTask(pre={}){
   const sync=()=>{manualAgents.hidden=f.mode!=='manual';manualBreak.hidden=f.breakdown!=='manual';};
   const create=h('button',{class:'btn primary',type:'button'},'Görevi başlat');const cancel=h('button',{class:'btn',type:'button','data-modal-close':'1'},'Vazgeç');
   const body=h('div',{class:'stack',style:{gap:'12px'}},
-    h('label',{class:'field'},'Görev açıklaması',f.prompt),h('label',{class:'field'},'Proje dizini (mutlak yol)',f.cwd,dl,h('span',{class:'hint'},'Bilinen projeler öneri olarak listelenir; yol sunucuda doğrulanır.')),
+    h('label',{class:'field'},'Görev açıklaması',f.prompt),h('label',{class:'field'},'Mevcut proje',projectSelect),h('label',{class:'field'},'Yeni proje klasörünün yolu',f.cwd,h('span',{class:'hint'},'Başka bir klasör kullanıyorsanız tam yolunu girin. Sunucu klasörün var olduğunu doğrular.')),
     summary,
     h('details',{class:'fold'},h('summary',null,'Gelişmiş: öncelik, ajanlar, sağlayıcılar, bütçe'),h('div',{class:'fb stack',style:{gap:'12px'}},
       h('label',{class:'field'},'Öncelik (0–100)',f.priority),

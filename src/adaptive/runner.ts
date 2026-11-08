@@ -24,7 +24,7 @@ export class NoCapacity extends Error{constructor(message:string,public rejected
 
 export {IncompleteWork,BudgetExceeded};
 
-export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** project-relative files this node has actually changed in an accepted result (repair arbitration metadata, not a write grant) */producedFiles?:string[];producedAt?:Record<string,number>;/** repair requests this node has made, and what the last one asked (told to its next run) */repairRounds?:number;repairNote?:{files:string[];problem:string;repairNode:string;round:number};/** A defect note directed to this node because it is the canonical owner of the named files. */ownerRepairNote?:{files:string[];problem:string;requester:string;round:number;pending?:boolean};ownerRepairHistory?:{files:string[];problem:string;requester:string;round:number}[];/** repair nodes: the ORIGINAL requester whose wave they belong to, and their depth in it (1 = asked for by the requester itself) */repairRoot?:string;repairDepth?:number;/** the requester's repair round this node belongs to */repairRound?:number};
+export type RNode=PoolNode&{recovery?:NodeRecovery;id:string;goal:string;priority?:number;complexity?:number;kind?:string;acceptance?:string;attempts?:number;startedAt?:number;finishedAt?:number;result?:string;provider?:string|null;model?:string|null;sessionId?:string;boost?:Boost;dynamic?:boolean;origin?:{parent:string;depth:number;expansion?:number};routing?:any;tools?:string[];effort?:string;/** project-relative files this node has actually changed in an accepted result (repair arbitration metadata, not a write grant) */producedFiles?:string[];producedAt?:Record<string,number>;/** repair requests this node has made, and what the last one asked (told to its next run) */repairRounds?:number;repairNote?:{files:string[];problem:string;repairNode:string;round:number};/** A defect note directed to this node because it is the canonical owner of the named files. */ownerRepairNote?:{files:string[];problem:string;requester:string;round:number;pending?:boolean};ownerRepairHistory?:{files:string[];problem:string;requester:string;round:number}[];/** repair nodes: the ORIGINAL requester whose wave they belong to, and their depth in it (1 = asked for by the requester itself) */repairRoot?:string;repairDepth?:number;/** the requester's repair round this node belongs to */repairRound?:number};
 
 export interface RunnerEnv{
  store:Store;config:Config;task:Task;
@@ -120,7 +120,7 @@ export class AdaptiveRunner{
   return {
    now:()=>e.now(),
    nodes:()=>e.store.nodes(e.task.id) as RNode[],
-   claim:n=>{if(!e.store.claimNode(n.id))return false;n.status='RUNNING';n.attempts=(n.attempts??0)+1;return true;},
+   claim:n=>{if(!e.store.claimNode(n.id))return false;n.status='RUNNING';n.startedAt=e.now();n.finishedAt=undefined;n.attempts=(n.attempts??0)+1;e.store.saveNode(e.task.id,n);return true;},
    claimsOf:n=>this.claimsOf(n),
    capacity:a=>this.capacity(a),
    control:()=>e.store.pendingControl(e.task.id)??(e.shuttingDown?.()?'pause':null),
@@ -189,6 +189,7 @@ export class AdaptiveRunner{
  private settle(n:RNode,out:RunOutcome,running:Active[]):SettleDecision{
   const e=this.env;
   const save=(node:RNode)=>e.store.saveNode(e.task.id,node);
+  n.finishedAt=e.now();
   this.unrouted.delete(n.key);
   this.heldUncertain.clear();this.gate.delete(n.key);
   const current=e.manifest();const provenance=captureProvenance(e.root,current);

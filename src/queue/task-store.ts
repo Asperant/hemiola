@@ -4,7 +4,7 @@ import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {redact} from '../security.js';
 export type Task={id:string;prompt:string;cwd:string;status:string;priority:number;payload:string;next_at:number;created_at:number;updated_at:number};
-export const SCHEMA_VERSION=2;
+export const SCHEMA_VERSION=7;
 export class Store {
  db:Database.Database;
  constructor(file:string){mkdirSync(dirname(file),{recursive:true,mode:0o700});this.db=new Database(file);chmodSync(file,0o600);this.db.pragma('journal_mode = WAL');this.db.pragma('busy_timeout = 5000');this.db.pragma('foreign_keys = ON');
@@ -24,6 +24,10 @@ export class Store {
  CREATE TABLE IF NOT EXISTS updates(id INTEGER PRIMARY KEY,payload TEXT,created_at INTEGER);
  CREATE TABLE IF NOT EXISTS tool_installs(id INTEGER PRIMARY KEY,name TEXT,method TEXT,pkg TEXT,version TEXT,license TEXT,source TEXT,status TEXT,smoke_exit INTEGER,detail TEXT,created_at INTEGER);
  CREATE TABLE IF NOT EXISTS task_controls(task_id TEXT PRIMARY KEY,action TEXT NOT NULL,requested_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS model_preferences(provider TEXT NOT NULL,model TEXT NOT NULL,enabled INTEGER NOT NULL,supported INTEGER NOT NULL,effort TEXT,first_seen INTEGER NOT NULL,last_seen INTEGER NOT NULL,PRIMARY KEY(provider,model));
+ CREATE TABLE IF NOT EXISTS model_catalog_state(id INTEGER PRIMARY KEY CHECK(id=1),initialized INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS workspaces(root TEXT PRIMARY KEY,is_git INTEGER NOT NULL,added_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS task_defaults(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL,updated_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS quota_reservations(id INTEGER PRIMARY KEY,instance TEXT,task_id TEXT,provider TEXT,scope TEXT,five REAL,weekly REAL,status TEXT,created_at INTEGER,closed_at INTEGER);
  CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);`);
   this.migrate();
@@ -35,6 +39,7 @@ export class Store {
   for(const [c,d] of [['kind',"TEXT DEFAULT 'note'"],['mem_key','TEXT'],['status',"TEXT DEFAULT 'current'"],['superseded_by','INTEGER'],['confidence','TEXT'],['task_status','TEXT']] as const)this.addColumn('project_memory',c,d);
   for(const [c,d] of [['source','TEXT'],['context','TEXT'],['status',"TEXT DEFAULT 'current'"],['confidence','TEXT'],['origin_project','TEXT'],['evidence','TEXT'],['verified_at','INTEGER'],['superseded_by','INTEGER']] as const)this.addColumn('global_memory',c,d);
   this.addColumn('quota_reservations','ended_at','INTEGER');
+  this.addColumn('model_preferences','effort','TEXT');
   this.db.exec('CREATE INDEX IF NOT EXISTS project_memory_project ON project_memory(project,status)');
   this.versioned();
  }
@@ -43,12 +48,22 @@ export class Store {
   * resets user_version (or a database restored from a backup) re-converges safely. user_version is only ever raised, never lowered.
   *  1 baseline          : the pre-versioning schema (all tables above)
   *  2 usage_schema      : usage_events.usage_schema (NULL = legacy schema-1 row: cache/reasoning/turn figures UNKNOWN; 2 = provider-reported record with explicit cache semantics). Existing rows are left untouched.
+  *  3 model_preferences : persistent per-provider/model enablement; models first seen after the baseline start disabled.
+  *  4 model_preferences.effort : optional exact per-model effort selected from installed CLI metadata.
+  *  5 model_catalog_state : records even an empty first discovery so later arrivals default off.
+  *  6 workspaces : locally registered project folders for onboarding and task creation.
+  *  7 task_defaults : validated defaults for new tasks submitted from the local panel.
   */
  private versioned(){
   const record=this.db.prepare('INSERT OR IGNORE INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)');
   this.db.transaction(()=>{
    record.run(1,'baseline',Date.now());
    this.addColumn('usage_events','usage_schema','INTEGER');record.run(2,'usage_events.usage_schema',Date.now());
+   record.run(3,'model_preferences',Date.now());
+   record.run(4,'model_preferences.effort',Date.now());
+   record.run(5,'model_catalog_state',Date.now());
+   record.run(6,'workspaces',Date.now());
+   record.run(7,'task_defaults',Date.now());
    const cur=Number(this.db.pragma('user_version',{simple:true}));if(cur<SCHEMA_VERSION)this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
   }).immediate();// serialised: the worker and the panel may open (and migrate) the same database at the same moment
  }
@@ -70,6 +85,43 @@ export class Store {
   })();
  }
  reservationCounts(){return Object.fromEntries((this.db.prepare('SELECT status,COUNT(*) n FROM quota_reservations GROUP BY status').all() as any[]).map(r=>[r.status,r.n]));}
+ /** Persist discovered models. Existing enablement is sticky; models added after the first catalog sync start disabled. */
+ syncModelCatalog(entries:{provider:string;model:string;supported:boolean}[]){
+  const now=Date.now();
+  this.db.transaction(()=>{
+   const hasRows=(this.db.prepare('SELECT COUNT(*) n FROM model_preferences').get() as {n:number}).n>0;
+   const state=this.db.prepare('SELECT initialized FROM model_catalog_state WHERE id=1').get() as {initialized:number}|undefined;
+   const seen=!!state?.initialized||hasRows;
+   const get=this.db.prepare('SELECT enabled FROM model_preferences WHERE provider=? AND model=?');
+   const put=this.db.prepare(`INSERT INTO model_preferences(provider,model,enabled,supported,first_seen,last_seen) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(provider,model) DO UPDATE SET supported=excluded.supported,last_seen=excluded.last_seen`);
+   for(const e of entries){
+    if(!e.provider||!e.model)continue;
+    const current=get.get(e.provider,e.model) as {enabled:number}|undefined;
+    put.run(e.provider,e.model,current?.enabled??(seen||!e.supported?0:1),e.supported?1:0,now,now);
+   }
+   this.db.prepare('INSERT INTO model_catalog_state(id,initialized) VALUES(1,1) ON CONFLICT(id) DO UPDATE SET initialized=1').run();
+  }).immediate();
+ }
+ modelPreferences(){return this.db.prepare('SELECT provider,model,enabled,supported,effort,first_seen,last_seen FROM model_preferences ORDER BY provider,model').all() as {provider:string;model:string;enabled:number;supported:number;effort:string|null;first_seen:number;last_seen:number}[];}
+ disabledModelKeys(){return this.db.prepare('SELECT provider||\':\'||model AS key FROM model_preferences WHERE enabled=0 AND supported=1').all().map((r:any)=>r.key as string);}
+ modelEffortMap(){return Object.fromEntries((this.db.prepare("SELECT provider||':'||model AS key,effort FROM model_preferences WHERE supported=1 AND effort IS NOT NULL").all() as {key:string;effort:string}[]).map(r=>[r.key,r.effort]));}
+ setModelEnabled(provider:string,model:string,enabled:boolean){
+  const row=this.db.prepare('SELECT supported FROM model_preferences WHERE provider=? AND model=?').get(provider,model) as {supported:number}|undefined;
+  if(!row||!row.supported)return false;
+  this.db.prepare('UPDATE model_preferences SET enabled=?,last_seen=? WHERE provider=? AND model=? AND supported=1').run(enabled?1:0,Date.now(),provider,model);
+  return true;
+ }
+ setModelEffort(provider:string,model:string,effort:string|null){
+  const row=this.db.prepare('SELECT supported FROM model_preferences WHERE provider=? AND model=?').get(provider,model) as {supported:number}|undefined;
+  if(!row||!row.supported)return false;
+  this.db.prepare('UPDATE model_preferences SET effort=?,last_seen=? WHERE provider=? AND model=? AND supported=1').run(effort,Date.now(),provider,model);
+  return true;
+ }
+ addWorkspace(root:string,isGit:boolean){this.db.prepare('INSERT INTO workspaces(root,is_git,added_at) VALUES(?,?,?) ON CONFLICT(root) DO UPDATE SET is_git=excluded.is_git').run(root,isGit?1:0,Date.now());}
+ workspaces(){return this.db.prepare('SELECT root,is_git,added_at FROM workspaces ORDER BY added_at,root').all() as {root:string;is_git:number;added_at:number}[];}
+ taskDefaults():Record<string,unknown>{const r=this.db.prepare('SELECT payload FROM task_defaults WHERE id=1').get() as {payload:string}|undefined;try{return r?JSON.parse(r.payload):{};}catch{return {};}}
+ setTaskDefaults(payload:Record<string,unknown>){this.db.prepare('INSERT INTO task_defaults(id,payload,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at').run(JSON.stringify(payload),Date.now());}
  /** `policy` = an already VALIDATED task policy (see policy.ts parseTaskPolicy); it is stored in the payload and resolved against the global configuration at run time. */
  submit(prompt:string,cwd:string,priority=0,policy?:unknown){const id=randomUUID();const now=Date.now();this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,policy===undefined?'{}':JSON.stringify({policy}),now,now);this.event(id,'submitted',policy===undefined?{cwd}:{cwd,policy:true});return id;}
  get(id:string){return this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Task|undefined;}

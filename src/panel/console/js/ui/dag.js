@@ -8,21 +8,21 @@ import {fmtDur} from '../core/format.js';
 const STATE={COMPLETED:['ok','tamam'],RUNNING:['info','çalışıyor'],READY:['unk','bekliyor']};
 const trunc=(t,n)=>{t=String(t??'');return t.length>n?t.slice(0,n-1)+'…':t;};
 /** nodes: [{key,goal,status,readOnly,dependsOn,provider,model,kind,dynamic,wait:{reason},durMs}] ; crit: Set of keys on the estimated critical path */
-export function dagSvg(nodes,{crit=new Set(),selected=null,hrefFor=()=>null,compact=false}={}){
+export function dagSvg(nodes,{selected=null,hrefFor=()=>null,compact=false,now=Date.now(),live=false}={}){
   const lay=dagLayout(nodes,compact?{w:168,h:50,gx:44,gy:10}:{});
   const pad=12;const W=Math.max(lay.width,10)+pad*2,H=Math.max(lay.height,10)+pad*2;
-  const edges=lay.edges.map(e=>{const mx=(e.x1+e.x2)/2;const onCrit=crit.has(e.from)&&crit.has(e.to);
-    return s('path',{class:['dag-edge',onCrit&&'crit'],'marker-end':'url(#arr)',d:`M${e.x1} ${e.y1}C${mx} ${e.y1} ${mx} ${e.y2} ${e.x2} ${e.y2}`,'data-k':e.from+'>'+e.to});});
-  const els=nodes.map(n=>{const p=lay.pos.get(n.key);const [tone,stl]=STATE[n.status]||STATE.READY;const wait=n.wait&&n.status!=='COMPLETED'&&n.status!=='RUNNING';
-    const label=`${n.key}: ${stl}, ${n.readOnly?'salt okunur':'yazıcı'}${n.dynamic?', dinamik eklendi':''}${wait?', bekliyor: '+(WAIT_REASON[n.wait.reason]||n.wait.reason):''}`;
+  const edges=lay.edges.map(e=>{const mx=(e.x1+e.x2)/2;
+    return s('path',{class:'dag-edge','marker-end':'url(#arr)',d:`M${e.x1} ${e.y1}C${mx} ${e.y1} ${mx} ${e.y2} ${e.x2} ${e.y2}`,'data-k':e.from+'>'+e.to});});
+  const els=nodes.map(n=>{const p=lay.pos.get(n.key);const [tone,stl]=STATE[n.status]||STATE.READY;const wait=n.wait&&n.status!=='COMPLETED'&&n.status!=='RUNNING';const ticking=live&&n.status==='RUNNING'&&n.startedAt;
+    const label=`${n.key}: ${stl}${ticking?`, geçen ${fmtDur(now-n.startedAt)}`:''}, ${n.readOnly?'salt okunur':'yazıcı'}${n.dynamic?', dinamik eklendi':''}${wait?', bekliyor: '+(WAIT_REASON[n.wait.reason]||n.wait.reason):''}`;
     const href=hrefFor(n);
-    return s('g',{class:['dag-node','st-'+tone,n.readOnly?'ro':'wr',selected===n.key&&'sel',crit.has(n.key)&&'crit'],transform:`translate(${p.x+pad} ${p.y+pad})`,'data-k':'n:'+n.key,'data-href':href,tabindex:href?0:null,role:'link','aria-label':label},
+    return s('g',{class:['dag-node','st-'+tone,n.readOnly?'ro':'wr',selected===n.key&&'sel'],transform:`translate(${p.x+pad} ${p.y+pad})`,'data-k':'n:'+n.key,'data-href':href,tabindex:href?0:null,role:'link','aria-label':label},
       s('title',null,label+' — '+trunc(n.goal,200)),
       s('rect',{class:'box',width:p.w,height:p.h,rx:3}),
       s('rect',{class:'bar',width:n.readOnly?0:4,height:p.h}),
       s('text',{class:'k',x:12,y:16},trunc(n.key,compact?18:22)),
       s('text',{class:'g',x:12,y:compact?29:32},trunc(n.goal,compact?26:32)),
-      compact?null:s('text',{class:'m',x:12,y:p.h-6},trunc((n.provider?providerName(n.provider)+(n.model?' · '+n.model:''):'yönlendirilmedi'),28)+(n.durMs!=null?' · '+fmtDur(n.durMs):'')),
+      compact?null:s('text',{class:'m',x:12,y:p.h-6},trunc((n.provider?providerName(n.provider)+(n.model?' · '+n.model:''):'yönlendirildi'),28),ticking?s('tspan',{'data-tick':'elapsed','data-ts':String(n.startedAt)},' · '+fmtDur(now-n.startedAt)):n.durationMs!=null?' · '+fmtDur(n.durationMs):n.durMs!=null?' · '+fmtDur(n.durMs):''),
       s('text',{class:'rw',x:p.w-8,y:15,'text-anchor':'end'},(n.readOnly?'R':'W')+(n.kind==='verify'?' ✓':'')+(n.dynamic?' +':'')),
       s('text',{class:'st',x:p.w-8,y:p.h-6,'text-anchor':'end'},wait?'⏳ '+(WAIT_REASON[n.wait.reason]||n.wait.reason):stl));});
   const vp=s('g',{class:'dag-vp'},...edges,...els);
@@ -31,7 +31,7 @@ export function dagSvg(nodes,{crit=new Set(),selected=null,hrefFor=()=>null,comp
     s('defs',null,s('marker',{id:'arr',viewBox:'0 0 8 8',refX:7,refY:4,markerWidth:7,markerHeight:7,orient:'auto-start-reverse'},s('path',{d:'M0 0L8 4L0 8z',class:'dag-arrow'}))),vp);
   return svg;
 }
-export const dagLegend=()=>h('div',{class:'lg'},h('span',null,'▮ W: yazıcı (dosya değiştirir)'),h('span',null,'┄ R: salt okunur'),h('span',null,'✓ doğrulama düğümü'),h('span',null,'+ dinamik eklendi'),h('span',null,'━ kalın ok: tahmini kritik yol'));
+export const dagLegend=()=>h('div',{class:'lg'},h('span',null,'▮ W: yazıcı (dosya değiştirir)'),h('span',null,'┄ R: salt okunur'),h('span',null,'✓ doğrulama düğümü'),h('span',null,'+ dinamik eklendi'));
 // ---- interaction (installed once) ----
 // Zoom = resize the svg inside a scrollable box (text stays crisp and legible); pan = drag to scroll the box. The size attributes are preserved across live refreshes.
 const resize=(svg,sc)=>{sc=Math.max(.2,Math.min(3,sc));svg.dataset.sc=String(sc);svg.setAttribute('width',String(Math.round(+svg.dataset.vw*sc)));svg.setAttribute('height',String(Math.round(+svg.dataset.vh*sc)));};

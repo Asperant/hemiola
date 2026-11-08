@@ -82,7 +82,7 @@ test('phase strip shows real phases, never a percentage; node counts are real',a
  assert.deepEqual(L.nodeCounts([{status:'COMPLETED'},{status:'RUNNING'},{status:'READY'}]),{done:1,running:1,total:3});
 });
 
-test('DAG layout: layered, non-overlapping, cycle-safe, 60+ nodes; critical path is flagged as an estimate unless fully measured',async()=>{
+test('DAG layout: layered, non-overlapping, cycle-safe and scales to 60+ nodes',async()=>{
  const L=await load('core/logic.js');
  const mk=(n:number)=>Array.from({length:n},(_,i)=>({key:'n'+i,dependsOn:i<3?[]:['n'+Math.floor(i/3),...(i%5===0?['n'+(i-2)]:[])].filter((d,j,a)=>d!=='n'+i&&a.indexOf(d)===j),status:i<40?'COMPLETED':'READY',complexity:1+i%4}));
  for(const n of [1,7,60,120]){const nodes=mk(n);const lay=L.dagLayout(nodes);assert.equal(lay.pos.size,n);
@@ -90,9 +90,6 @@ test('DAG layout: layered, non-overlapping, cycle-safe, 60+ nodes; critical path
   for(const nd of nodes)for(const d of nd.dependsOn)assert.ok(lay.pos.get(d).layer<lay.pos.get(nd.key).layer,'dependency precedes dependent');
   assert.ok(lay.edges.length>=(n>3?n-3:0));}
  const cyc=L.dagLayout([{key:'a',dependsOn:['b']},{key:'b',dependsOn:['a']},{key:'c',dependsOn:['zzz']}]);assert.equal(cyc.pos.size,3,'a cycle or a dangling dependency never hangs or throws');
- const nodes=[{key:'a',dependsOn:[],status:'COMPLETED',complexity:1},{key:'b',dependsOn:['a'],status:'READY',complexity:2},{key:'c',dependsOn:['a'],status:'READY',complexity:5},{key:'d',dependsOn:['b','c'],status:'READY',complexity:1}];
- const cp=L.criticalPath(nodes,(k:string)=>k==='a'?1000:undefined);assert.deepEqual(cp.path,['a','c','d']);assert.equal(cp.estimated,true);assert.equal(cp.totalMs,1000+100000+20000);
- const done=nodes.map(n=>({...n,status:'COMPLETED'}));assert.equal(L.criticalPath(done,()=>5000).estimated,false,'all durations measured: not an estimate');
 });
 
 test('Gantt layout: lanes by node, peak concurrency, live bars end at now, unplaced runs are reported, lead-in wait is kept',async()=>{

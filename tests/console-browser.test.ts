@@ -37,7 +37,7 @@ test('every route renders without console errors, CSP violations or failed reque
   const {f,page,errors}=await open(t,{tasks:['completed','parallel','budget','refused','withheld','cleanup','hostile'],sandboxProbe:true},{scheme});
   const ids=f.seeded.ids;
   const routes=['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.completed+'/files','#/tasks/'+ids.completed+'/verification','#/tasks/'+ids.completed+'/security','#/tasks/'+ids.completed+'/usage','#/tasks/'+ids.completed+'/events','#/tasks/'+ids.completed+'/result',
-   '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory','#/settings','#/settings/scheduler','#/settings/safety','#/settings/diagnostics','#/settings/about'];
+  '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory','#/settings','#/settings/models','#/settings/scheduler','#/settings/safety','#/settings/diagnostics','#/settings/about'];
   for(const h of routes){await go(page,f.base,h);const body=await text(page);assert.ok(body.trim().length>40,`${scheme} ${h}: empty page`);assert.ok(!/Bu bölüm yüklenemedi|Görünüm çizilemedi/.test(body),`${scheme} ${h}: error box on a healthy fixture`);assert.ok(!/\[object |undefined|NaN/.test(body),`${scheme} ${h}: leaked JS value in the page text`);}
   assert.deepEqual(errors,[],scheme+': '+errors.join('\n'));
  }
@@ -169,7 +169,7 @@ test('no page-level horizontal overflow on key pages at 1920, 1440, 1024 and 390
  for(const [w,h] of sizes){
   const {page,f}=await open(t,{tasks:['completed','parallel','budget','cleanup','large','hostile']},{w,h});
   const ids=f.seeded.ids;
-  for(const hh of ['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.cleanup,'#/tasks/'+ids.large+'/dag','#/runs','#/providers/codex','#/system','#/security','#/events','#/projects','#/settings/safety']){
+  for(const hh of ['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.cleanup,'#/tasks/'+ids.large+'/dag','#/runs','#/providers/codex','#/system','#/security','#/events','#/projects','#/settings/safety','#/settings/models']){
    await go(page,f.base,hh);const over=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);assert.ok(over<=1,`${w}px ${hh}: page overflows by ${over}px`);}
  }
 });
@@ -184,7 +184,7 @@ test('DAG: 60 nodes render quickly and remain usable — keyboard, zoom, fit, ta
  const w0=await page.$eval('.dag-svg',(s:any)=>Number(s.getAttribute('width')));await page.click('button[data-act="dag-zoom"][data-arg="in"]');const w1=await page.$eval('.dag-svg',(s:any)=>Number(s.getAttribute('width')));assert.ok(w1>w0);
  await page.click('button[data-act="dag-fit"]');const w2=await page.$eval('.dag-svg',(s:any)=>Number(s.getAttribute('width')));assert.ok(w2<=await page.$eval('.dag-box',(b:any)=>b.clientWidth));
  await page.click('button[data-act="dag-actual"]');assert.equal(await page.$eval('.dag-svg',(s:any)=>s.getAttribute('data-sc')),'1');
- assert.match(await text(page),/Tahmini|Gerçekleşen/);assert.match(await text(page),/kritik yol/);
+ assert.match(await text(page),/Bitiş tahmini güvenilir veri oluşana kadar gösterilmiyor/);assert.doesNotMatch(await text(page),/20 s × complexity|kritik yol/);
  // drawer from keyboard
  await page.focus('.dag-node >> nth=3');await page.keyboard.press('Enter');await page.waitForSelector('#drawer:not([hidden])');assert.match(await page.evaluate(()=>location.hash),/drawer=node%3Am/);
  const dtxt=await text(page,'#drawer');assert.match(dtxt,/Dosya kapsamları/);assert.match(dtxt,/Kabul ölçütleri/);assert.match(dtxt,/Bağımlılıklar/);assert.match(dtxt,/(Yazıcı|Salt okunur)/);
@@ -195,6 +195,11 @@ test('DAG: 60 nodes render quickly and remain usable — keyboard, zoom, fit, ta
  await page.click('button[data-act="dag-zoom"][data-arg="in"]');const z=await page.$eval('.dag-svg',(s:any)=>s.getAttribute('width'));
  f.store.db.prepare('INSERT INTO events(task_id,type,payload,created_at) VALUES(?,?,?,?)').run(f.seeded.ids.large,'node_started',JSON.stringify({node:'m41'}),Date.now());await page.waitForTimeout(3500);
  assert.equal(await page.$eval('.dag-svg',(s:any)=>s.getAttribute('width')),z,'zoom survives refresh');
+});
+
+test('DAG: a live node duration ticks every second and stays attached to the node',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['parallel']});await go(page,f.base,`#/tasks/${f.seeded.ids.parallel}/dag`);await page.waitForSelector('.dag-node .m [data-tick="elapsed"]');
+ const clock=page.locator('.dag-node .m [data-tick="elapsed"]').first();const label=clock.locator('..');const before=(await clock.textContent())||'';const providerLabel=(await label.textContent())?.replace(before,'')||'';await page.waitForTimeout(1200);const after=(await clock.textContent())||'';assert.notEqual(after,before,'the local ticker advances while the task response stays the same');assert.equal((await label.textContent())?.replace(after,''),providerLabel,'live ticking preserves provider/model metadata');
 });
 
 test('Gantt: parallel live runs overlap and the live bars keep growing; protection is announced in text',{skip:SKIP},async t=>{
@@ -314,19 +319,50 @@ test('settings: groups, human labels, Advanced holds the raw key; no raw editor;
  await go(page,f.base,'#/settings/about');assert.match(await text(page),/Operasyon Konsolu/);
 });
 
+test('model Settings show installed CLI catalog and persist a safe new-task toggle without restart',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed']},{hash:'#/settings/models'});
+ const body=await text(page);assert.match(body,/API kataloğunda bulunması/);assert.match(body,/sonnet/);assert.match(body,/gpt-6-luna/);assert.match(body,/adapter desteği yok/);
+ const button=page.locator('button[data-act="model-toggle"]').first();const before=await button.getAttribute('data-enabled');assert.ok(before==='true'||before==='false');
+ await button.click();await page.waitForFunction((prior:string)=>{const b=document.querySelector('button[data-act="model-toggle"]');return !!b&&b.getAttribute('data-enabled')!==prior;},before,{timeout:8000});
+ await go(page,f.base,'#/settings');await go(page,f.base,'#/settings/models');
+ const after=await page.locator('button[data-act="model-toggle"]').first().getAttribute('data-enabled');assert.notEqual(after,before,'the preference survives a new settings load');
+ const effort=page.locator('select[aria-label*="gpt-6.1-sol"]');assert.equal(await effort.count(),1,'effort control is shown only for model-specific CLI metadata');
+ await effort.selectOption('high');await page.waitForFunction(()=>document.querySelector<HTMLOptionElement>('select[aria-label*="gpt-6.1-sol"] option:checked')?.value==='high',{timeout:8000});
+ await go(page,f.base,'#/settings');await go(page,f.base,'#/settings/models');assert.equal(await page.locator('select[aria-label*="gpt-6.1-sol"]').inputValue(),'high','saved preference survives reload');
+});
+
+test('Settings separate basic and advanced choices; saved task defaults persist and remain editable',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed']},{hash:'#/settings/tasks'});
+ assert.equal(await page.getAttribute('.tabs[aria-label="Ayar düzeyi"] [data-tab="basic"]','aria-selected'),'true');
+ assert.ok(await page.isVisible('#task-default-form input[name="maxActiveAgents"]'),await text(page));
+ await page.fill('#task-default-form input[name="maxActiveAgents"]','2');await page.fill('#task-default-form input[name="calls"]','12');await page.fill('#task-default-form input[name="durationMinutes"]','90');await page.fill('#task-default-form input[name="tokens"]','40000');
+ await page.uncheck('#task-default-form input[name="allowedProviders"][value="claude"]');await page.uncheck('#task-default-form input[name="allowedProviders"][value="antigravity"]');
+ await page.click('#task-default-form button[data-act="save-task-defaults"]');await page.waitForFunction(()=>document.querySelector('.toast')?.textContent?.includes('kaydedildi'),null,{timeout:8000});
+ const saved=f.store.taskDefaults() as any;assert.equal(saved.maxActiveAgents,2);assert.deepEqual(saved.allowedProviders,['codex']);assert.equal(saved.budget.calls,12);assert.equal(saved.budget.durationMs,5_400_000);assert.equal(saved.budget.tokens,40_000);
+ await page.reload();await settle(page);assert.equal(await page.inputValue('#task-default-form input[name="calls"]'),'12','saved values reload from persistent settings');
+ await go(page,f.base,'#/tasks');await page.click('button[data-act="new-task"]');await page.waitForSelector('.modal');await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('.modal input[aria-label="En çok sağlayıcı çağrısı"]')?.value==='12',null,{timeout:8000});assert.equal(await page.inputValue('.modal input[aria-label="En çok çalışma süresi (dakika)"]'),'90');assert.equal(await page.isChecked('.modal input[aria-label="Claude"]'),false);assert.equal(await page.isChecked('.modal input[aria-label="Codex"]'),true);await page.keyboard.press('Escape');
+ await go(page,f.base,'#/settings/tasks');await page.click('.tabs[aria-label="Ayar düzeyi"] [data-tab="advanced"]');await settle(page);assert.match(await text(page),/Eşzamanlılık/);assert.equal(await page.getAttribute('.tabs[aria-label="Ayar düzeyi"] [data-tab="advanced"]','aria-selected'),'true');
+});
+
 test('projects: derived workspaces list and detail (tasks, git, memory, events, usage); "new task here" prefills the directory',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['completed','budget']},{hash:'#/projects'});
  assert.match(await text(page),/project/);await page.click('#view tr[data-href] >> nth=0');await settle(page);assert.match(await page.evaluate(()=>location.hash),/^#\/projects\//);
  for(const tab of ['git','memory','events','usage']){await page.click(`.tabs a[data-tab="${tab}"]`);await settle(page);assert.ok((await text(page)).length>60,tab);}
- await page.click('button[data-act="new-here"]');await page.waitForSelector('.modal');assert.equal(await page.inputValue('.modal input[list="projdl"]'),f.cwd);
+ await page.click('button[data-act="new-here"]');await page.waitForSelector('.modal');assert.equal(await page.inputValue('.modal input[aria-label="Proje klasörünün mutlak yolu"]'),f.cwd);
+});
+
+test('projects: add a local repository, open its empty workspace and select it in a new task',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:[]},{hash:'#/projects'});await page.click('button[data-act="add-project"]');await page.waitForSelector('[role="dialog"]');
+ await page.fill('input[aria-label="Proje klasörünün mutlak yolu"]',f.cwd);await page.click('button:has-text("Klasörü ekle")');await page.waitForFunction(()=>location.hash.includes('/projects/'),{timeout:8000});await settle(page);
+ assert.match(await text(page),/Görev yok/);await page.click('button:has-text("Bu projede yeni görev")');await page.waitForSelector('[role="dialog"]');assert.equal(await page.locator('select[aria-label="Mevcut proje seç"]').inputValue(),f.cwd,'registered workspace is available in the task picker');await page.keyboard.press('Escape');
 });
 
 test('new task dialog: basic + advanced policy, validation, no double submit, creates the task through the existing API and opens it',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['completed']},{hash:'#/tasks'});
  await page.click('button[data-act="new-task"]');await page.waitForSelector('.modal');await page.waitForFunction(()=>/Ajan dosya koruması/.test(document.querySelector('.modal')?.textContent||''),null,{timeout:8000});
  await page.click('.modal footer .btn.primary');assert.match(await text(page,'.modal .err-box'),/en az 3 karakter/);
- await page.fill('.modal textarea','Add a changelog entry');await page.fill('.modal input[list="projdl"]','relative/dir');await page.click('.modal footer .btn.primary');assert.match(await text(page,'.modal .err-box'),/mutlak/);
- await page.fill('.modal input[list="projdl"]',f.cwd);await page.click('.modal summary');
+ await page.fill('.modal textarea','Add a changelog entry');await page.fill('.modal input[aria-label="Proje klasörünün mutlak yolu"]','relative/dir');await page.click('.modal footer .btn.primary');assert.match(await text(page,'.modal .err-box'),/mutlak/);
+ await page.fill('.modal input[aria-label="Proje klasörünün mutlak yolu"]',f.cwd);await page.click('.modal summary');
  await page.fill('.modal input[placeholder="sınırsız"] >> nth=1','3');// call budget
  await page.click('.modal input[aria-label="Codex"]');
  let posts=0;page.on('request',(r:any)=>{if(r.method()==='POST'&&/\/api\/tasks$/.test(r.url()))posts++;});
@@ -392,7 +428,7 @@ test('theme: light, dark and auto all apply semantic tokens; status is never col
 
 test('empty and degraded states say WHY: no tasks, no runs, no events; a missing task is a clear error',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{empty:true});
- await go(page,f.base,'#/tasks');assert.match(await text(page),/Henüz görev yok/);await go(page,f.base,'#/runs');assert.match(await text(page),/Çalıştırma yok/);await go(page,f.base,'#/events');assert.match(await text(page),/Olay yok/);await go(page,f.base,'#/projects');assert.match(await text(page),/Henüz proje yok/);
+ await go(page,f.base,'#/tasks');assert.match(await text(page),/Henüz görev yok/);await go(page,f.base,'#/runs');assert.match(await text(page),/Çalıştırma yok/);await go(page,f.base,'#/events');assert.match(await text(page),/Olay yok/);await go(page,f.base,'#/projects');assert.match(await text(page),/Henüz proje eklenmemiş/);
  await go(page,f.base,'#/tasks/00000000-0000-0000-0000-000000000000');assert.match(await text(page),/Görev bulunamadı/);await go(page,f.base,'#/providers/claude');assert.match(await text(page),/Durum ve politika/);
 });
 

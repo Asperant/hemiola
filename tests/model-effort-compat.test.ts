@@ -49,7 +49,7 @@ test('M6 öğrenilmiş "effort zorunlu": CLI bir taban model için --effort iste
 });
 test('M7 a pinned Antigravity 3p model is disabled and falls back only to Gemini',()=>{
  const pinned=selectOptions(AGY,prof('code',2),{overrides:DECLARED,requestedModel:'claude-sonnet-4-6'});
- assert.ok(pinned.selections.length>0&&pinned.selections.every(s=>s.option.model.startsWith('gemini-')));assert.match(pinned.manual!.reason,/disabled: only Gemini models are eligible/);assert.equal(pinned.manual!.applied,false);
+ assert.ok(pinned.selections.length>0&&pinned.selections.every(s=>s.option.model.startsWith('gemini-')));assert.match(pinned.manual!.reason,/not supported by this adapter/);assert.equal(pinned.manual!.applied,false);
 });
 
 // ── parsing the CLI rejection ───────────────────────────────────────────────────────────────────────────────────

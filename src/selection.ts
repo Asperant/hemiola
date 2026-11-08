@@ -23,6 +23,7 @@ export type Option={provider:string;model:string;capability:ModelCapability;tier
 export type Escalation={justification:number;points:number;signals:string[];tier:{required:Tier;mandatory:string|null;next:Tier|null;needs:number|null;has:number;rejected:string|null};effort:{required:Effort;next:Effort|null;needs:number|null;has:number;rejected:string|null;notes:string[]}};
 export type Selection={option:Option;profile:TaskProfile;required:{tier:Tier;effort:Effort};escalation:Escalation;reason:string;uncertainty:string[];manual?:{requested:string;applied:boolean;meetsRequirement?:boolean;reason:string};alternatives:{model:string;effort:Effort|null;cost:number;meetsRequirement:boolean}[]};
 export type Selections={selections:Selection[];required:{tier:Tier;effort:Effort};escalation:Escalation;unmet:string;manual?:Selection['manual']};
+export const modelKey=(provider:string,model:string)=>`${provider}:${model}`;
 
 const RANK:Record<Tier,number>={economy:1,standard:2,strong:3};
 const EFFORT_RANK:Record<Effort,number>={low:1,medium:2,high:3};
@@ -156,7 +157,7 @@ export function describeModel(cap:Capability,model:string,overrides:Record<strin
  return {provider:cap.provider,model,label:meta?.description,tier,efforts,cost:{tierCost,source:ov?.cost!==undefined?'configuration':tier.value?'default relative table':'assumed standard-tier cost (tier unknown)'}};
 }
 
-type Ctx={/** accept name-derived (estimated) tiers as sufficient for standard/strong work; default false */trustEstimated?:boolean;requestedModel?:string;plannerEffort?:string;history?:History;overrides?:Record<string,ModelOverride>;noEffort?:(provider:string,model:string)=>boolean;/** learned CLI-argument incompatibility (model rejected outright); returns the reason */incompatible?:(provider:string,model:string)=>string|null;/** learned: the CLI requires an --effort argument for this base model id */effortRequired?:(provider:string,model:string)=>boolean;/** same provider/model/effort already failed in this task phase: returns the reason */avoid?:(provider:string,model:string,effort:Effort|null)=>string|null;/** retry after a failure that more capability would not fix: options above this tier/effort are excluded (escalation needs evidence of a capability failure) */ceiling?:{tier:Tier;effort:Effort;why:string}};
+type Ctx={/** accept name-derived (estimated) tiers as sufficient for standard/strong work; default false */trustEstimated?:boolean;requestedModel?:string;disabledModels?:string[];modelEfforts?:Record<string,string>;plannerEffort?:string;history?:History;overrides?:Record<string,ModelOverride>;noEffort?:(provider:string,model:string)=>boolean;/** learned CLI-argument incompatibility (model rejected outright); returns the reason */incompatible?:(provider:string,model:string)=>string|null;/** learned: the CLI requires an --effort argument for this base model id */effortRequired?:(provider:string,model:string)=>boolean;/** same provider/model/effort already failed in this task phase: returns the reason */avoid?:(provider:string,model:string,effort:Effort|null)=>string|null;/** retry after a failure that more capability would not fix: options above this tier/effort are excluded (escalation needs evidence of a capability failure) */ceiling?:{tier:Tier;effort:Effort;why:string}};
 
 function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{tier:Tier;effort:Effort},ctx:Ctx):Option[]{
  const c=describeModel(cap,model,ctx.overrides,{effortRequired:ctx.effortRequired?.(cap.provider,model)});const incompatible=ctx.incompatible?.(cap.provider,model)??undefined;const hist=ctx.history?.(cap.provider,model,profile.kind)??null;
@@ -166,7 +167,10 @@ function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{
  // Effort control: a flag, or a level encoded in the model id, or a level the owner DECLARED for a model without a flag. A model with
  // none of these cannot meet an effort requirement above "low": its effort level is unknown, not assumed.
  const declared=c.efforts.control==='none'&&c.efforts.confidence==='configured'&&c.efforts.values.length?[c.efforts.values.reduce((a,b)=>EFFORT_RANK[b]>EFFORT_RANK[a]?b:a)]:null;
- const efforts:(Effort|null)[]=declared??(c.efforts.control==='none'||noFlag||!c.efforts.values.length?[null]:c.efforts.values);
+ const configuredEffort=ctx.modelEfforts?.[modelKey(cap.provider,model)];
+ const preferred=configuredEffort&&cap.metadata?.[model]?.efforts?.includes(configuredEffort)?configuredEffort:null;
+ const validPreferred=preferred&&cap.metadata?.[model]?.efforts?.includes(preferred)&&c.efforts.control==='flag'&&c.efforts.values.includes(preferred as Effort)?preferred as Effort:null;
+ const efforts:(Effort|null)[]=validPreferred?[validPreferred]:declared??(c.efforts.control==='none'||noFlag||!c.efforts.values.length?[null]:c.efforts.values);
  const built:Option[]=efforts.map(effort=>{
   const uncertainty:string[]=[];
   // Name-derived tiers are estimates: they never qualify a model for standard/strong work unless the owner explicitly trusts them or declares the tier.
@@ -201,7 +205,10 @@ const describeOption=(o:Option)=>`${o.model} (${o.tier??'unknown tier'}${o.capab
  */
 export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Selections{
  const {escalation,...required}=requirementsDetail(profile,ctx.plannerEffort);
- const models=cap.provider==='antigravity'?cap.models.filter(antigravityModelEligible):cap.models;
+ const catalogModels=cap.provider==='antigravity'?cap.models.filter(antigravityModelEligible):cap.models;
+ const disabled=new Set(ctx.disabledModels??[]);
+ const enabledModels=catalogModels.filter(m=>!disabled.has(modelKey(cap.provider,m)));
+ const models=enabledModels;
  const toSelection=(option:Option,all:Option[],manual?:Selection['manual'])=>{
   const reason=manual?.applied
    ?`manual model ${option.model} is configured: honoured exactly; ${option.effort?`effort ${option.effort}`:'no effort flag'} chosen for ${profile.kind}/c${profile.complexity} (needs ${required.tier}/${required.effort}), relative cost ${option.cost.toFixed(1)}${option.meetsRequirement?'':'; BELOW the verified requirement for this task'}`
@@ -210,8 +217,9 @@ export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Sel
  };
  let manual:Selection['manual']|undefined;
  const pinnedBad=ctx.requestedModel?ctx.incompatible?.(cap.provider,ctx.requestedModel)??null:null;// a pinned model whose arguments the CLI rejects is never re-sent
+ const pinnedDisabled=!!ctx.requestedModel&&disabled.has(modelKey(cap.provider,ctx.requestedModel));
  if(ctx.requestedModel){
-  if(models.includes(ctx.requestedModel)&&!pinnedBad){
+  if(models.includes(ctx.requestedModel)&&!pinnedBad&&!pinnedDisabled){
    const opts=buildOptions(cap,ctx.requestedModel,profile,required,ctx);
    const effortFit=opts.filter(o=>o.effort===null?required.effort==='low':EFFORT_RANK[o.effort]>=EFFORT_RANK[required.effort]).sort((a,b)=>a.cost-b.cost);
    const best=effortFit[0]??[...opts].sort((a,b)=>EFFORT_RANK[b.effort??'medium']-EFFORT_RANK[a.effort??'medium'])[0]!;
@@ -223,7 +231,11 @@ export function selectOptions(cap:Capability,profile:TaskProfile,ctx:Ctx={}):Sel
    manual={requested:ctx.requestedModel,applied:true,meetsRequirement:best.meetsRequirement,reason:'model fixed by configuration'};
    return {selections:[toSelection(best,opts,manual)],required,escalation,unmet:'',manual};
   }
-  manual={requested:ctx.requestedModel,applied:false,reason:pinnedBad?`configured model "${ctx.requestedModel}" is rejected by the ${cap.provider} CLI (${pinnedBad}); automatic selection used`:cap.provider==='antigravity'&&cap.models.includes(ctx.requestedModel)?`configured Antigravity model "${ctx.requestedModel}" is disabled: only Gemini models are eligible; automatic selection used`:`configured model "${ctx.requestedModel}" is not offered by the ${cap.provider} CLI (${models.length} eligible models); automatic selection used`};
+  manual={requested:ctx.requestedModel,applied:false,reason:pinnedDisabled?`configured model "${ctx.requestedModel}" is disabled in Settings; automatic selection used`:pinnedBad?`configured model "${ctx.requestedModel}" is rejected by the ${cap.provider} CLI (${pinnedBad}); automatic selection used`:cap.provider==='antigravity'&&cap.models.includes(ctx.requestedModel)&&!antigravityModelEligible(ctx.requestedModel)?`configured Antigravity model "${ctx.requestedModel}" is not supported by this adapter; automatic selection used`:`configured model "${ctx.requestedModel}" is not offered by the ${cap.provider} CLI (${models.length} eligible models); automatic selection used`};
+ }
+ if(catalogModels.length&&!models.length){
+  if(enabledModels.length)return {selections:[],required,escalation,manual,unmet:'All enabled models have an effort preference that the current CLI catalog no longer confirms; reset the preference in Settings'};
+  return {selections:[],required,escalation,manual,unmet:`All supported ${cap.provider} models are disabled in Settings; enable a model or another provider before starting a call`};
  }
  const all=models.flatMap(m=>buildOptions(cap,m,profile,required,ctx));
  if(!models.length){

@@ -4,7 +4,7 @@ import {section,table,badge,toneBadge,runBadge,protectionBadge,cleanupBadge,kv,m
 import {icon} from '../ui/icons.js';
 import {dagSvg,dagLegend} from '../ui/dag.js';
 import {ganttSvg} from '../ui/gantt.js';
-import {criticalPath,listProtection} from '../core/logic.js';
+import {listProtection} from '../core/logic.js';
 import {providerName,roleName,EFFECTIVE,EVENT_LABEL,stopInfo,WAIT_REASON,EVENT_CATEGORY,protection,CALL_OUTCOME,limitingInfo} from '../core/i18n.js';
 import {fmtDur,fmtClock,fmtDateTime,fmtTime,fmtNum,fmtCompact,fmtPct,shortId,firstLine} from '../core/format.js';
 import {link} from '../core/router.js';
@@ -43,24 +43,24 @@ function overview({t,live,runs,m,route,now}){
     section('Son olaylar',table({rows:recent,key:e=>String(e.id),caption:'Son olaylar',empty:{title:'Olay yok'},cols:[{label:'Zaman',render:e=>h('span',{class:'mono'},fmtTime(e.at))},{label:'Olay',render:e=>h('span',{title:e.detail},EVENT_LABEL[e.type]||e.type)}]}),{flush:true,actions:btn('Tümü',{href:link({route:'tasks',id:t.id,tab:'events'}),cls:'sm ghost'})}));
 }
 // ---------------------------------------------------------------- Plan & DAG
-function dag({t,runs,m,route}){
+function dag({t,runs,m,route,now}){
   const nodes=m.nodes;
   if(!nodes.length)return empty('DAG henüz üretilmedi',t.phase==='planning'||!t.phase?'Planlama tamamlanmadan düğüm yoktur. Planlama denemeleri “Genel” sekmesindedir.':'Bu görev için kayıtlı düğüm yok.');
   const view=route.query.view==='table'?'table':'graph';
-  const durOf=k=>{const n=nodes.find(x=>x.key===k);return n&&n.status==='COMPLETED'&&typeof n.durMs==='number'?n.durMs:undefined;};
-  const cp=criticalPath(nodes,durOf);const sel=route.query.drawer&&route.query.drawer.startsWith('node:')?route.query.drawer.slice(5):null;
+  const sel=route.query.drawer&&route.query.drawer.startsWith('node:')?route.query.drawer.slice(5):null;
   const hrefFor=n=>link({route:'tasks',id:t.id,tab:'dag',query:{...route.query,drawer:'node:'+n.key}});
   const toolbar=h('div',{class:'row',style:{marginBottom:'8px'}},
     h('div',{class:'seg',role:'group','aria-label':'Görünüm'},h('button',{type:'button','data-act':'dagview','data-arg':'graph','aria-pressed':String(view==='graph')},icon('dag'),' Grafik'),h('button',{type:'button','data-act':'dagview','data-arg':'table','aria-pressed':String(view==='table')},icon('table'),' Tablo')),
     view==='graph'?[btn('+',{act:'dag-zoom',arg:'in',cls:'sm',title:'Yakınlaştır (Ctrl + tekerlek)'}),btn('−',{act:'dag-zoom',arg:'out',cls:'sm',title:'Uzaklaştır'}),btn('Sığdır',{act:'dag-fit',cls:'sm'}),btn('1:1',{act:'dag-actual',cls:'sm',title:'Gerçek boyut; sürükleyerek gezin'})]:null,
-    h('span',{class:'sp'}),h('span',{class:'muted'},cp.path.length>1||cp.totalMs?[tag(cp.estimated?'Tahmini':'Gerçekleşen'),` kritik yol: ${cp.path.join(' → ')} (≈ ${fmtDur(cp.totalMs)})`]:'Kritik yol hesaplanamadı'));
+    h('span',{class:'sp'}),h('span',{class:'muted',title:'Bekleme, yeniden deneme ve sonradan eklenen işler bitiş süresini değiştirebilir.'},t.status==='COMPLETED'&&t.finishedAt?`Tamamlandı · toplam ${fmtDur(t.finishedAt-t.createdAt)}`:'Bitiş tahmini güvenilir veri oluşana kadar gösterilmiyor'));
+  const liveWorker=!!m.live?.ok&&m.live.data.worker?.canProgress;
   const body=view==='graph'
-    ?h('div',{class:'dag-wrap'},toolbar,h('div',{class:'dag-box'},dagSvg(nodes,{crit:cp.path.length>1?cp.keys:new Set(),selected:sel,hrefFor,compact:nodes.length>=30})),dagLegend(),nodes.length>=50?h('div',{class:'faint'},'Büyük grafik: “Sığdır” tümünü gösterir, “1:1” gerçek boyuta döner (sürükleyerek gezin); tablo görünümü alternatiftir.'):null)
+    ?h('div',{class:'dag-wrap'},toolbar,h('div',{class:'dag-box'},dagSvg(nodes,{selected:sel,hrefFor,compact:nodes.length>=30,now,live:liveWorker})),dagLegend(),nodes.length>=50?h('div',{class:'faint'},'Büyük grafik: “Sığdır” tümünü gösterir, “1:1” gerçek boyuta döner (sürükleyerek gezin); tablo görünümü alternatiftir.'):null)
     :h('div',null,toolbar,table({rows:nodes,key:n=>n.key,href:hrefFor,selected:n=>sel===n.key,caption:'Düğümler',
       cols:[{label:'Düğüm',render:n=>mono(n.key)},{label:'Hedef',cls:'wrap',render:n=>h('span',{class:'trunc',style:{maxWidth:'320px',display:'inline-block'},title:n.goal},firstLine(n.goal,90))},
         {label:'Durum',render:n=>n.status==='COMPLETED'?toneBadge('ok','Tamam','check'):n.status==='RUNNING'?toneBadge('info','Çalışıyor','play'):n.wait?toneBadge('warn','Bekliyor: '+(WAIT_REASON[n.wait.reason]||n.wait.reason),'clock'):toneBadge('unk','Sırada','clock')},
         {label:'Tür',render:n=>n.readOnly?toneBadge('info','Salt okunur','lock'):toneBadge('warn','Yazıcı','play')},{label:'Bağımlılık',render:n=>n.dependsOn.length?n.dependsOn.join(', '):'—'},
-        {label:'Kapsam',num:true,render:n=>String(n.scopes.length)},{label:'Sağlayıcı / model',render:n=>n.provider?`${providerName(n.provider)} · ${n.model||'varsayılan'}`:'—'},{label:'Süre',num:true,render:n=>n.durMs!=null?fmtDur(n.durMs):'—'},
+        {label:'Kapsam',num:true,render:n=>String(n.scopes.length)},{label:'Sağlayıcı / model',render:n=>n.provider?`${providerName(n.provider)} · ${n.model||'varsayılan'}`:'—'},{label:'Geçen',num:true,render:n=>n.status==='RUNNING'&&liveWorker&&n.startedAt?h('span',{'data-tick':'elapsed','data-ts':n.startedAt},fmtClock(now-n.startedAt)):n.durationMs!=null?fmtDur(n.durationMs):n.durMs!=null?fmtDur(n.durMs):'—'},
         {label:'',render:n=>(n.dynamic?tag('dinamik'):null)}]}));
   const sc=t.scheduler;
   return stack(section('Plan & bağımlılık grafiği',body,{id:'dagbox',sub:`${nodes.length} düğüm`}),poolBox(sc),selectionBox(sc),qualityBox(sc),

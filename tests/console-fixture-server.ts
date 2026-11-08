@@ -13,7 +13,7 @@ export const TOKEN='a'.repeat(64);
 export const SOURCE=resolve(fileURLToPath(new URL('../..',import.meta.url)));
 const caps:Capability[]=[
  {provider:'claude',available:true,version:'2.1.0',efforts:['low','medium','high'],models:['sonnet','opus'],fullAccess:true,health:'healthy'},
- {provider:'codex',available:true,version:'0.9.3',efforts:['low','medium','high'],models:['gpt-6-luna','gpt-6.1-sol'],fullAccess:true,health:'healthy'},
+ {provider:'codex',available:true,version:'0.9.3',efforts:['low','medium','high'],models:['gpt-6-luna','gpt-6.1-sol'],metadata:{'gpt-6.1-sol':{efforts:['low','medium','high']}},fullAccess:true,health:'healthy'},
  {provider:'antigravity',available:true,version:'1.4.2',efforts:[],models:['gemini-3.8-flash-low','gpt-oss-120b-medium'],fullAccess:true,health:'healthy'}];
 export type FixtureOpts=Scenario&{port?:number;rootUi?:'legacy'|'console';empty?:boolean;sessionFile?:boolean;configOverrides?:Record<string,unknown>;dir?:string};
 export async function startFixture(o:FixtureOpts={}){

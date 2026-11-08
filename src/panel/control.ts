@@ -19,7 +19,27 @@ export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;prior
  let cwd:string;try{cwd=realpathSync(input.cwd);if(!statSync(cwd).isDirectory())throw new Error();}catch{throw new ControlError('Proje dizini bulunamadı veya klasör değil.',400);}
  if(cwd==='/'||!existsSync(cwd))throw new ControlError('Kök dizin proje olarak kullanılamaz.',400);
  const priority=Number.isInteger(input.priority)?Math.max(0,Math.min(100,input.priority as number)):0;
- let policy;if(input.policy!==undefined&&input.policy!==null){const r=parseTaskPolicy(input.policy);if(!r.ok)throw new ControlError('Geçersiz görev politikası: '+r.errors.join('; '),400);policy=r.policy;}
+ let policy;const savedDefaults=store.taskDefaults();
+ if(Object.keys(savedDefaults).length){
+  const supplied=parseTaskPolicy(input.policy);if(!supplied.ok)throw new ControlError('Geçersiz görev politikası: '+supplied.errors.join('; '),400);
+  const requested={...supplied.policy};const mergedBudget={...supplied.policy.budget};
+  if(typeof savedDefaults.maxActiveAgents==='number'){
+   const limit=Math.min(savedDefaults.maxActiveAgents,requested.maxActiveAgents??savedDefaults.maxActiveAgents);requested.maxActiveAgents=limit;
+   if(requested.desiredAgents!==undefined)requested.desiredAgents=Math.min(limit,requested.desiredAgents);
+   if(requested.maxParallelWriters!==undefined)requested.maxParallelWriters=Math.min(limit,requested.maxParallelWriters);
+  }
+  if(Array.isArray(savedDefaults.allowedProviders)){
+   const requestedProviders=requested.allowedProviders??savedDefaults.allowedProviders;
+   const providers=savedDefaults.allowedProviders.filter(p=>requestedProviders.includes(p));
+   if(!providers.length)throw new ControlError('Seçilen sağlayıcılar görev varsayılanlarıyla çakışmıyor.',400);
+   requested.allowedProviders=providers;
+  }
+  const savedBudget=savedDefaults.budget&&typeof savedDefaults.budget==='object'?savedDefaults.budget as Record<string,unknown>:{};
+  for(const [key,value] of Object.entries(savedBudget))if(typeof value==='number')mergedBudget[key as keyof typeof mergedBudget]=Math.min(value,typeof mergedBudget[key as keyof typeof mergedBudget]==='number'?mergedBudget[key as keyof typeof mergedBudget] as number:value) as never;
+  requested.budget=mergedBudget;
+  const merged=parseTaskPolicy(requested);
+  if(!merged.ok)throw new ControlError('Görev varsayılanları geçersiz: '+merged.errors.join('; '),409);policy=merged.policy;
+ }else if(input.policy!==undefined&&input.policy!==null){const r=parseTaskPolicy(input.policy);if(!r.ok)throw new ControlError('Geçersiz görev politikası: '+r.errors.join('; '),400);policy=r.policy;}
  const id=store.submit(prompt,cwd,priority,policy);store.event(id,'submitted_via_panel',{});return {id,status:'READY',cwd,...(policy?{policy}:{}),...(budgetAdviceFor(policy)?{budgetAdvice:budgetAdviceFor(policy)}:{})};
 }
 

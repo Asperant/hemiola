@@ -20,7 +20,7 @@ export function annotateNodes(task,runs){
   const dyn=new Set();for(const d of (task.scheduler&&task.scheduler.dynamic)||[])for(const n of d.nodes||[])if(n.key)dyn.add(n.key);
   const wait=new Map();const pool=task.scheduler&&task.scheduler.pool;if(pool)for(const w of pool.waitingDetail||[])wait.set(w.key,{reason:w.reason,detail:w.detail});if(pool)for(const x of pool.held||[])if(!wait.has(x.node))wait.set(x.node,{reason:'quota',detail:x.reason});
   const dur=new Map();for(const r of runs||[])if(r.role==='node'&&r.node){const d=r.durationMs;if(typeof d==='number')dur.set(r.node,(dur.get(r.node)||0)+d);}
-  return (task.nodes||[]).map(n=>({...n,dynamic:dyn.has(n.key),wait:wait.get(n.key)||null,durMs:dur.has(n.key)?dur.get(n.key):null}));
+  return (task.nodes||[]).map(n=>{const active=(runs||[]).find(r=>r.live&&r.role==='node'&&r.node===n.key);const poolActive=(task.scheduler?.pool?.active||[]).find(a=>a.node===n.key);const startedAt=n.startedAt??poolActive?.startedAt??active?.startedAt??null;return {...n,startedAt,dynamic:dyn.has(n.key),wait:wait.get(n.key)||null,durMs:dur.has(n.key)?dur.get(n.key):null};});
 }
 export const taskDetail={
   title:()=>'Görev',live:true,

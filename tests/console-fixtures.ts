@@ -42,7 +42,7 @@ export function addRun(store:Store,r:RunSpec){
  }
  return callId;
 }
-const node=(taskId:string,key:string,o:{goal?:string;status?:string;deps?:string[];ro?:boolean;scopes?:string[];provider?:string;model?:string;kind?:string;complexity?:number}={})=>({id:taskId+':'+key,key,goal:o.goal??`Implement ${key}`,status:o.status??'COMPLETED',attempts:1,dependsOn:o.deps??[],scopes:o.scopes??[`src/${key}.py`],readOnly:!!o.ro,priority:0,provider:o.provider??'codex',model:o.model??'gpt-6.1-sol',effort:'medium',kind:o.kind??'code',complexity:o.complexity??3,acceptance:[`${key} works`],tools:['read','write'],routing:{kind:'code',complexity:o.complexity??3,tier:'standard',effort:'medium'},result:`done ${key}`});
+const node=(taskId:string,key:string,o:{goal?:string;status?:string;deps?:string[];ro?:boolean;scopes?:string[];provider?:string;model?:string;kind?:string;complexity?:number;startedAt?:number;finishedAt?:number}={})=>({id:taskId+':'+key,key,goal:o.goal??`Implement ${key}`,status:o.status??'COMPLETED',attempts:1,startedAt:o.startedAt,finishedAt:o.finishedAt,dependsOn:o.deps??[],scopes:o.scopes??[`src/${key}.py`],readOnly:!!o.ro,priority:0,provider:o.provider??'codex',model:o.model??'gpt-6.1-sol',effort:'medium',kind:o.kind??'code',complexity:o.complexity??3,acceptance:[`${key} works`],tools:['read','write'],routing:{kind:'code',complexity:o.complexity??3,tier:'standard',effort:'medium'},result:`done ${key}`});
 export function snapshot(store:Store,provider:string,window:string,remaining:number|null,freshness:'fresh'|'stale'|'unknown'|'error',o:{ageMs?:number;resetsInMs?:number}={}){
  const fetchedAt=Date.now()-(o.ageMs??30_000);store.receipt('quota_snapshots',{provider,window,remaining,resetsAt:remaining==null?null:Date.now()+(o.resetsInMs??3*3600_000),fetchedAt,freshness,source:'observed'});
 }
@@ -80,7 +80,7 @@ export function seed(store:Store,dataDir:string,cwd:string,sc:Scenario={}):Seede
  if(want.has('parallel')){
   const id=taskRow(store,{prompt:'Refactor the four storage adapters in parallel.',cwd,status:'RUNNING',createdAt:now-5*60_000,updatedAt:now-5_000,payload:{phase:'execution',leader:{provider:'claude',model:'sonnet',effort:'medium'},pool:{at:now,active:[],ready:2,waiting:{files:1,resources:0,quota:1,capacity:0},waitingDetail:[{key:'tests',reason:'files',detail:'files in use by adapter_a'}],completed:1,total:7,dynamicNodes:0,peakActive:4,capacity:{newSlots:1,limiting:'memory',reason:'x'},providers:{},providerCapacity:[],held:[],history:[]}}});ids.parallel=id;
   const keys=['adapter_a','adapter_b','adapter_c','adapter_d'];
-  keys.forEach(k=>store.saveNode(id,node(id,k,{status:'RUNNING'})));store.saveNode(id,node(id,'plan_done',{status:'COMPLETED'}));store.saveNode(id,node(id,'tests',{status:'READY',deps:keys}));store.saveNode(id,node(id,'docs',{status:'READY',deps:['tests']}));
+  keys.forEach(k=>store.saveNode(id,node(id,k,{status:'RUNNING',startedAt:now-25_000})));store.saveNode(id,node(id,'plan_done',{status:'COMPLETED',startedAt:now-90_000,finishedAt:now-40_000}));store.saveNode(id,node(id,'tests',{status:'READY',deps:keys}));store.saveNode(id,node(id,'docs',{status:'READY',deps:['tests']}));
   addRun(store,{taskId:id,node:'plan',role:'plan',provider:'claude',model:'sonnet',start:now-290_000,dur:11_000,sandbox:'proven'});
   keys.forEach((k,i)=>{const prov=PROVIDERS[i%3]!;const start=now-(60_000+i*7_000);const callId=addRun(store,{taskId:id,node:k,role:'node',provider:prov,model:prov==='claude'?'sonnet':prov==='codex'?'gpt-6.1-sol':'gemini-3.8-flash-low',start,dur:null,sandbox:'proven',live:true,n:2+i});
    calls.push({callId,taskId:id,node:k,role:'node',provider:prov,model:prov==='claude'?'sonnet':prov==='codex'?'gpt-6.1-sol':'gemini-3.8-flash-low',effort:'medium',attempt:1,staged:false,startedAt:start,deadlineAt:start+300000,timeoutMs:300000,pid:5000+i,stop:null});});
@@ -107,7 +107,7 @@ export function seed(store:Store,dataDir:string,cwd:string,sc:Scenario={}):Seede
  if(want.has('large')){
   const id=taskRow(store,{prompt:'Port the entire analytics package to the new framework (60 modules).',cwd,status:'RUNNING',createdAt:now-40*60_000,updatedAt:now-3_000,payload:{phase:'execution',leader:{provider:'claude',model:'sonnet',effort:'high'},pool:{at:now,active:[],ready:6,waiting:{files:4,quota:2},waitingDetail:[{key:'m45',reason:'files',detail:'files in use by m44'},{key:'m50',reason:'quota',detail:'held'}],completed:40,total:60,dynamicNodes:4,peakActive:5,capacity:null,providers:{},providerCapacity:[],held:[],history:[]}}});ids.large=id;
   for(let i=0;i<60;i++){const k='m'+String(i).padStart(2,'0');const deps=i<4?[]:[`m${String(Math.floor(i/3)).padStart(2,'0')}`,...(i%7===0?[`m${String(i-4).padStart(2,'0')}`]:[])].filter((d,j,a)=>d!==k&&a.indexOf(d)===j);
-   store.saveNode(id,node(id,k,{status:i<40?'COMPLETED':i<45?'RUNNING':'READY',deps,ro:i%5===0,kind:i===59?'verify':'code',complexity:1+i%5}));}
+   store.saveNode(id,node(id,k,{status:i<40?'COMPLETED':i<45?'RUNNING':'READY',startedAt:i<45?now-(i<40?90_000:25_000):undefined,finishedAt:i<40?now-30_000:undefined,deps,ro:i%5===0,kind:i===59?'verify':'code',complexity:1+i%5}));}
   ev(store,id,'plan_expanded',{parent:'m10',depth:1,reason:'more modules discovered',nodes:[{key:'m56',scopes:['src/m56.py'],readOnly:false}],budget:{}},now-20*60_000);
  }
  if(want.has('hostile')){

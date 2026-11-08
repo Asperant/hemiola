@@ -1,13 +1,14 @@
 // Settings: human-readable groups, never a raw config editor. Primary = label, explanation, current value, effect. Advanced = exact key and raw value.
-// Writable here: only browser preferences. Scheduler mode / agent cap change on the System page (guarded). Security-sensitive keys are read-only by design.
+// Writable controls are persisted with the settings API or browser preferences. Security-sensitive keys stay read-only by design.
 import {h} from '../core/dom.js';
-import {get,settle,qs} from '../core/api.js';
+import {get,post,settle,qs} from '../core/api.js';
 import {section,tabs,toneBadge,kv,tag,mono,errBox,skeleton,fold,rawBlock,btn,table,empty} from '../ui/components.js';
 import {MODE_NAME,SANDBOX_MODE,CONTAINMENT_MODE,ISOLATION_MODE,CONTRACT_MODE,providerName} from '../core/i18n.js';
 import {GROUPS,catalogOf,KIND_LABEL} from '../core/settings-catalog.js';
 import {fmtDur,fmtMb,fmtBytes,fmtDateTime,fmtNum,fmtPct,fmtAgo} from '../core/format.js';
 import {state,savePrefs,dismissed,restoreDismissed} from '../core/store.js';
 import {link} from '../core/router.js';
+import {toast} from '../ui/toast.js';
 
 const ENUMS={MODE_NAME,SANDBOX_MODE,CONTAINMENT_MODE,ISOLATION_MODE,CONTRACT_MODE,ONOFF:{on:'Açık',off:'Kapalı'},REPAIR_SCOPE:{planned:'Yalnız planlanan dosyalar',project:'Tüm proje'}};
 export function fmtValue(e,v){
@@ -32,24 +33,46 @@ export default {
   async load(route){
     const g=route.id||'general';
     const jobs=[settle(get('/api/settings'))];
+    if(g==='models')jobs.push(settle(get('/api/models')));
+    if(g==='tasks')jobs.push(settle(get('/api/task-defaults')));
     if(g==='diagnostics'||g==='about'||g==='updates')jobs.push(settle(get('/api/system')));
     if(g==='updates'||g==='diagnostics')jobs.push(settle(get('/api/updates')));
     if(g==='about')jobs.push(settle(get('/api/config')));
     const r=await Promise.all(jobs);
-    return {settings:r[0],system:(g==='diagnostics'||g==='about'||g==='updates')?r[1]:null,updates:(g==='updates'||g==='diagnostics')?r[2]:null,config:g==='about'?r[2]:null};
+    return {settings:r[0],models:g==='models'?r[1]:null,taskDefaults:g==='tasks'?r[1]:null,system:(g==='diagnostics'||g==='about'||g==='updates')?r[1]:null,updates:(g==='updates'||g==='diagnostics')?r[g==='models'?3:2]:null,config:g==='about'?r[2]:null};
   },
-  acts:{theme(arg,el,ctx){savePrefs({theme:arg});ctx.repaint();},density(arg,el,ctx){savePrefs({density:arg});ctx.repaint();},'restore-dismissed'(arg,el,ctx){restoreDismissed();ctx.repaint();}},
+  acts:{theme(arg,el,ctx){savePrefs({theme:arg});ctx.repaint();},density(arg,el,ctx){savePrefs({density:arg});ctx.repaint();},'restore-dismissed'(arg,el,ctx){restoreDismissed();ctx.repaint();},async 'model-toggle'(arg,el,ctx){const [provider,model]=decodeURIComponent(arg).split('\n');if(!provider||!model)return;el.disabled=true;try{await post('/api/models',{provider,model,enabled:el.dataset.enabled!=='true'});toast(el.dataset.enabled==='true'?'Model yeni görevler için kapatıldı.':'Model yeni görevler için açıldı.');ctx.refresh();}catch(e){toast(e.message||'Model ayarı kaydedilemedi.',{tone:'bad'});el.disabled=false;}},async 'save-task-defaults'(arg,el,ctx){const f=document.querySelector('#task-default-form');if(!f)return;const value=(name)=>f.querySelector(`[name="${name}"]`)?.value||'';const number=(name)=>value(name)===''?null:Number(value(name));const body={maxActiveAgents:number('maxActiveAgents'),allowedProviders:[...f.querySelectorAll('[name="allowedProviders"]:checked')].map(x=>x.value),budget:{calls:number('calls'),durationMs:number('durationMinutes')===null?null:Number(value('durationMinutes'))*60_000,tokens:number('tokens')}};el.disabled=true;try{await post('/api/task-defaults',body);toast('Yeni görev varsayılanları kaydedildi.');ctx.refresh();}catch(e){toast(e.message||'Ayarlar kaydedilemedi.',{tone:'bad'});el.disabled=false;}},async bind(name,value,el,ctx){if(!name.startsWith('model-effort:'))return;const [provider,model]=decodeURIComponent(name.slice(13)).split('\n');if(!provider||!model)return;el.disabled=true;try{await post('/api/models',{provider,model,effort:value||null});toast('Model tercihi kaydedildi; yeni yönlendirmelerde kullanılır.');ctx.refresh();}catch(e){toast(e.message||'Effort tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;}}},
   render(m,route,ctx){
     const g=GROUPS.some(x=>x[0]===route.id)?route.id:'general';const now=ctx.serverNow();
-    const nav=tabs(GROUPS.map(([id,l])=>({id,label:l,href:link({route:'settings',id:id==='general'?null:id})})),g,'Ayar grupları');
+    const advanced=['scheduler','quota','safety','updates','diagnostics','about'];const isAdvanced=advanced.includes(g);const shown=GROUPS.filter(([id])=>isAdvanced?advanced.includes(id):!advanced.includes(id));
+    const primary=tabs([{id:'basic',label:'Temel',href:link({route:'settings',id:null})},{id:'advanced',label:'Gelişmiş',href:link({route:'settings',id:'scheduler'})}],isAdvanced?'advanced':'basic','Ayar düzeyi');
+    const nav=tabs(shown.map(([id,l])=>({id,label:l,href:link({route:'settings',id:id==='general'?null:id})})),g,'Ayar grupları');
     let body;
     if(g==='general')body=general(ctx);
+    else if(g==='models')body=modelSettings(m.models);
     else if(g==='diagnostics')body=diagnostics(m,now);
     else if(g==='about')body=about(m);
+    else if(g==='tasks')body=h('div',{class:'stack',style:{gap:'var(--gap)'}},taskDefaultsForm(m.taskDefaults),settingsGroup(g,m,now));
     else body=settingsGroup(g,m,now);
-    return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Settings'),h('div',{class:'sub'},'Ham yapılandırma düzenleyicisi yoktur. Güvenliği gevşeten hiçbir ayar bu arayüzden değiştirilemez.'))),nav,body);
+    return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Ayarlar'),h('div',{class:'sub'},'Güvenlik sınırları korumalıdır. Gelişmiş yapılandırma yalnızca gerektiğinde gösterilir.'))),primary,nav,body);
   },
 };
+function modelSettings(result){
+  if(!result||!result.ok)return section('Modeller',errBox(result?.error||'Model listesi alınamadı.'));
+  const data=result.data;const rows=data.models||[];
+  if(!rows.length)return section('Modeller',empty('Kurulu sağlayıcı modeli bulunamadı','Sağlayıcı CLI bağlantısını ve kurulumunu kontrol edin.'));
+  const byProvider=new Map();for(const row of rows){if(!byProvider.has(row.provider))byProvider.set(row.provider,[]);byProvider.get(row.provider).push(row);}
+  return h('div',{class:'stack'},
+    section('Model erişimi',h('div',{class:'stack'},h('p',{class:'muted'},'Burada yalnız kurulu sağlayıcı CLI’larının bildirdiği modeller görünür. Bir modelin API kataloğunda bulunması, hesabınızda erişilebilir olduğu anlamına gelmez.'),
+      [...byProvider].map(([provider,models])=>h('div',{class:'stack',style:{gap:'0'},'data-provider':provider},h('h3',null,providerName(provider)),models.map(m=>{
+        const unavailable=!m.discovered||!m.supported;const label=m.label||m.model;const staleEffort=!!m.selectedEffort&&!m.effortOptions?.includes(m.selectedEffort);const effort=staleEffort?`Önceki ${m.selectedEffort} tercihi güncel CLI kataloğunda yok; otomatik effort kullanılacak.`:m.effortOptions?.length?`Bu model için kurulu CLI seçenekleri: ${m.effortOptions.join(', ')}.`:m.effortSource;
+        return h('div',{class:'srow'},h('div',{class:'grow'},h('div',{class:'row'},h('b',null,label),unavailable?tag(m.discovered?'adapter desteği yok':'şu an keşfedilmedi'):tag(m.enabled?'yeni görevlerde açık':'kapalı')),
+          h('div',{class:'muted'},effort),fold('Model kimliği',mono(m.model))),
+          h('div',{class:'row',style:{gap:'6px',flexWrap:'wrap'}},(m.effortOptions?.length||staleEffort)&&m.supported?h('label',{class:'muted'},'Effort ',h('select',{class:'input sm','data-bind':`model-effort:${encodeURIComponent(`${provider}\n${m.model}`)}`,'aria-label':`${label} effort seviyesi`},h('option',{value:'',selected:!m.selectedEffort||staleEffort},'Otomatik'),staleEffort?h('option',{value:m.selectedEffort,disabled:true},`${m.selectedEffort} · eski tercih`):null,(m.effortOptions||[]).map(v=>h('option',{value:v,selected:m.selectedEffort===v},v)))):null,
+          m.supported?h('button',{type:'button',class:['btn','sm',!m.enabled&&'primary'],'data-act':'model-toggle','data-arg':encodeURIComponent(`${provider}\n${m.model}`),'data-enabled':String(m.enabled),'aria-pressed':String(m.enabled)},m.enabled?'Yeni görevlerde kapat':'Yeni görevlerde aç'):tag('değiştirilemez')));
+      })))),{id:'model-access',sub:`Kurulu CLI kataloğu · ${fmtDateTime(data.checkedAt)}`}),
+    section('Bu ayar ne zaman geçerli?',h('p',{class:'muted'},'Değişiklik yeni yönlendirme kararlarında hemen kullanılır. Başlamış sağlayıcı çağrıları kesilmez; başarısız çağrıların sonraki fallback seçimi kapalı modelleri atlar. Yeni keşfedilen destekli modeller varsayılan olarak kapalı gelir.'),{id:'model-effect'}));
+}
 function general(ctx){
   const p=ctx.state.prefs;const seg=(act,cur,opts)=>h('div',{class:'seg',role:'group'},opts.map(([v,l])=>h('button',{type:'button','data-act':act,'data-arg':v,'aria-pressed':String(cur===v)},l)));
   const hid=dismissed().size;
@@ -58,6 +81,16 @@ function general(ctx){
     h('div',{class:'srow'},h('div',null,h('b',null,'Bilgi yoğunluğu'),h('div',{class:'muted'},'Kompakt: ~30 px satır; rahat: ~38 px satır.')),seg('density',p.density,[['compact','Kompakt'],['comfortable','Rahat']])),
     h('div',{class:'srow'},h('div',null,h('b',null,'Gizlenen uyarılar'),h('div',{class:'muted'},`Bu tarayıcıda gizlediğiniz uyarılar: ${hid}. Gizleme yalnızca bu tarayıcıyı etkiler.`)),btn('Geri getir',{act:'restore-dismissed',cls:'sm',disabled:!hid})),
     h('div',{class:'srow'},h('div',null,h('b',null,'Erişim'),h('div',{class:'muted'},'Panel yalnızca bu bilgisayardan (127.0.0.1) açılır; uzaktan erişim bu sürümde yoktur.')),tag('yalnız loopback'))),{id:'general',sub:'Tarayıcı tercihleri bu tarayıcıda saklanır'});
+}
+function taskDefaultsForm(result){
+  if(!result||!result.ok)return section('Yeni görev varsayılanları',errBox(result?.error||'Ayarlar alınamadı.'));
+  const v=result.data.values||{},budget=v.budget||{};const input=(name,label,value,{min=1,max=null,help=''}={})=>h('label',{class:'field'},h('span',null,label),h('input',{class:'input',type:'number',name,value:value??'',min,max,step:1,'aria-label':label}),help?h('span',{class:'muted'},help):null);
+  const providers=v.allowedProviders||['claude','codex','antigravity'];
+  return section('Yeni görev varsayılanları',h('div',{id:'task-default-form',class:'stack'},h('p',{class:'muted'},'Bu değerler panelden başlatılan yeni görevlere uygulanır. Her görevin kendi sınırını daha sıkı belirleyebilirsiniz; geçerli sistem sınırları her zaman üstündür. Çalışan görevler değişmez.'),
+    input('maxActiveAgents','Aynı anda çalışacak ajan üst sınırı',v.maxActiveAgents,{min:1,max:64,help:'Boş bırakılırsa sistem varsayılanı kullanılır.'}),
+    h('fieldset',{class:'stack'},h('legend',null,'Bu görevlerde kullanılabilecek sağlayıcılar'),...['claude','codex','antigravity'].map(p=>h('label',{class:'check'},h('input',{type:'checkbox',name:'allowedProviders',value:p,checked:providers.includes(p)}),providerName(p))),h('span',{class:'muted'},'Hepsi seçiliyse sağlayıcı kısıtı uygulanmaz.')),
+    h('fieldset',{class:'stack'},h('legend',null,'Görev bütçesi · boş alanlarda sistem varsayılanı'),input('calls','En çok sağlayıcı çağrısı',budget.calls,{min:3,max:1000}),input('durationMinutes','En çok çalışma süresi (dakika)',budget.durationMs?Math.ceil(budget.durationMs/60_000):null,{min:1,max:10080}),input('tokens','En çok girdi ve çıktı tokenı',budget.tokens,{min:1000}),h('span',{class:'muted'},'Sınırlar görev tarafından artırılamaz; çağrı bütçesi sağlayıcı maliyetini sınırlamaya yardımcı olur.')),
+    btn('Varsayılanları kaydet',{act:'save-task-defaults',cls:'primary'})),{id:'task-defaults',sub:'Kaydedildiğinde hemen geçerli olur · yalnızca yeni panel görevleri'});
 }
 function settingsGroup(g,m,now){
   const s=m.settings;if(!s.ok)return section('Ayarlar',errBox(s.error));const d=s.data;const meta=group(g);

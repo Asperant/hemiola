@@ -86,17 +86,6 @@ export function dagLayout(nodes,o={}){
   const edges=[];for(const n of nodes)for(const p of n.dependsOn||[]){const a=pos.get(p),b=pos.get(n.key);if(!a||!b)continue;edges.push({from:p,to:n.key,x1:a.x+a.w,y1:a.y+a.h/2,x2:b.x,y2:b.y+b.h/2});}
   return {pos,edges,width:(layers.length)*(W+GX)-GX,height:(maxRow+1)*(H+GY)-GY,layers:layers.length,W,H};
 }
-export const estimateMs=n=>20000*(typeof n.complexity==='number'?n.complexity:3);
-/** Longest path weighted by actual duration where known, else the orchestrator's own default estimate (20 s × complexity). Always labelled as an estimate unless fully measured. */
-export function criticalPath(nodes,durOf){
-  const by=new Map(nodes.map(n=>[n.key,n]));const memo=new Map();let estimated=false;
-  const w=n=>{const d=durOf&&durOf(n.key);if(typeof d==='number')return d;estimated=true;return n.status==='COMPLETED'?0:estimateMs(n);};
-  const best=(k,seen)=>{if(memo.has(k))return memo.get(k);if(seen.has(k))return {len:0,path:[]};seen.add(k);const n=by.get(k);let b={len:0,path:[]};for(const p of n.dependsOn||[])if(by.has(p)){const c=best(p,seen);if(c.len>b.len)b=c;}
-    const r={len:b.len+w(n),path:[...b.path,k]};seen.delete(k);memo.set(k,r);return r;};
-  let top={len:0,path:[]};for(const n of nodes){const c=best(n.key,new Set());if(c.len>top.len)top=c;}
-  return {keys:new Set(top.path),path:top.path,totalMs:top.len,estimated};
-}
-
 // ---- Gantt ----
 export function ganttLayout(runs,now,opts={}){
   const placed=[],unplaced=[];

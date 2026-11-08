@@ -3,7 +3,7 @@ import {h} from '../core/dom.js';
 import {get,settle,qs} from '../core/api.js';
 import {section,table,badge,toneBadge,statusBadge,protectionBadge,quotaBar,spark,calm,empty,errBox,mono,tick,skeleton,btn,tag,kv,meter} from '../ui/components.js';
 import {icon} from '../ui/icons.js';
-import {providerName,capacityStatus,limitingInfo,MODE_NAME,SANDBOX_MODE,roleName,attentionText,WAIT_REASON,windowTitle,quotaState} from '../core/i18n.js';
+import {providerName,capacityStatus,SANDBOX_MODE,roleName,attentionText,WAIT_REASON,windowTitle,quotaState} from '../core/i18n.js';
 import {fmtPct,fmtMb,fmtClock,fmtAgo,fmtUntil,firstLine,shortId,fmtDur} from '../core/format.js';
 import {windowsByProvider,visibleAttention,quotaTone} from '../core/logic.js';
 import {dismissed} from '../core/store.js';
@@ -28,31 +28,35 @@ export default {
     // a worker that cannot progress has no runs in flight, whatever its last heartbeat said
     const calls=alive||(workerH&&workerH.state==='stopping')?rawCalls:[];
     const protBy=new Map((m.runs.ok?m.runs.data.items:[]).map(r=>[r.callId,r]));
-    const sch=sys&&sys.scheduler.worker;const cap=sch&&sch.capacity;
     return h('div',{class:'stack',style:{gap:'var(--gap)'}},
-      strip({m,sys,ov,workerH,alive,calls,cap,sch,now}),
+      strip({m,sys,ov,workerH,alive,calls,now}),
       workerH&&!alive&&ov&&ov.counts.active>0?h('div',{class:'band bad',role:'alert'},icon('alert',{cls:'ic'}),h('div',null,h('h2',null,'Worker çalışmıyor — görevler ilerleyemez'),h('div',{class:'muted'},`${ov.counts.active} görev kalıcı durumda “çalışıyor” görünüyor ama bunlar canlı değil.`)),btn('Sistem',{href:'#/system',cls:'sm'})):null,
+      ov&&ov.counts.total===0?firstUse(m):null,
       h('div',{class:'ov-grid'},
         h('div',{class:'stack',style:{gap:'var(--gap)'}},lanes(m,ov,calls,now),activeRuns(calls,protBy,alive,now,m)),
         h('div',{class:'stack',style:{gap:'var(--gap)'}},attentionBox(st),queueBox(sys,m),resourcesBox(sys,m))));
   },
 };
 
-function strip({m,sys,ov,workerH,alive,calls,cap,sch,now}){
+function firstUse(m){
+ const providers=m.providers.ok?m.providers.data.items:[];const needLogin=providers.filter(p=>p.auth?.state==='auth_required');
+ return section('İlk görevinizi başlatın',h('div',{class:'stack'},
+   h('p',{class:'muted'},'Önce bir proje klasörü ekleyin veya seçin. Sonra yapmak istediğiniz değişikliği yazıp görevi başlatın.'),
+   needLogin.length?h('div',{class:'tone-warn'},`${needLogin.map(p=>providerName(p.provider)).join(', ')} için sağlayıcı oturumu gerekiyor. Ayrıntıyı sağlayıcı kartında görün.`):h('div',{class:'muted'},'Sağlayıcı bağlantı durumu yukarıdaki kartlarda görünür.'),
+   h('div',{class:'row'},btn('Proje ekle',{href:'#/projects',cls:'primary'}),btn('Yeni görev',{act:'new-task'}))));
+}
+
+function strip({m,sys,ov,workerH,alive,calls,now}){
   const sec=m.security.ok?m.security.data:null;
   const wTone=!workerH?'unk':workerH.state==='healthy'||workerH.state==='busy'?'ok':'bad';
   const cov=sec&&sec.coverage;const mode=sec&&sec.posture.sandbox.mode;
   const secTone=!sec?'unk':cov.total===0?'unk':cov.sandbox_proven===cov.total?'ok':cov.unprotected>0?'bad':'warn';
   const maint=sys&&sys.maintenance;
-  const lim=cap?limitingInfo(cap.limiting):null;
   const quotaCells=m.overview.ok?m.overview.data.quotaStatus:[];
   return h('div',{class:'strip',role:'group','aria-label':'Sistem durum şeridi'},
     cell('Worker',workerH?h('span',null,workerH.label==='healthy'?'sağlıklı':({busy:'meşgul',offline:'çevrimdışı',stale:'nabız eski',stopping:'kapanıyor',recovering:'toparlanıyor'})[workerH.state]||workerH.state,workerH.heartbeatAgeMs!=null?h('span',{class:'faint'},` · ${Math.round(workerH.heartbeatAgeMs/1000)} sn`):null):'bilinmiyor',{href:'#/system',tone:wTone,title:workerH&&workerH.detail}),
     cell('Çalışan çağrı',alive||(workerH&&workerH.state==='stopping')?String(calls.length):'—',{href:'#/runs',title:'Worker nabzından (canlı). Kalıcı RUNNING durumu canlı sayılmaz.'}),
-    cell('Zamanlayıcı',sch?(MODE_NAME[sch.mode]||sch.mode)+(sch.operatorCap?` · üst sınır ${sch.operatorCap}`:' · otomatik'):'bilinmiyor',{href:'#/system'}),
-    cell('Kapasite',cap?`${calls.length}/${cap.totalAgents}`:'bilinmiyor',{href:'#/system',title:cap?`${cap.newSlots} yeni ajan başlatılabilir`:'Worker kapasite bildirmiyor'}),
-    cell('Sınırlayan',lim?lim.label:'—',{href:'#/system',title:lim&&lim.hint}),
-    cell('Güvenlik',sec?`${SANDBOX_MODE[mode]||mode} · ${cov.total?`${cov.sandbox_proven}/${cov.total} kanıtlı`:'son 24 sa çağrı yok'}`:'bilinmiyor',{href:'#/security',tone:secTone,title:'Ajan dosya koruması ve son 24 saatte sandbox kanıtı olan çağrılar'}),
+    cell('Güvenlik',sec?(cov.unprotected>0?`${cov.unprotected} korumasız çağrı`:cov.total===0?'Henüz çağrı yok':cov.sandbox_proven===cov.total?`${SANDBOX_MODE[mode]||mode} etkin`:'Koruma ayrıntısını kontrol edin'):'bilinmiyor',{href:'#/security',tone:secTone,title:'Güvenlik durumunu ve varsa korumasız çağrıları inceleyin'}),
     cell('Bakım',maint?(maint.active?'sürüyor':'yok'):'—',{tone:maint&&maint.active?'warn':null}),
     cell('Bekleyen yeniden başlatma',sys?(sys.pendingRestart?'var':'yok'):'—',{href:'#/system',tone:sys&&sys.pendingRestart?'warn':null}),
     h('span',{class:'sc wide'},h('span',{class:'k'},'Kota'),h('span',{class:'v row nw',style:{gap:'10px'}},PROVS.map(p=>{

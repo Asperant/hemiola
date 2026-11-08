@@ -63,6 +63,41 @@ test('panel rejects foreign Host headers, missing Origin/CSRF, bad content type 
  assert.equal(f.store.tasks().length,0);
 });
 
+test('model settings require the local CSRF session and persist enabled state; unsupported adapter models stay locked',async t=>{
+ const listed=caps.map(c=>c.provider==='antigravity'?{...c,models:['gemini-3.8-flash-low','claude-sonnet-4-6'],metadata:{'claude-sonnet-4-6':{routing:'disabled' as const}}}:c.provider==='codex'?{...c,metadata:{supported:{efforts:['low','high']}}}:c);
+ const f=await setup(t,{capabilities:async()=>listed});const s=await login(f.base);
+ const before=await (await fetch(f.base+'/api/models',{headers:{cookie:s.cookie}})).json() as any;
+ assert.equal(before.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').enabled,true);
+ assert.deepEqual(before.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').effortOptions,['low','high']);
+ assert.equal(before.models.find((m:any)=>m.model==='claude-sonnet-4-6').supported,false);
+ assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'supported',enabled:false},{'x-csrf-token':'wrong'})).status,403);
+ assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'missing',enabled:true})).status,409);
+ assert.equal((await post(f.base,'/api/models',s,{provider:'antigravity',model:'claude-sonnet-4-6',enabled:true})).status,409);
+ const changed=await post(f.base,'/api/models',s,{provider:'codex',model:'supported',enabled:false});assert.equal(changed.status,200);
+ assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'supported',effort:'medium'})).status,409,'effort is allowlisted from exact CLI model metadata');
+ assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'supported',effort:'high'})).status,200);
+ const after=await (await fetch(f.base+'/api/models',{headers:{cookie:s.cookie}})).json() as any;
+ assert.equal(after.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').enabled,false);
+ assert.equal(after.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').selectedEffort,'high');
+});
+
+test('task defaults require session and CSRF, validate safely, persist, and apply only when a new panel task is submitted',async t=>{
+ const f=await setup(t);const s=await login(f.base);
+ assert.equal((await fetch(f.base+'/api/task-defaults')).status,401);
+ const initial=await (await fetch(f.base+'/api/task-defaults',{headers:{cookie:s.cookie}})).json() as any;assert.deepEqual(initial.values,{});
+ const values={maxActiveAgents:2,allowedProviders:['codex'],budget:{calls:10,durationMs:600_000,tokens:50_000}};
+ assert.equal((await post(f.base,'/api/task-defaults',s,values,{'x-csrf-token':'bad'})).status,403);
+ for(const invalid of [{...values,admin:true},{...values,maxActiveAgents:99},{...values,allowedProviders:[]},{...values,budget:{calls:2}},{...values,budget:{calls:10,other:1}}])assert.equal((await post(f.base,'/api/task-defaults',s,invalid)).status,400);
+ const saved=await post(f.base,'/api/task-defaults',s,values);assert.equal(saved.status,200);assert.equal((await saved.json() as any).activeTasksChanged,false);
+ assert.deepEqual(f.store.taskDefaults(),values);
+ const created=await post(f.base,'/api/tasks',s,{prompt:'Inspect the repository',cwd:f.cwd});assert.equal(created.status,201);const id=(await created.json() as any).id;const policy=JSON.parse(f.store.get(id)!.payload).policy;
+ assert.equal(policy.maxActiveAgents,2);assert.deepEqual(policy.allowedProviders,['codex']);assert.equal(policy.budget.calls,10);assert.equal(policy.budget.durationMs,600_000);assert.equal(policy.budget.tokens,50_000);
+ const custom=await post(f.base,'/api/tasks',s,{prompt:'Use a smaller budget',cwd:f.cwd,policy:{agentSelectionMode:'manual',desiredAgents:4,maxParallelWriters:3,maxActiveAgents:4,allowedProviders:['codex','claude'],budget:{calls:5,tokens:100_000}}});assert.equal(custom.status,201);const customPolicy=JSON.parse(f.store.get((await custom.json() as any).id)!.payload).policy;
+ assert.equal(customPolicy.maxActiveAgents,2,'per-task concurrency can tighten, but never raise, the saved default');assert.equal(customPolicy.desiredAgents,2,'manual targets are tightened to the saved agent cap, not rejected');assert.equal(customPolicy.maxParallelWriters,2,'writer concurrency is tightened to the saved agent cap');assert.deepEqual(customPolicy.allowedProviders,['codex'],'per-task provider selection is intersected with the saved allowlist');assert.equal(customPolicy.budget.calls,5,'per-task budget can tighten the saved default');assert.equal(customPolicy.budget.tokens,50_000,'per-task budget cannot raise the saved token ceiling');
+ const conflict=await post(f.base,'/api/tasks',s,{prompt:'Use a disallowed provider',cwd:f.cwd,policy:{allowedProviders:['claude']}});assert.equal(conflict.status,400,'per-task selection cannot bypass the saved provider allowlist');
+ assert.equal(f.store.tasks().length,2,'saving defaults never changes already queued or active tasks');
+});
+
 test('panel shows fresh, stale and unknown quota for all three providers without inventing values',async t=>{
  const f=await setup(t);const s=await login(f.base);
  for(const q of [snap('claude','five_hour',42,1000),snap('claude','seven_day',80,10*60000),snap('codex','five_hour',null,1000,'unknown',null),snap('codex','seven_day',70,1000,'fresh',Date.now()-1000),snap('antigravity','gemini:five_hour',3,1000),snap('antigravity','gemini:seven_day',null,1000,'error',null)])f.store.receipt('quota_snapshots',q);
@@ -82,6 +117,15 @@ test('panel creates tasks through the existing queue and validates project direc
  const task=f.store.get(id)!;assert.equal(task.status,'READY');assert.equal(task.cwd,join(f.dir,'project'));assert.ok(f.store.events(id).some((e:any)=>e.type==='submitted_via_panel'));
  for(const bad of [{prompt:'x',cwd:f.cwd},{prompt:'Valid prompt',cwd:'relative/path'},{prompt:'Valid prompt',cwd:join(f.dir,'missing')},{prompt:'Valid prompt',cwd:'/'},{prompt:'Valid prompt',cwd:join(f.cwd,'..','..','..')+'/etc/passwd'}])assert.equal((await post(f.base,'/api/tasks',s,bad)).status,400);
  assert.equal(f.store.tasks().length,1);
+});
+
+test('panel registers a real local project directory and exposes its empty state before the first task',async t=>{
+ const f=await setup(t);mkdirSync(join(f.cwd,'.git'));const s=await login(f.base);
+ assert.equal((await post(f.base,'/api/projects',s,{root:'/'})).status,400,'filesystem root is not a project');
+ assert.equal((await post(f.base,'/api/projects',s,{root:'/path/that/does/not/exist'})).status,400);
+ const added=await post(f.base,'/api/projects',s,{root:f.cwd});assert.equal(added.status,201);const project=await added.json() as any;assert.equal(project.root,f.cwd);assert.equal(project.isGit,true);
+ const list=await (await fetch(f.base+'/api/projects',{headers:{cookie:s.cookie}})).json() as any;assert.equal(list.items.find((x:any)=>x.root===f.cwd).tasks.total,0);
+ const detail=await (await fetch(f.base+'/api/projects/detail?root='+encodeURIComponent(f.cwd),{headers:{cookie:s.cookie}})).json() as any;assert.equal(detail.totalTasks,0);assert.deepEqual(detail.tasks,[]);assert.equal(detail.git.trust.unrecorded,0);
 });
 
 test('task detail exposes subtasks, leader, agents, handoffs, tokens, tests and final output; tokens stay honest',async t=>{
@@ -233,7 +277,9 @@ test('görev ayrıntısı API\'si zamanlayıcı durumunu, model çağrılarını
  f.store.event(id,'plan_expanded',{parent:'a',depth:1,reason:'extra check',nodes:[{key:'a.check',scopes:['src'],readOnly:true}],budget:{expansions:'1/3',nodes:'3/60'}});
  f.store.event(id,'plan_expansion_rejected',{parent:'a',reasons:['repeats existing node "b"']});
  f.store.event(id,'routing_decision',{node:'a',role:'node',task:{kind:'code',complexity:3},required:{tier:'standard',effort:'medium'},chosen:{provider:'codex',model:'gpt-x',tier:'standard',effort:'high'},reason:'cheapest capable',alternatives:[{model:'m2'}]});
+ const startedAt=Date.now()-10_000;f.store.saveNode(id,{id:id+':a',key:'a',status:'RUNNING',startedAt,goal:'running node'});f.store.saveNode(id,{id:id+':b',key:'b',status:'COMPLETED',startedAt,finishedAt:startedAt+7000,goal:'completed node'});
  const d=await (await fetch(f.base+'/api/tasks/'+id,{headers:{cookie:s.cookie}})).json() as any;const sc=d.scheduler;
+ assert.equal(d.nodes.find((n:any)=>n.key==='a').startedAt,startedAt);assert.equal(d.nodes.find((n:any)=>n.key==='a').durationMs,null,'a running node has no frozen or server-guessed duration');assert.equal(d.nodes.find((n:any)=>n.key==='b').durationMs,7000,'completed node wall duration is measured from persisted timestamps');
  assert.equal(sc.mode,'adaptive');assert.equal(sc.pool.active[0].provider,'codex');assert.equal(sc.pool.waiting.files,1);assert.equal(sc.pool.waiting.dependencies,3);assert.equal(sc.pool.providerCapacity[0].ceiling,2);assert.equal(sc.pool.dynamicNodes,2);assert.equal(sc.pool.peakActive,3);
  assert.ok(!JSON.stringify(sc).includes('sk-abcdefghijklmnop1234'),'secret-looking text is masked');
  assert.equal(sc.calls[0].durationMs,2500);assert.deepEqual(sc.calls[0].usage.reported,{input:100,output:20,requests:1});assert.equal(sc.calls[0].usage.estimated.method,'characters-divided-by-four');

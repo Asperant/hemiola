@@ -3,7 +3,7 @@
 //       'file'   = read-only here; edit the config file (applies after a worker restart)
 //       'secure' = security-sensitive: NEVER offered for editing in this UI (weakening a protection is not a UI operation)
 // fmt: bool | int | pct | ratio | ms | mb | bytes | list | map | cap | text | enum:<NAME>
-export const GROUPS=[['general','General','Görünüm ve tarayıcı tercihleri'],['scheduler','Scheduler & Capacity','Eşzamanlılık ve kaynak sınırları'],['providers','Providers','Sağlayıcı, model ve zaman aşımı'],['quota','Quota policy','Kota kapısı'],['safety','Safety','Güvenlik ve doğrulama'],['tasks','Task defaults','Görev bütçeleri ve yeniden deneme'],['updates','Updates','Otomatik güncelleme'],['diagnostics','Diagnostics','Tanılama'],['about','About','Sürüm ve kimlik']];
+export const GROUPS=[['general','Genel','Görünüm ve tarayıcı tercihleri'],['models','Modeller','Kurulu CLI modellerini görüntüleyin ve yeni görevler için açıp kapatın'],['scheduler','Eşzamanlılık','Eşzamanlılık ve kaynak sınırları'],['providers','Sağlayıcılar','Sağlayıcı, model ve zaman aşımı'],['quota','Kota','Kota kapısı'],['safety','Güvenlik','Güvenlik ve doğrulama'],['tasks','Görevler','Yeni görev varsayılanları ve gelişmiş görev politikaları'],['updates','Güncellemeler','Otomatik güncelleme'],['diagnostics','Tanılama','Tanılama'],['about','Hakkında','Sürüm ve kimlik']];
 const E=(key,group,label,desc,effect,kind,fmt,adv='')=>({key,group,label,desc,effect,kind,fmt,adv});
 export const CATALOG=[
  // scheduler & capacity

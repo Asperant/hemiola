@@ -29,6 +29,7 @@ export function listProjects(store:Store,now=Date.now()){
  const mem=new Map<string,{n:number;verified:number;last:number}>();
  for(const m of store.db.prepare("SELECT project,COUNT(*) n,SUM(verified) v,MAX(created_at) last FROM project_memory WHERE COALESCE(status,'current')!='superseded' GROUP BY project").all() as any[])mem.set(m.project,{n:m.n,verified:m.v||0,last:m.last});
  const by=new Map<string,any>();
+ for(const w of store.workspaces())by.set(w.root,{key:w.root,root:w.root,name:basename(w.root)||w.root,isGit:!!w.is_git,cwds:new Set<string>([w.root]),tasks:{total:0,active:0,waiting:0,blocked:0,completed:0,failed:0,cancelled:0},lastActivityAt:w.added_at,lastTask:null as any,lastCommit:null as any});
  for(const t of rows(store)){const p=projectOf(t.cwd,t.pin,now);let x=by.get(p.root);
   if(!x){x={key:p.root,root:p.root,name:basename(p.root)||p.root,isGit:p.isGit,cwds:new Set<string>(),tasks:{total:0,active:0,waiting:0,blocked:0,completed:0,failed:0,cancelled:0},lastActivityAt:0,lastTask:null as any,lastCommit:null as any};by.set(p.root,x);}
   x.cwds.add(t.cwd);x.tasks.total++;
@@ -39,7 +40,7 @@ export function listProjects(store:Store,now=Date.now()){
 }
 export function projectDetail(store:Store,root:string,now=Date.now()){
  const mine=rows(store).filter(t=>projectOf(t.cwd,t.pin,now).root===root).sort((a,b)=>b.updated_at-a.updated_at);
- if(!mine.length)return null;
+ if(!mine.length){const w=store.workspaces().find(x=>x.root===root);if(!w)return null;return {root,name:basename(root)||root,isGit:!!w.is_git,cwds:[root],tasks:[],totalTasks:0,git:{trust:{pinned:0,noRepository:0,unrecorded:0},commits:[]},memory:{kinds:{},entries:[]},events:[],usage:{localCalls:0,reportedCalls:0,reportedInput:null,reportedOutput:null,note:'Henüz görev kullanımı yok.'}};}
  const ids=mine.map(t=>t.id);const ph=ids.slice(0,200).map(()=>'?').join(',');const ids200=ids.slice(0,200);
  const pins=store.db.prepare(`SELECT json_extract(payload,'$.gitPin.none') none,json_extract(payload,'$.gitPin.top') top,COUNT(*) n FROM tasks WHERE id IN (${ph}) GROUP BY 1,2`).all(...ids200) as any[];
  const gitTrust={pinned:pins.filter(p=>p.top).reduce((a,p)=>a+p.n,0),noRepository:pins.filter(p=>p.none===1).reduce((a,p)=>a+p.n,0),unrecorded:pins.filter(p=>!p.top&&p.none!==1).reduce((a,p)=>a+p.n,0)};

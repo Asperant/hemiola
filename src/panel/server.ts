@@ -1,7 +1,7 @@
 import {createServer,type IncomingMessage,type ServerResponse,type Server} from 'node:http';
 import {randomBytes,timingSafeEqual,createHash} from 'node:crypto';
-import {readFileSync,readdirSync,writeFileSync,renameSync,existsSync,lstatSync,realpathSync} from 'node:fs';
-import {join,extname,sep} from 'node:path';
+import {readFileSync,readdirSync,writeFileSync,renameSync,existsSync,lstatSync,realpathSync,statSync} from 'node:fs';
+import {join,extname,sep,isAbsolute} from 'node:path';
 import type {Store} from '../queue/task-store.js';
 import type {Config} from '../../config/schema.js';
 import type {Capability} from '../claw/capability-check.js';
@@ -15,6 +15,8 @@ import {createConsoleApi} from './console-api.js';
 import {resourceSample,type ResourceSample} from './system-api.js';
 import {liveCallsOf} from './runs.js';
 import {schema} from '../../config/schema.js';
+import {parseTaskPolicy} from '../policy.js';
+import {projectOf} from './projects-api.js';
 
 export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:number;token:string;config:Config;resources:()=>unknown;sessionFile?:string;capabilities:()=>Promise<Capability[]>;now?:()=>number;/** scheduler management; production uses systemctl --user + the maintenance lock, tests inject fakes */isAlive?:(pid:number)=>boolean;scheduler?:Partial<Pick<AdminDeps,'configPath'|'restartWorker'|'lock'|'sleep'|'verifyTimeoutMs'>>;
  /** which UI `/` serves: the legacy panel (default) or the operations console. The other one stays reachable at `/legacy/` resp. `/next/`. */rootUi?:'legacy'|'console';
@@ -45,7 +47,7 @@ export function createPanel(opts:PanelOptions){
  // short-term resource history (10 min @ 5 s) so the console can draw a trend on first load
  const resHistory:ResourceSample[]=[];const sampleRes=()=>{try{resHistory.push(resourceSample(opts.resources(),now()));if(resHistory.length>120)resHistory.shift();}catch{/* sampling is best effort */}};sampleRes();const resTimer=setInterval(sampleRes,5000);resTimer.unref();
  let capsCache:{at:number;value:Capability[]}|null=null;
- const caps=async()=>{if(!capsCache||now()-capsCache.at>120000)capsCache={at:now(),value:await opts.capabilities()};return capsCache.value;};
+ const caps=async()=>{if(!capsCache||now()-capsCache.at>120000)capsCache={at:now(),value:await opts.capabilities()};store.syncModelCatalog(capsCache.value.flatMap(c=>c.models.map(model=>({provider:c.provider,model,supported:c.provider!=='antigravity'||/^gemini-/i.test(model)}))));return capsCache.value;};
  const policy=():import('../quota/quota-guard.js').QuotaPolicy=>({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent});
  const heartbeat=()=>{try{return JSON.parse(readFileSync(join(opts.dataDir,'heartbeat.json'),'utf8'));}catch{return null;}};
  const workerH=()=>L.workerHealth(heartbeat(),now(),opts.isAlive);
@@ -84,8 +86,40 @@ export function createPanel(opts:PanelOptions){
    const extra=await consoleApi(path,url);if(extra!==undefined)return send(res,200,extra);
   }
   if(method==='POST'){
+   if(path==='/api/projects'){
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>k!=='root')||typeof b.root!=='string'||b.root.length>4096||!isAbsolute(b.root))throw new ControlError('Proje klasörünün mutlak yolu gerekli.',400);
+    let directory:string;try{directory=realpathSync(b.root);if(!statSync(directory).isDirectory())throw new Error();}catch{throw new ControlError('Bu klasör bulunamadı veya klasör değil.',400);}
+    if(directory==='/')throw new ControlError('Kök dizin proje olarak eklenemez.',400);
+    const project=projectOf(directory);store.addWorkspace(project.root,project.isGit);store.event('settings','project_added',{root:project.root,isGit:project.isGit,source:'local-panel'});
+    return send(res,201,{root:project.root,name:project.root.split('/').filter(Boolean).at(-1)||project.root,isGit:project.isGit});
+   }
+  if(path==='/api/task-defaults'){
+   const b=await body(req);const allowed=['maxActiveAgents','allowedProviders','budget'];
+   if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!allowed.includes(k)))throw new ControlError('Görev varsayılanları geçersiz.',400);
+   const candidate:Record<string,unknown>={};
+   if('maxActiveAgents'in b&&b.maxActiveAgents!==null)candidate.maxActiveAgents=b.maxActiveAgents;
+   if('allowedProviders'in b&&b.allowedProviders!==null)candidate.allowedProviders=b.allowedProviders;
+   if('budget'in b){
+    if(!b.budget||typeof b.budget!=='object'||Array.isArray(b.budget)||Object.keys(b.budget).some(k=>!['calls','durationMs','tokens'].includes(k)))throw new ControlError('Görev bütçesi alanları geçersiz.',400);
+    const budget:Record<string,unknown>={};for(const k of ['calls','durationMs','tokens'])if(b.budget[k]!==undefined&&b.budget[k]!==null)budget[k]=b.budget[k];
+    if(Object.keys(budget).length)candidate.budget=budget;
+   }
+   const checked=parseTaskPolicy(candidate);if(!checked.ok)throw new ControlError('Görev varsayılanları geçersiz: '+checked.errors.join('; '),400);
+   store.setTaskDefaults(candidate);store.event('settings','task_defaults_changed',{keys:Object.keys(candidate),source:'local-panel'});
+   return send(res,200,{values:candidate,appliesTo:'new tasks submitted from the panel',activeTasksChanged:false});
+  }
    if(path==='/api/tasks'){const b=await body(req);return send(res,201,createTask(store,b));}
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
+   if(path==='/api/models'){
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['provider','model','enabled','effort'].includes(k)))throw new ControlError('Geçersiz model ayarı.',400);
+    if(!['claude','codex','antigravity'].includes(b.provider)||typeof b.model!=='string'||b.model.length<1||b.model.length>120||('enabled'in b&&typeof b.enabled!=='boolean')||('effort'in b&&b.effort!==null&&typeof b.effort!=='string'))throw new ControlError('Sağlayıcı, model ve geçerli model ayarı gerekli.',400);
+    const current=await caps();const cap=current.find(c=>c.provider===b.provider);if(!cap||!cap.models.includes(b.model))throw new ControlError('Model kurulu sağlayıcının güncel listesinde yok; ayar uygulanmadı.',409);
+    const supported=b.provider!=='antigravity'||/^gemini-/i.test(b.model);if(!supported)throw new ControlError('Bu model kurulu CLI’da listeleniyor ancak orkestratör adaptörü henüz desteklemiyor.',409);
+    if('effort'in b){const supportedEfforts=cap.metadata?.[b.model]?.efforts??[];if(b.effort!==null&&(!supportedEfforts.includes(b.effort)||!['low','medium','high'].includes(b.effort)))throw new ControlError('Bu effort seviyesi kurulu CLI’ın bu model için bildirdiği seçeneklerde yok.',409);if(!store.setModelEffort(b.provider,b.model,b.effort))throw new ControlError('Model kaydı güncelliğini yitirdi; listeyi yenileyin.',409);}
+    if('enabled'in b&&!store.setModelEnabled(b.provider,b.model,b.enabled))throw new ControlError('Model kaydı güncelliğini yitirdi; listeyi yenileyin.',409);
+    store.event('settings','model_preference_changed',{provider:b.provider,model:b.model,...('enabled'in b?{enabled:b.enabled}:{}),...('effort'in b?{effort:b.effort}:{}),source:'local-panel'});
+    return send(res,200,{provider:b.provider,model:b.model,...('enabled'in b?{enabled:b.enabled}:{}),...('effort'in b?{effort:b.effort}:{}),appliesTo:'new routing decisions; active provider calls continue'});
+   }
    const m=/^\/api\/tasks\/([0-9a-f-]{36})\/(pause|resume|cancel|retry)$/.exec(path);
    if(m){const b=await body(req);return send(res,200,controlTask(store,m[1]!,m[2]!,{expectStatus:typeof b?.expectStatus==='string'?b.expectStatus:undefined,ack:{cleanup:b?.ack?.cleanup===true,reconcile:b?.ack?.reconcile===true},config}));}
   }

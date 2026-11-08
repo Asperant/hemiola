@@ -73,6 +73,12 @@ test('selection picks the cheapest sufficient supported model/effort and explain
  assert.equal(selectOption(agy,classifyTask('Design the system architecture and trade-offs'),{overrides:{'claude-opus-4-6-thinking':{efforts:['high']}}}),null);
 });
 
+test('stale stored model effort falls back to currently supported automatic effort instead of making the model unroutable',()=>{
+ const result=selectOptions(codex,classifyTask('Rename the variable foo to bar'),{modelEfforts:{'codex:gpt-6-luna':'ultra'}});
+ assert.ok(result.selections.length>0);assert.ok(result.selections.every(s=>s.option.model!=='gpt-6-luna'||['low','medium','high',null].includes(s.option.effort)));
+ assert.ok(result.selections.some(s=>s.option.model==='gpt-6-luna'&&s.option.effort==='low'),'the invalid preference is ignored and the normal supported level remains available');
+});
+
 test('Antigravity routes only Gemini and evaluates only Gemini quota for its selected model',()=>{
  const now=Date.now();const raw:Capability={...agy,metadata:{'gemini-3.8-flash-low':{description:'Gemini Flash'},'claude-opus-4-6-thinking':{description:'Claude Opus',routing:'disabled'}}};
  const profile=classifyTask('Rename x');const healthyGemini=agyGroups(now,80,null);
@@ -93,6 +99,25 @@ test('unsupported model/effort are never assumed: requested model ignored with a
  const none:Capability={...claude,models:[],efforts:['low','medium','high']};
  assert.equal(selectOptions(none,classifyTask('Implement feature X in the API')).selections.length,0);// provider-default model capability unknown: not enough for standard
  const eco=selectOption(none,classifyTask('Rename the variable foo to bar'))!;assert.equal(eco.option.model,'');assert.ok(eco.uncertainty.some(u=>/unknown/.test(u)));
+});
+
+test('disabled models are excluded from pins and automatic provider fallbacks',()=>{
+ const profile=classifyTask('Rename the variable foo to bar');
+ const pinned=selectOptions(codex,profile,{requestedModel:'gpt-6-luna',disabledModels:['codex:gpt-6-luna']});
+ assert.equal(pinned.manual?.applied,false);assert.match(pinned.manual!.reason,/disabled in Settings/);
+ assert.ok(pinned.selections.every(s=>s.option.model!=='gpt-6-luna'));
+ const allOff=selectOptions({...codex,models:['gpt-6-luna']},profile,{disabledModels:['codex:gpt-6-luna']});
+ assert.equal(allOff.selections.length,0);assert.match(allOff.unmet,/All supported codex models are disabled/);
+ const agyDisabled=rankProviders([codex],healthy(),st,{profile,disabledModels:codex.models.map(m=>`codex:${m}`)});
+ assert.equal(agyDisabled.ranked.length,0);assert.equal(agyDisabled.rejected[0]!.state,'no_capable_model');assert.match(agyDisabled.rejected[0]!.reason,/All supported codex models are disabled/);
+});
+
+test('saved model effort is restricted to the installed CLI per-model choices',()=>{
+ const model='gpt-6.1-sol';const cap={...codex,metadata:{...codex.metadata!,[model]:{description:'workhorse',efforts:['low','high']}}};
+ const selected=selectOptions(cap,classifyTask('Rename the variable foo to bar'),{modelEfforts:{[`codex:${model}`]:'low'}});
+ assert.ok(selected.selections.some(s=>s.option.model===model&&s.option.effort==='low'&&s.option.sendEffort==='low'));
+ const stale=selectOptions(cap,classifyTask('Rename the variable foo to bar'),{modelEfforts:{[`codex:${model}`]:'medium'}});
+ assert.ok(stale.selections.every(s=>s.option.model!==model),'stale or unsupported effort preference excludes that model; another eligible model may serve as fallback');
 });
 
 test('verified history steers routing: a model that keeps failing validated runs is avoided when an alternative exists',()=>{
@@ -173,6 +198,12 @@ function harness(t:any,opts:{caps?:Capability[];quota?:()=>Snapshot[]|Promise<Sn
  const coordinator=new Coordinator(store,config,opts.caps??ALL,data,executor as any,async()=>{reader.count++;return reader.fn();},()=>resources.v);
  return {dir,cwd,data,store,calls,reader,resources,coordinator,peak:()=>peak,tasks:()=>store.tasks()};
 }
+test('adaptive runner persists measured node start and finish times for its DAG view',async t=>{
+ const h=harness(t,{config:{schedulerMode:'adaptive'},nodes:[{key:'a',goal:'Inspect a',scopes:['a'],kind:'research',complexity:3}]});
+ const id=h.store.submit('Inspect the project',h.cwd);await h.coordinator.tick();
+ assert.equal(h.store.get(id)!.status,'COMPLETED');const node=h.store.nodes(id).find(n=>n.key==='a')!;
+ assert.ok(Number.isFinite(node.startedAt)&&Number.isFinite(node.finishedAt));assert.ok(node.finishedAt>=node.startedAt);assert.equal(node.durationMs,undefined,'duration is derived from the two timestamps at read time');
+});
 const events=(h:Harness,id:string,type:string)=>h.store.events(id).filter((e:any)=>e.type===type).map((e:any)=>JSON.parse(e.payload));
 
 test('coordinator never starts a model call at <=5% remaining and keeps the task durably queued until the known reset',async t=>{

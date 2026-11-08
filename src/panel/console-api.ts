@@ -1,7 +1,9 @@
 import type {Store} from '../queue/task-store.js';
 import type {Config} from '../../config/schema.js';
-import type {Capability} from '../claw/capability-check.js';
+import {antigravityModelEligible,type Capability} from '../claw/capability-check.js';
+import {describeModel} from '../selection.js';
 import type {QuotaPolicy} from '../quota/quota-guard.js';
+import type {Provider} from '../quota/cclimits-adapter.js';
 import {effectiveConfigView} from '../telemetry.js';
 import {SENSITIVE_HOME_RELATIVE,SENSITIVE_SYSTEM} from '../sandbox/sensitive.js';
 import {ControlError} from './control.js';
@@ -72,6 +74,21 @@ export function createConsoleApi(d:ConsoleDeps){
   return PROVIDERS.map(p=>providerSummary(deps,p));
  }
 
+ async function models(){
+  const caps=await d.caps();
+  d.store.syncModelCatalog(caps.flatMap(c=>c.models.map(model=>({provider:c.provider,model,supported:c.provider!=='antigravity'||antigravityModelEligible(model)}))));
+  const saved=new Map(d.store.modelPreferences().map(m=>[`${m.provider}:${m.model}`,m]));
+  const rows=caps.flatMap(c=>c.models.map(model=>{
+   const pref=saved.get(`${c.provider}:${model}`)!;const supported=c.provider!=='antigravity'||antigravityModelEligible(model);
+   const described=describeModel(c,model,d.config().modelCapabilities);const suffix=/-(low|medium|high)$/.exec(model)?.[1];const exactEfforts=c.metadata?.[model]?.efforts??(suffix?[suffix]:[]);
+   const selectableEfforts=supported&&c.provider==='codex'?exactEfforts.filter(e=>['low','medium','high'].includes(e)):[];
+   return {provider:c.provider,model,label:c.metadata?.[model]?.description??null,discovered:true,supported,enabled:!!pref?.enabled,efforts:supported?exactEfforts:[],effortOptions:selectableEfforts,selectedEffort:pref?.effort??null,effortControl:supported?(exactEfforts.length?'model-specific':'provider-default'):'none',effortSource:supported?(selectableEfforts.length?'installed CLI per-model reasoning metadata':suffix?'effort level encoded in model id':`per-model options unavailable; router uses ${described.efforts.source}`):'adapter does not support this model'};
+  }));
+  const current=new Set(rows.map(m=>`${m.provider}:${m.model}`));
+  for(const m of d.store.modelPreferences())if(!current.has(`${m.provider}:${m.model}`))rows.push({provider:m.provider as Provider,model:m.model,label:null,discovered:false,supported:false,enabled:false,efforts:[],effortOptions:[],selectedEffort:null,effortControl:'none',effortSource:'not currently listed by the installed CLI'});
+  return {checkedAt:d.now(),source:'installed CLI discovery',providers:caps.map(c=>({provider:c.provider,version:c.version,available:c.available,health:c.health})),models:rows};
+ }
+
  function attentionNow(){
   const now=d.now();const sched=d.admin.state();
   const quota=q.quotaStatus(d.store,d.policy(),now).map(x=>({provider:x.provider,usable:x.usable,state:x.state,reason:x.reason}));
@@ -97,9 +114,11 @@ export function createConsoleApi(d:ConsoleDeps){
   const em=/^\/api\/events\/(\d{1,12})$/.exec(path);if(em){const e=eventDetail(d.store,Number(em[1]));if(!e)throw new ControlError('Olay bulunamadı.',404);return e;}
   if(path==='/api/security')return security();
   if(path==='/api/settings')return settings();
+  if(path==='/api/task-defaults')return {values:d.store.taskDefaults(),appliesTo:'new tasks submitted from the panel'};
   if(path==='/api/system')return system();
   if(path==='/api/attention')return {now,items:attentionNow()};
   if(path==='/api/providers')return {now,items:await providers()};
+  if(path==='/api/models')return models();
   const pm=/^\/api\/providers\/([a-z]+)$/.exec(path);if(pm){if(!isProvider(pm[1]!))throw new ControlError('Bilinmeyen sağlayıcı.',404);
    return providerDetail({store:d.store,config:d.config(),policy:d.policy(),caps:await d.caps(),hb:hbLive(),now},pm[1],now-DAY);}
   if(path==='/api/quota/history'){const p=sp.get('provider')||'';const w=sp.get('window')||'';if(!isProvider(p)||!/^[A-Za-z0-9_:.-]{1,60}$/.test(w))throw new ControlError('provider ve window gerekli.',400);
