@@ -144,17 +144,27 @@ test('N11b Codex discovery keeps only visible CLI catalog entries and records GP
  const d=realpathSync(mkdtempSync(join(tmpdir(),'orchestrator-codex-catalog-')));t.after(()=>rmSync(d,{recursive:true,force:true}));
  const cli=fakeCli(d,'codex-catalog',{version:'codex-cli 0.163.0',help:fx('codex.help.txt'),execHelp:fx('codex.exec.help.txt')});
  writeFileSync(join(d,'models_cache.json'),JSON.stringify({fetched_at:new Date().toISOString(),models:[
-  {slug:'gpt-5.6-sol',description:'Older generation workhorse model.',visibility:'list',priority:6,supported_reasoning_levels:[{effort:'low'},{effort:'medium'},{effort:'high'},{effort:'max'}]},
+  {slug:'gpt-5.6-sol',description:'Older generation workhorse model.',visibility:'list',priority:6,supported_reasoning_levels:[{effort:'low'},{effort:'medium'},{effort:'high'},{effort:'xhigh'},{effort:'max'},{effort:'ultra'}]},
   {slug:'gpt-5.6-terra',description:'Older balanced model for straightforward work.',visibility:'list',priority:8,supported_reasoning_levels:[{effort:'low'},{effort:'medium'},{effort:'high'}]},
   {slug:'gpt-5.6-luna',description:'Older fast and efficient model.',visibility:'list',priority:9,supported_reasoning_levels:[{effort:'low'},{effort:'medium'}]},
   {slug:'gpt-5.6-hidden',description:'hidden',visibility:'hide',priority:10,supported_reasoning_levels:[{effort:'high'}]}
  ]}));
  const previous=process.env.CODEX_HOME;process.env.CODEX_HOME=d;
  try{const cap=await discover('codex',cli);assert.deepEqual(cap.models,['gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna']);
-  assert.deepEqual(cap.metadata?.['gpt-5.6-sol'],{description:'Older generation workhorse model.',efforts:['low','medium','high'],priority:6});
+  assert.deepEqual(cap.metadata?.['gpt-5.6-sol'],{description:'Older generation workhorse model.',efforts:['low','medium','high','xhigh','max'],priority:6},'ultra is intentionally not enabled by this adapter');
   assert.deepEqual(cap.metadata?.['gpt-5.6-terra'],{description:'Older balanced model for straightforward work.',efforts:['low','medium','high'],priority:8});
   assert.deepEqual(cap.metadata?.['gpt-5.6-luna'],{description:'Older fast and efficient model.',efforts:['low','medium'],priority:9});
  }finally{if(previous===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=previous;}
+});
+
+test('N11c Claude aliases and effort levels follow the installed CLI help; Opus exposes xhigh/max while other aliases stay conservative',async t=>{
+ const d=realpathSync(mkdtempSync(join(tmpdir(),'orchestrator-claude-catalog-')));t.after(()=>rmSync(d,{recursive:true,force:true}));
+ const help=fx('claude.help.txt')+"\n  --model <model> (e.g. 'fable', 'opus', 'sonnet')\n  --effort <level> (low, medium, high, xhigh, max)\n";
+ const cli=fakeCli(d,'claude-catalog',{version:'2.1.312 (Claude Code)',help});
+ const cap=await discover('claude',cli);
+ assert.deepEqual(cap.models,['fable','opus','sonnet']);
+ assert.deepEqual(cap.metadata?.opus?.efforts,['low','medium','high','xhigh','max']);
+ assert.deepEqual(cap.metadata?.sonnet?.efforts,['low','medium','high']);
 });
 
 // ---- progress classification

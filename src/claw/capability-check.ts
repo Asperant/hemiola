@@ -9,6 +9,7 @@ import {checkContract,type ContractResult} from '../providers/contract.js';
 export type ModelMeta={description?:string;efforts?:string[];priority?:number;/** Antigravity 3p catalog entries are retained for visibility but never routed. */routing?:'eligible'|'disabled'};
 export type Capability={provider:Provider;available:boolean;version:string;efforts:string[];models:string[];fullAccess:boolean;health:'healthy'|'unknown'|'unavailable';metadata?:Record<string,ModelMeta>;/** Result of the local non-interactive contract check (absent when not checked). */contract?:ContractResult;/** Why the provider is unavailable when that is a contract failure (`provider_contract: ...`). */reason?:string};
 export type ContractMode='off'|'warn'|'enforce';
+const ROUTABLE_EFFORTS=new Set(['low','medium','high','xhigh','max']);
 /** The current adapter contract only routes Gemini models; other CLI catalog entries stay visible as unsupported. */
 export const antigravityModelEligible=(model:string)=>/^gemini-/i.test(model);
 /** `opts.contract`: 'off' (default for programmatic callers) skips the check; 'warn' records it; 'enforce' marks a provider that definitely lacks what the orchestrator launches it with as unavailable. Only `--version`/`--help` are run: no model call, no credentials. */
@@ -20,12 +21,19 @@ export async function discover(provider:Provider,overrideCommand?:string,opts:{c
  if(provider==='codex'){const r=await command(bin,['login','status']);health=r.ok&&/ChatGPT/i.test(r.stdout+r.stderr)?'healthy':'unavailable';}
  if(provider==='claude'){const r=await command(bin,['auth','status','--json']);try{const auth=JSON.parse(r.stdout);health=auth.loggedIn&&auth.authMethod==='claude.ai'?'healthy':'unavailable';}catch{health='unknown';}}
  let models:string[]=[];const metadata:Record<string,ModelMeta>={};
- if(provider==='claude'&&/['"]sonnet['"]/.test(help.stdout+help.stderr))models=['sonnet','opus'];
- if(provider==='codex'){try{const catalog=JSON.parse(readFileSync(join(process.env.CODEX_HOME||join(homedir(),'.codex'),'models_cache.json'),'utf8'));const age=Date.now()-Date.parse(catalog.fetched_at);if(Number.isFinite(age)&&age<86400000){const listed=catalog.models.filter((m:any)=>typeof m.slug==='string'&&m.visibility!=='hide').sort((a:any,b:any)=>(a.priority||0)-(b.priority||0));models=listed.map((m:any)=>m.slug);for(const m of listed){const levels=Array.isArray(m.supported_reasoning_levels)?m.supported_reasoning_levels.map((l:any)=>l?.effort).filter((e:any)=>['low','medium','high'].includes(e)):[];metadata[m.slug]={description:typeof m.description==='string'?m.description.slice(0,200):undefined,efforts:levels,priority:typeof m.priority==='number'?m.priority:undefined};}}}catch{}}
+ const helpText=help.stdout+help.stderr;
+ if(provider==='claude')for(const alias of ['fable','opus','sonnet','haiku'])if(new RegExp(`['"]${alias}['"]`).test(helpText))models.push(alias);
+ if(provider==='codex'){try{const catalog=JSON.parse(readFileSync(join(process.env.CODEX_HOME||join(homedir(),'.codex'),'models_cache.json'),'utf8'));const age=Date.now()-Date.parse(catalog.fetched_at);if(Number.isFinite(age)&&age<86400000){const listed=catalog.models.filter((m:any)=>typeof m.slug==='string'&&m.visibility!=='hide').sort((a:any,b:any)=>(a.priority||0)-(b.priority||0));models=listed.map((m:any)=>m.slug);for(const m of listed){const levels=Array.isArray(m.supported_reasoning_levels)?m.supported_reasoning_levels.map((l:any)=>l?.effort).filter((e:any)=>ROUTABLE_EFFORTS.has(e)):[];metadata[m.slug]={description:typeof m.description==='string'?m.description.slice(0,200):undefined,efforts:levels,priority:typeof m.priority==='number'?m.priority:undefined};}}}catch{}}
 
  if(provider==='antigravity'){const r=await command(bin,['models']);if(r.ok){const discovered=[...new Set([...r.stdout.matchAll(/\b(?:gemini|claude|gpt)-[a-z0-9.]+(?:-[a-z0-9.]+)*/g)].map(m=>m[0]))];for(const line of r.stdout.split('\n')){const [id,label]=line.split('\t');if(id&&label&&discovered.includes(id.trim()))metadata[id.trim()]={description:label.trim().slice(0,120),routing:antigravityModelEligible(id.trim())?'eligible':'disabled'};}models=discovered;health='healthy';}}
  // Runtime provider defaults are valid fallback; no guessed model id is sent.
- const helpText=help.stdout+help.stderr;const efforts=helpText.includes('--effort')?['low','medium','high']:provider==='codex'?['low','medium','high']:[];
+ const effortMatch=/--effort[\s\S]{0,100}?\(([^)]+)\)/i.exec(helpText);
+ const helpEfforts=effortMatch?.[1]?.split(/[,|]/).map(e=>e.trim()).filter(e=>ROUTABLE_EFFORTS.has(e))??[];
+ if(provider==='claude')for(const model of models){
+  const supported=model==='opus'?helpEfforts:helpEfforts.filter(e=>['low','medium','high'].includes(e));
+  metadata[model]={efforts:supported};
+ }
+ const efforts=provider==='codex'?['low','medium','high','xhigh','max']:helpText.includes('--effort')?(helpEfforts.length?helpEfforts:['low','medium','high']):[];
  // The contract is judged ONLY on help text from a command that SUCCEEDED. For a failed, killed or timed-out command `stdout+stderr` is an error message (non-empty!), and "no flags in an error message" is not
  // evidence that the CLI lacks them: such a command yields '' here, which `checkContract` reports as unknown (ok:null), never as incompatible. Nothing is retried.
  const contract=mode==='off'||!version.ok?undefined:checkContract(provider,{version:version.stdout,help:help.ok?helpText:'',execHelp:execHelp?.ok?execHelp.stdout+execHelp.stderr:undefined});

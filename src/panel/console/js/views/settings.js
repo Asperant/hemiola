@@ -74,16 +74,40 @@ function modelSettings(result){
   const data=result.data;const rows=data.models||[];
   if(!rows.length)return section('Modeller',empty('Kurulu sağlayıcı modeli bulunamadı','Sağlayıcı CLI bağlantısını ve kurulumunu kontrol edin.'));
   const byProvider=new Map();for(const row of rows){if(!byProvider.has(row.provider))byProvider.set(row.provider,[]);byProvider.get(row.provider).push(row);}
-  return h('div',{class:'stack'},
-    section('Model erişimi',h('div',{class:'stack'},h('p',{class:'muted'},'Burada yalnız kurulu sağlayıcı CLI’larının bildirdiği modeller görünür. Bir modelin API kataloğunda bulunması, hesabınızda erişilebilir olduğu anlamına gelmez.'),
-      [...byProvider].map(([provider,models])=>h('div',{class:'stack',style:{gap:'0'},'data-provider':provider},h('h3',null,providerName(provider)),models.map(m=>{
+  const providerRows=[...byProvider].map(([provider,models])=>h('div',{class:'stack',style:{gap:'0'},'data-provider':provider},
+    h('h3',null,providerName(provider)),renderModelGroups(provider,models,data)));
+  const catalog=section('Model erişimi',h('div',{class:'stack'},
+    h('p',{class:'muted'},'Burada yalnız kurulu sağlayıcı CLI’larının bildirdiği modeller görünür. Bir modelin API kataloğunda bulunması, hesabınızda erişilebilir olduğu anlamına gelmez.'),
+    ...providerRows),{id:'model-access',sub:`Kurulu CLI kataloğu · ${fmtDateTime(data.checkedAt)}`});
+  const effect=section('Bu ayar ne zaman geçerli?',h('p',{class:'muted'},'Değişiklik yeni yönlendirme kararlarında hemen kullanılır. Başlamış sağlayıcı çağrıları kesilmez; başarısız çağrıların sonraki fallback seçimi kapalı modelleri atlar. Yeni keşfedilen destekli modeller varsayılan olarak kapalı gelir.'),{id:'model-effect'});
+  return h('div',{class:'stack'},catalog,effect);
+}
+function renderModelGroups(provider,models,data){
+ const groups=[];const antigravity=new Map();
+ for(const m of models){const match=provider==='antigravity'&&/^(gemini-.+)-(low|medium|high)$/.exec(m.model);if(!match){groups.push({rows:[m]});continue;}
+  const key=match[1];let group=antigravity.get(key);if(!group){group={base:key,rows:[],label:(m.label||key).replace(/\s+\((Low|Medium|High)\)$/,'')};antigravity.set(key,group);groups.push(group);}group.rows.push(m);
+ }
+ return groups.map(group=>group.base?renderAntigravityGroup(group,data):renderModelRow(group.rows[0],data));
+}
+function renderAntigravityGroup(group,data){
+ const available=group.rows.filter(m=>m.supported);const enabled=available.filter(m=>m.enabled).length;
+ const variants=group.rows.map(m=>{
+  const effort=/-(low|medium|high)$/.exec(m.model)?.[1]||'efor';
+  return h('span',{class:'row nw',style:{gap:'4px'}},tag(effort),m.supported?h('button',{type:'button',class:['btn','sm',!m.enabled&&'primary'],'data-act':'model-toggle','data-arg':encodeURIComponent(`${m.provider}\n${m.model}`),'data-enabled':String(m.enabled),'data-revision':String(data.revision),'aria-pressed':String(m.enabled),'aria-label':`${group.label}, ${effort} eforu ${m.enabled?'kapat':'aç'}`},m.enabled?'Açık':'Kapalı'):tag('desteklenmiyor'));
+ });
+ const identities=fold('Model kimlikleri',h('div',{class:'stack'},group.rows.map(m=>mono(m.model))));
+ return h('div',{class:'srow','data-model-group':group.base},
+  h('div',{class:'grow'},
+   h('div',{class:'row'},h('b',null,group.label),tag(`${enabled}/${available.length} efor açık`)),
+   h('div',{class:'row',style:{gap:'6px',flexWrap:'wrap',marginTop:'6px'}},...variants)),
+  identities);
+}
+function renderModelRow(m,data){
         const unavailable=!m.discovered||!m.supported;const label=m.label||m.model;const staleEffort=!!m.selectedEffort&&!m.effortOptions?.includes(m.selectedEffort);const effort=staleEffort?`Önceki ${m.selectedEffort} tercihi güncel CLI kataloğunda yok; otomatik effort kullanılacak.`:m.effortOptions?.length?`Bu model için kurulu CLI seçenekleri: ${m.effortOptions.join(', ')}.`:m.effortSource;
         return h('div',{class:'srow'},h('div',{class:'grow'},h('div',{class:'row'},h('b',null,label),unavailable?tag(m.discovered?'adapter desteği yok':'şu an keşfedilmedi'):tag(m.enabled?'yeni görevlerde açık':'kapalı')),
           h('div',{class:'muted'},effort),fold('Model kimliği',mono(m.model))),
-          h('div',{class:'row',style:{gap:'6px',flexWrap:'wrap'}},(m.effortOptions?.length||staleEffort)&&m.supported?h('label',{class:'muted'},'Effort ',h('select',{class:'input sm','data-revision':String(data.revision),'data-bind':`model-effort:${encodeURIComponent(`${provider}\n${m.model}`)}`,'aria-label':`${label} effort seviyesi`},h('option',{value:'',selected:!m.selectedEffort||staleEffort},'Otomatik'),staleEffort?h('option',{value:m.selectedEffort,disabled:true},`${m.selectedEffort} · eski tercih`):null,(m.effortOptions||[]).map(v=>h('option',{value:v,selected:m.selectedEffort===v},v)))):null,
-          m.supported?h('button',{type:'button',class:['btn','sm',!m.enabled&&'primary'],'data-act':'model-toggle','data-arg':encodeURIComponent(`${provider}\n${m.model}`),'data-enabled':String(m.enabled),'data-revision':String(data.revision),'aria-pressed':String(m.enabled)},m.enabled?'Yeni görevlerde kapat':'Yeni görevlerde aç'):tag('değiştirilemez')));
-      })))),{id:'model-access',sub:`Kurulu CLI kataloğu · ${fmtDateTime(data.checkedAt)}`}),
-    section('Bu ayar ne zaman geçerli?',h('p',{class:'muted'},'Değişiklik yeni yönlendirme kararlarında hemen kullanılır. Başlamış sağlayıcı çağrıları kesilmez; başarısız çağrıların sonraki fallback seçimi kapalı modelleri atlar. Yeni keşfedilen destekli modeller varsayılan olarak kapalı gelir.'),{id:'model-effect'}));
+          h('div',{class:'row',style:{gap:'6px',flexWrap:'wrap'}},(m.effortOptions?.length||staleEffort)&&m.supported?h('label',{class:'muted'},'Effort ',h('select',{class:'input sm','data-revision':String(data.revision),'data-bind':`model-effort:${encodeURIComponent(`${m.provider}\n${m.model}`)}`,'aria-label':`${label} effort seviyesi`},h('option',{value:'',selected:!m.selectedEffort||staleEffort},'Otomatik'),staleEffort?h('option',{value:m.selectedEffort,disabled:true},`${m.selectedEffort} · eski tercih`):null,(m.effortOptions||[]).map(v=>h('option',{value:v,selected:m.selectedEffort===v},v)))):null,
+          m.supported?h('button',{type:'button',class:['btn','sm',!m.enabled&&'primary'],'data-act':'model-toggle','data-arg':encodeURIComponent(`${m.provider}\n${m.model}`),'data-enabled':String(m.enabled),'data-revision':String(data.revision),'aria-pressed':String(m.enabled)},m.enabled?'Yeni görevlerde kapat':'Yeni görevlerde aç'):tag('değiştirilemez')));
 }
 function general(ctx){
   const p=ctx.state.prefs;const seg=(act,cur,opts)=>h('div',{class:'seg',role:'group'},opts.map(([v,l])=>h('button',{type:'button','data-act':act,'data-arg':v,'aria-pressed':String(cur===v)},l)));

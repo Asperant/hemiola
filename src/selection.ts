@@ -1,7 +1,7 @@
 import {antigravityModelEligible,type Capability} from './claw/capability-check.js';
 /** Task-aware model/effort selection: classification -> requirements -> cheapest option whose capability is actually established. */
 export type Tier='economy'|'standard'|'strong';
-export type Effort='low'|'medium'|'high';
+export type Effort='low'|'medium'|'high'|'xhigh'|'max';
 export type TaskKind='mechanical'|'summarize'|'classify'|'code'|'debug'|'architecture'|'verify'|'research'|'plan';
 /** Substantive (non-size) signals that corroborate a high complexity rating. Each distinct signal is worth one point of escalation justification. */
 export type Evidence={points:number;signals:string[]};
@@ -26,9 +26,9 @@ export type Selections={selections:Selection[];required:{tier:Tier;effort:Effort
 export const modelKey=(provider:string,model:string)=>`${provider}:${model}`;
 
 const RANK:Record<Tier,number>={economy:1,standard:2,strong:3};
-const EFFORT_RANK:Record<Effort,number>={low:1,medium:2,high:3};
+const EFFORT_RANK:Record<Effort,number>={low:1,medium:2,high:3,xhigh:4,max:5};
 const TIER_COST:Record<Tier,number>={economy:1,standard:3,strong:8};
-const EFFORT_COST:Record<Effort,number>={low:1,medium:1.6,high:2.5};
+const EFFORT_COST:Record<Effort,number>={low:1,medium:1.6,high:2.5,xhigh:4,max:6};
 const UNCERTAINTY:Record<Confidence,number>={configured:1,'cli-metadata':1,estimated:1.1,unknown:1.5};
 const BASE:Record<TaskKind,number>={mechanical:1,classify:1,summarize:2,verify:2,research:3,code:3,plan:3,debug:4,architecture:5};
 const FLOOR:Partial<Record<TaskKind,number>>={architecture:4,debug:3};
@@ -142,7 +142,7 @@ export function describeModel(cap:Capability,model:string,overrides:Record<strin
  else if(/haiku|flash|luna|mini|nano|lite/i.test(model))tier={value:'economy',source:'ESTIMATE from model name',confidence:'estimated'};
  else if(/opus|astra|\bpro\b|ultra|-max/i.test(model))tier={value:'strong',source:'ESTIMATE from model name',confidence:'estimated'};
  else if(/sonnet|terra|\bsol\b|-sol|oss|medium/i.test(model))tier={value:'standard',source:'ESTIMATE from model name',confidence:'estimated'};
- const variant=/-(low|medium|high)$/.exec(model)?.[1] as Effort|undefined;
+ const variant=/-(low|medium|high|xhigh|max)$/.exec(model)?.[1] as Effort|undefined;
  let efforts:ModelCapability['efforts'];
  if(ov?.efforts)efforts={values:ov.efforts,control:variant?'model-id':cap.provider==='antigravity'?'none':'flag',source:'configuration',confidence:'configured'};
  else if(variant)efforts={values:[variant],control:'model-id',source:'effort level is part of the CLI model id',confidence:'cli-metadata'};
@@ -170,7 +170,8 @@ function buildOptions(cap:Capability,model:string,profile:TaskProfile,required:{
  const configuredEffort=ctx.modelEfforts?.[modelKey(cap.provider,model)];
  const preferred=configuredEffort&&cap.metadata?.[model]?.efforts?.includes(configuredEffort)?configuredEffort:null;
  const validPreferred=preferred&&cap.metadata?.[model]?.efforts?.includes(preferred)&&c.efforts.control==='flag'&&c.efforts.values.includes(preferred as Effort)?preferred as Effort:null;
- const efforts:(Effort|null)[]=validPreferred?[validPreferred]:declared??(c.efforts.control==='none'||noFlag||!c.efforts.values.length?[null]:c.efforts.values);
+ const available=c.efforts.values.filter(e=>EFFORT_RANK[e]<=EFFORT_RANK.high);
+ const efforts:(Effort|null)[]=validPreferred?[validPreferred]:declared??(c.efforts.control==='none'||noFlag||!available.length?[null]:available);
  const built:Option[]=efforts.map(effort=>{
   const uncertainty:string[]=[];
   // Name-derived tiers are estimates: they never qualify a model for standard/strong work unless the owner explicitly trusts them or declares the tier.

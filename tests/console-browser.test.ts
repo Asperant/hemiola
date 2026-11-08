@@ -330,6 +330,8 @@ test('settings: groups, human labels, Advanced holds the raw key; no raw editor;
 test('model Settings show installed CLI catalog and persist a safe new-task toggle without restart',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['completed']},{hash:'#/settings/models'});
  const body=await text(page);assert.match(body,/API kataloğunda bulunması/);assert.match(body,/sonnet/);assert.match(body,/gpt-6-luna/);assert.match(body,/adapter desteği yok/);
+ const grouped=page.locator('[data-model-group="gemini-3.8-flash"]');assert.equal(await grouped.count(),1,'Antigravity effort IDs appear as one human-facing model');assert.match(await grouped.innerText(),/3\/3 efor açık/);assert.equal(await grouped.locator('button[data-act="model-toggle"]').count(),3,'each exact effort remains independently configurable');
+ const medium=grouped.locator('button[data-act="model-toggle"][aria-label*="medium"]');assert.equal(await medium.count(),1);const mediumArg=await medium.getAttribute('data-arg');assert.ok(decodeURIComponent(mediumArg!).endsWith('\ngemini-3.8-flash-medium'),'group action preserves exact internal model ID');
  const button=page.locator('button[data-act="model-toggle"]').first();const before=await button.getAttribute('data-enabled');assert.ok(before==='true'||before==='false');
  await button.click();await page.waitForFunction((prior:string)=>{const b=document.querySelector('button[data-act="model-toggle"]');return !!b&&b.getAttribute('data-enabled')!==prior;},before,{timeout:8000});
  await go(page,f.base,'#/settings');await go(page,f.base,'#/settings/models');

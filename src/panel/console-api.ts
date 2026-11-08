@@ -80,8 +80,8 @@ export function createConsoleApi(d:ConsoleDeps){
   const saved=new Map(d.store.modelPreferences().map(m=>[`${m.provider}:${m.model}`,m]));
   const rows=caps.flatMap(c=>c.models.map(model=>{
    const pref=saved.get(`${c.provider}:${model}`)!;const supported=c.provider!=='antigravity'||antigravityModelEligible(model);
-   const described=describeModel(c,model,d.config().modelCapabilities);const suffix=/-(low|medium|high)$/.exec(model)?.[1];const exactEfforts=c.metadata?.[model]?.efforts??(suffix?[suffix]:[]);
-   const selectableEfforts=supported&&c.provider==='codex'?exactEfforts.filter(e=>['low','medium','high'].includes(e)):[];
+   const described=describeModel(c,model,d.config().modelCapabilities);const suffix=/-(low|medium|high|xhigh|max)$/.exec(model)?.[1];const exactEfforts=c.metadata?.[model]?.efforts??(suffix?[suffix]:[]);
+   const selectableEfforts=supported&&c.provider!=='antigravity'?exactEfforts.filter(e=>['low','medium','high','xhigh','max'].includes(e)):[];
    return {provider:c.provider,model,label:c.metadata?.[model]?.description??null,discovered:true,supported,enabled:!!pref?.enabled,efforts:supported?exactEfforts:[],effortOptions:selectableEfforts,selectedEffort:pref?.effort??null,effortControl:supported?(exactEfforts.length?'model-specific':'provider-default'):'none',effortSource:supported?(selectableEfforts.length?'installed CLI per-model reasoning metadata':suffix?'effort level encoded in model id':`per-model options unavailable; router uses ${described.efforts.source}`):'adapter does not support this model'};
   }));
   const current=new Set(rows.map(m=>`${m.provider}:${m.model}`));

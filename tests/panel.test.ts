@@ -64,22 +64,25 @@ test('panel rejects foreign Host headers, missing Origin/CSRF, bad content type 
 });
 
 test('model settings require the local CSRF session and persist enabled state; unsupported adapter models stay locked',async t=>{
- const listed=caps.map(c=>c.provider==='antigravity'?{...c,models:['gemini-3.8-flash-low','claude-sonnet-4-6'],metadata:{'claude-sonnet-4-6':{routing:'disabled' as const}}}:c.provider==='codex'?{...c,metadata:{supported:{efforts:['low','high']}}}:c);
+ const listed=caps.map(c=>c.provider==='antigravity'?{...c,models:['gemini-3.8-flash-low','claude-sonnet-4-6'],metadata:{'claude-sonnet-4-6':{routing:'disabled' as const}}}:c.provider==='codex'?{...c,metadata:{supported:{efforts:['low','high','xhigh','max']}}}:c);
  const f=await setup(t,{capabilities:async()=>listed});const s=await login(f.base);
  const before=await (await fetch(f.base+'/api/models',{headers:{cookie:s.cookie}})).json() as any;
  assert.equal(before.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').enabled,true);
- assert.deepEqual(before.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').effortOptions,['low','high']);
+ assert.deepEqual(before.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').effortOptions,['low','high','xhigh','max']);
  assert.equal(before.models.find((m:any)=>m.model==='claude-sonnet-4-6').supported,false);
  assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'supported',enabled:false,revision:before.revision},{'x-csrf-token':'wrong'})).status,403);
  assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'missing',enabled:true,revision:before.revision})).status,409);
  assert.equal((await post(f.base,'/api/models',s,{provider:'antigravity',model:'claude-sonnet-4-6',enabled:true,revision:before.revision})).status,409);
  const changed=await post(f.base,'/api/models',s,{provider:'codex',model:'supported',enabled:false,revision:before.revision});assert.equal(changed.status,200);const changedData=await changed.json() as any;assert.equal(changedData.revision,before.revision+1);
  assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'supported',effort:'medium',revision:changedData.revision})).status,409,'effort is allowlisted from exact CLI model metadata');
- assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'supported',effort:'high',revision:changedData.revision})).status,200);
+ const high=await post(f.base,'/api/models',s,{provider:'codex',model:'supported',effort:'high',revision:changedData.revision});assert.equal(high.status,200);const highData=await high.json() as any;
+ const xhigh=await post(f.base,'/api/models',s,{provider:'codex',model:'supported',effort:'xhigh',revision:highData.revision});assert.equal(xhigh.status,200);const xhighData=await xhigh.json() as any;
+ assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'supported',effort:'max',revision:xhighData.revision})).status,200);
+ assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'supported',effort:'ultra',revision:xhighData.revision+1})).status,409,'unsupported ultra is never exposed');
  assert.equal((await post(f.base,'/api/models',s,{provider:'codex',model:'supported',enabled:true,revision:before.revision})).status,409,'stale settings edits are rejected instead of overwriting newer state');
  const after=await (await fetch(f.base+'/api/models',{headers:{cookie:s.cookie}})).json() as any;
  assert.equal(after.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').enabled,false);
- assert.equal(after.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').selectedEffort,'high');
+ assert.equal(after.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').selectedEffort,'max');
 });
 
 test('provider preferences require session and revision, can only restrict config, and are audited atomically',async t=>{

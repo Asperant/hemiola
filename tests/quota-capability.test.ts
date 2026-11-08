@@ -19,7 +19,7 @@ import type {Provider,Snapshot} from '../src/quota/cclimits-adapter.js';
 
 // ---------- fixtures: mock / fault injection only ----------
 const codexDesc:Record<string,string>={'gpt-6.1-sol':'Latest workhorse model for coding and everyday work.','gpt-6-astra':'Frontier intelligence for the most demanding work.','gpt-6-luna':'Fast and affordable model for easier tasks.'};
-const codex:Capability={provider:'codex',available:true,version:'t',fullAccess:true,health:'healthy',efforts:['low','medium','high'],models:Object.keys(codexDesc),metadata:Object.fromEntries(Object.entries(codexDesc).map(([m,d])=>[m,{description:d,efforts:['low','medium','high']}]))};
+const codex:Capability={provider:'codex',available:true,version:'t',fullAccess:true,health:'healthy',efforts:['low','medium','high','xhigh','max'],models:Object.keys(codexDesc),metadata:Object.fromEntries(Object.entries(codexDesc).map(([m,d])=>[m,{description:d,efforts:['low','medium','high','xhigh','max']}]))};
 const claude:Capability={provider:'claude',available:true,version:'t',fullAccess:true,health:'healthy',efforts:['low','medium','high'],models:['sonnet','opus']};
 const LABELS:Record<string,string>={'gemini-3.8-flash-high':'Gemini 3.8 Flash (High)','gemini-3.8-flash-medium':'Gemini 3.8 Flash (Medium)','gemini-3.8-flash-low':'Gemini 3.8 Flash (Low)','claude-sonnet-4-6':'Claude Sonnet 4.6 (Thinking)','claude-opus-4-6-thinking':'Claude Opus 4.6 (Thinking)','gpt-oss-120b-medium':'GPT-OSS 120B (Medium)'};
 const agy:Capability={provider:'antigravity',available:true,version:'t',fullAccess:true,health:'healthy',efforts:[],models:Object.keys(LABELS),metadata:Object.fromEntries(Object.entries(LABELS).map(([m,l])=>[m,{description:l}]))};
@@ -116,6 +116,13 @@ function harness(t:any,o:{caps?:Capability[];quota:()=>Snapshot[];nodes?:any[];c
  return {dir,cwd,data,store,calls,coordinator,reader};
 }
 const ev=(h:H,id:string,type:string)=>h.store.events(id).filter((e:any)=>e.type===type).map((e:any)=>JSON.parse(e.payload));
+
+test('xhigh/max can be selected explicitly but automatic routing stays at high or below',()=>{
+ const profile=classifyTask('Rename the variable foo to bar');const key='codex:gpt-6.1-sol';
+ const automatic=selectOptions(codex,profile);assert.ok(automatic.selections.every(x=>!['xhigh','max'].includes(x.option.effort||'')));
+ const explicit=selectOption(codex,profile,{requestedModel:'gpt-6.1-sol',modelEfforts:{[key]:'xhigh'}});
+ assert.equal(explicit?.option.effort,'xhigh');assert.equal(explicit?.option.sendEffort,'xhigh');
+});
 
 test('coordinator: exhausted weekly quota sends work to another provider whose windows are all current and sufficient',async t=>{
  const h=harness(t,{quota:()=>[...pq('claude',{five:95,week:0}),...pq('codex',{five:80,week:60})]});
