@@ -86,7 +86,7 @@ export function createConsoleApi(d:ConsoleDeps){
   }));
   const current=new Set(rows.map(m=>`${m.provider}:${m.model}`));
   for(const m of d.store.modelPreferences())if(!current.has(`${m.provider}:${m.model}`))rows.push({provider:m.provider as Provider,model:m.model,label:null,discovered:false,supported:false,enabled:false,efforts:[],effortOptions:[],selectedEffort:null,effortControl:'none',effortSource:'not currently listed by the installed CLI'});
-  return {checkedAt:d.now(),source:'installed CLI discovery',providers:caps.map(c=>({provider:c.provider,version:c.version,available:c.available,health:c.health})),models:rows};
+  return {checkedAt:d.now(),revision:d.store.settingsRevision(),source:'installed CLI discovery',providers:caps.map(c=>({provider:c.provider,version:c.version,available:c.available,health:c.health})),models:rows};
  }
 
  function attentionNow(){
@@ -114,7 +114,7 @@ export function createConsoleApi(d:ConsoleDeps){
   const em=/^\/api\/events\/(\d{1,12})$/.exec(path);if(em){const e=eventDetail(d.store,Number(em[1]));if(!e)throw new ControlError('Olay bulunamadı.',404);return e;}
   if(path==='/api/security')return security();
   if(path==='/api/settings')return settings();
-  if(path==='/api/task-defaults')return {values:d.store.taskDefaults(),appliesTo:'new tasks submitted from the panel'};
+  if(path==='/api/task-defaults')return {values:d.store.taskDefaults(),revision:d.store.settingsRevision(),appliesTo:'new tasks submitted from the panel'};
   if(path==='/api/system')return system();
   if(path==='/api/attention')return {now,items:attentionNow()};
   if(path==='/api/providers')return {now,items:await providers()};

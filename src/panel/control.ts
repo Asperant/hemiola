@@ -19,7 +19,7 @@ export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;prior
  let cwd:string;try{cwd=realpathSync(input.cwd);if(!statSync(cwd).isDirectory())throw new Error();}catch{throw new ControlError('Proje dizini bulunamadı veya klasör değil.',400);}
  if(cwd==='/'||!existsSync(cwd))throw new ControlError('Kök dizin proje olarak kullanılamaz.',400);
  const priority=Number.isInteger(input.priority)?Math.max(0,Math.min(100,input.priority as number)):0;
- let policy;const savedDefaults=store.taskDefaults();
+ let policy;const settingsSnapshot=store.settingsSnapshot();const savedDefaults=settingsSnapshot.taskDefaults;
  if(Object.keys(savedDefaults).length){
   const supplied=parseTaskPolicy(input.policy);if(!supplied.ok)throw new ControlError('Geçersiz görev politikası: '+supplied.errors.join('; '),400);
   const requested={...supplied.policy};const mergedBudget={...supplied.policy.budget};
@@ -40,7 +40,7 @@ export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;prior
   const merged=parseTaskPolicy(requested);
   if(!merged.ok)throw new ControlError('Görev varsayılanları geçersiz: '+merged.errors.join('; '),409);policy=merged.policy;
  }else if(input.policy!==undefined&&input.policy!==null){const r=parseTaskPolicy(input.policy);if(!r.ok)throw new ControlError('Geçersiz görev politikası: '+r.errors.join('; '),400);policy=r.policy;}
- const id=store.submit(prompt,cwd,priority,policy);store.event(id,'submitted_via_panel',{});return {id,status:'READY',cwd,...(policy?{policy}:{}),...(budgetAdviceFor(policy)?{budgetAdvice:budgetAdviceFor(policy)}:{})};
+ const id=store.submit(prompt,cwd,priority,policy,{revision:settingsSnapshot.revision,capturedAt:Date.now(),taskDefaults:savedDefaults});store.event(id,'submitted_via_panel',{settingsRevision:settingsSnapshot.revision});return {id,status:'READY',cwd,settingsRevision:settingsSnapshot.revision,...(policy?{policy}:{}),...(budgetAdviceFor(policy)?{budgetAdvice:budgetAdviceFor(policy)}:{})};
 }
 
 /** Pause/cancel of a running task is only a request: the coordinator applies it after the in-flight model call. */

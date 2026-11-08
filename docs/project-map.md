@@ -10,7 +10,7 @@ Personal Linux CLI/service orchestration using pinned Claw 7.12.0 sessions, Clau
 | --- | --- | --- |
 | Planning/routing | `src/planner.ts`, `src/router.ts`, `src/scheduler.ts` | Plan validation, provider/model/effort fallback, dependency/priority/write-scope scheduling |
 | Providers | `src/claw/claw-client.ts`, `provider-worker.ts`, `capability-check.ts`, `scripts/codex-session` | Actual cwd, Claw SDK sessions, bounded child processes, installed CLI capability discovery |
-| Persistence | `src/queue/task-store.ts`, `src/execution/checkpoints.ts` | Tasks, append-only events, checkpoints, usage and update receipts |
+| Persistence | `src/queue/task-store.ts`, `src/execution/checkpoints.ts` | Tasks, append-only events, checkpoints, usage/update receipts, durable model/workspace/task defaults and revisioned settings |
 | Quota/resources | `src/quota/cclimits-adapter.ts`, `usage-ledger.ts`, `src/resources/resource-monitor.ts` | Observed quota freshness/windows, separate estimates, CPU/RAM capacity |
 | Shared writes/Git | `src/execution/file-locks.ts`, `git-manager.ts`, `verifier.ts` | Cooperative locks, preexisting user changes, task diff/commit/rollback, independent command execution |
 | Handoff/memory | `src/handoff/`, `src/memory/` | Text/artifact handoffs, project memory and verified reusable knowledge |
@@ -31,5 +31,7 @@ Provider permission/session changes require real CLI/source verification and a h
 `reports/evidence/real-providers.json` records real calls for all three providers. `e2e-results.json` records two separate project directories with exact output, correct cwd, passing checks and local commits. `mcp-browser.json` records actual browser navigation and 78 Claw MCP tools. `service-recovery.json` records actual SIGKILL restart and task recovery; physical reboot was not performed.
 
 Project-specific architecture, risks and scenarios belong in these `docs/` files. A reusable lesson worth proposing to project memory is to keep fault-injection evidence separate from real provider evidence and distinguish unknown quota from exhaustion. No project memory files were modified.
+
+Panel-created tasks retain the settings revision and task-default values applied at submission in `payload.settingsSnapshot`. Model enablement remains live at each new routing decision so a newly disabled model is excluded from fallback; already-started provider calls are allowed to finish. Settings writes use a persisted optimistic revision and append their audit event in the same SQLite transaction.
 
 Stable boot: the systemd unit runs `~/.local/lib/ai-orchestrator/launcher.mjs` from that stable directory; standalone `boot-recovery.mjs` restores a missing source before loading the app. Default configPath is included in update backups. Real `model-capabilities.json` verifies discovered model/effort routing for all three providers. Shared-repository manifests audit safe out-of-scope writes for final Git diff review; claims remain cooperative ownership/scheduling metadata. Protected paths, credentials, traversal and `.git` control files remain fail-closed.

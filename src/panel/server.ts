@@ -94,8 +94,8 @@ export function createPanel(opts:PanelOptions){
     return send(res,201,{root:project.root,name:project.root.split('/').filter(Boolean).at(-1)||project.root,isGit:project.isGit});
    }
   if(path==='/api/task-defaults'){
-   const b=await body(req);const allowed=['maxActiveAgents','allowedProviders','budget'];
-   if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!allowed.includes(k)))throw new ControlError('Görev varsayılanları geçersiz.',400);
+   const b=await body(req);const allowed=['revision','maxActiveAgents','allowedProviders','budget'];
+   if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!allowed.includes(k))||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Ayar revizyonu eksik veya görev varsayılanları geçersiz; ekranı yenileyin.',400);
    const candidate:Record<string,unknown>={};
    if('maxActiveAgents'in b&&b.maxActiveAgents!==null)candidate.maxActiveAgents=b.maxActiveAgents;
    if('allowedProviders'in b&&b.allowedProviders!==null)candidate.allowedProviders=b.allowedProviders;
@@ -105,20 +105,21 @@ export function createPanel(opts:PanelOptions){
     if(Object.keys(budget).length)candidate.budget=budget;
    }
    const checked=parseTaskPolicy(candidate);if(!checked.ok)throw new ControlError('Görev varsayılanları geçersiz: '+checked.errors.join('; '),400);
-   store.setTaskDefaults(candidate);store.event('settings','task_defaults_changed',{keys:Object.keys(candidate),source:'local-panel'});
-   return send(res,200,{values:candidate,appliesTo:'new tasks submitted from the panel',activeTasksChanged:false});
+   const revision=store.updateTaskDefaults(candidate,b.revision);if(revision===null)throw new ControlError('Ayarlar başka bir ekranda değişti; güncel değerleri yükleyip yeniden deneyin.',409,'settings_conflict');
+   return send(res,200,{values:candidate,revision,appliesTo:'new tasks submitted from the panel',activeTasksChanged:false});
   }
    if(path==='/api/tasks'){const b=await body(req);return send(res,201,createTask(store,b));}
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
    if(path==='/api/models'){
-    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['provider','model','enabled','effort'].includes(k)))throw new ControlError('Geçersiz model ayarı.',400);
-    if(!['claude','codex','antigravity'].includes(b.provider)||typeof b.model!=='string'||b.model.length<1||b.model.length>120||('enabled'in b&&typeof b.enabled!=='boolean')||('effort'in b&&b.effort!==null&&typeof b.effort!=='string'))throw new ControlError('Sağlayıcı, model ve geçerli model ayarı gerekli.',400);
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['provider','model','enabled','effort','revision'].includes(k))||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Ayar revizyonu eksik veya model ayarı geçersiz; ekranı yenileyin.',400);
+    if(!['claude','codex','antigravity'].includes(b.provider)||typeof b.model!=='string'||b.model.length<1||b.model.length>120||('enabled'in b&&typeof b.enabled!=='boolean')||('effort'in b&&b.effort!==null&&typeof b.effort!=='string')||(!('enabled'in b)&&!('effort'in b)))throw new ControlError('Sağlayıcı, model ve geçerli model ayarı gerekli.',400);
     const current=await caps();const cap=current.find(c=>c.provider===b.provider);if(!cap||!cap.models.includes(b.model))throw new ControlError('Model kurulu sağlayıcının güncel listesinde yok; ayar uygulanmadı.',409);
     const supported=b.provider!=='antigravity'||/^gemini-/i.test(b.model);if(!supported)throw new ControlError('Bu model kurulu CLI’da listeleniyor ancak orkestratör adaptörü henüz desteklemiyor.',409);
-    if('effort'in b){const supportedEfforts=cap.metadata?.[b.model]?.efforts??[];if(b.effort!==null&&(!supportedEfforts.includes(b.effort)||!['low','medium','high'].includes(b.effort)))throw new ControlError('Bu effort seviyesi kurulu CLI’ın bu model için bildirdiği seçeneklerde yok.',409);if(!store.setModelEffort(b.provider,b.model,b.effort))throw new ControlError('Model kaydı güncelliğini yitirdi; listeyi yenileyin.',409);}
-    if('enabled'in b&&!store.setModelEnabled(b.provider,b.model,b.enabled))throw new ControlError('Model kaydı güncelliğini yitirdi; listeyi yenileyin.',409);
-    store.event('settings','model_preference_changed',{provider:b.provider,model:b.model,...('enabled'in b?{enabled:b.enabled}:{}),...('effort'in b?{effort:b.effort}:{}),source:'local-panel'});
-    return send(res,200,{provider:b.provider,model:b.model,...('enabled'in b?{enabled:b.enabled}:{}),...('effort'in b?{effort:b.effort}:{}),appliesTo:'new routing decisions; active provider calls continue'});
+    if('effort'in b){const supportedEfforts=cap.metadata?.[b.model]?.efforts??[];if(b.effort!==null&&(!supportedEfforts.includes(b.effort)||!['low','medium','high'].includes(b.effort)))throw new ControlError('Bu effort seviyesi kurulu CLI’ın bu model için bildirdiği seçeneklerde yok.',409);}
+    const changed=store.updateModelPreference(b.provider,b.model,{...('enabled'in b?{enabled:b.enabled}:{}),...('effort'in b?{effort:b.effort}:{})},b.revision);
+    if(changed.status==='conflict')throw new ControlError('Ayarlar başka bir ekranda değişti; güncel değerleri yükleyip yeniden deneyin.',409,'settings_conflict');
+    if(changed.status==='missing')throw new ControlError('Model kaydı güncelliğini yitirdi; listeyi yenileyin.',409);
+    return send(res,200,{provider:b.provider,model:b.model,revision:changed.revision,...('enabled'in b?{enabled:b.enabled}:{}),...('effort'in b?{effort:b.effort}:{}),appliesTo:'new routing decisions; active provider calls continue'});
    }
    const m=/^\/api\/tasks\/([0-9a-f-]{36})\/(pause|resume|cancel|retry)$/.exec(path);
    if(m){const b=await body(req);return send(res,200,controlTask(store,m[1]!,m[2]!,{expectStatus:typeof b?.expectStatus==='string'?b.expectStatus:undefined,ack:{cleanup:b?.ack?.cleanup===true,reconcile:b?.ack?.reconcile===true},config}));}

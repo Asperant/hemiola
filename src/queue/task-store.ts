@@ -4,7 +4,7 @@ import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {redact} from '../security.js';
 export type Task={id:string;prompt:string;cwd:string;status:string;priority:number;payload:string;next_at:number;created_at:number;updated_at:number};
-export const SCHEMA_VERSION=7;
+export const SCHEMA_VERSION=8;
 export class Store {
  db:Database.Database;
  constructor(file:string){mkdirSync(dirname(file),{recursive:true,mode:0o700});this.db=new Database(file);chmodSync(file,0o600);this.db.pragma('journal_mode = WAL');this.db.pragma('busy_timeout = 5000');this.db.pragma('foreign_keys = ON');
@@ -28,6 +28,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS model_catalog_state(id INTEGER PRIMARY KEY CHECK(id=1),initialized INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS workspaces(root TEXT PRIMARY KEY,is_git INTEGER NOT NULL,added_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS task_defaults(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL,updated_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS settings_revision(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS quota_reservations(id INTEGER PRIMARY KEY,instance TEXT,task_id TEXT,provider TEXT,scope TEXT,five REAL,weekly REAL,status TEXT,created_at INTEGER,closed_at INTEGER);
  CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);`);
   this.migrate();
@@ -53,6 +54,7 @@ export class Store {
   *  5 model_catalog_state : records even an empty first discovery so later arrivals default off.
   *  6 workspaces : locally registered project folders for onboarding and task creation.
   *  7 task_defaults : validated defaults for new tasks submitted from the local panel.
+  *  8 settings_revision : optimistic concurrency token for operator-editable settings.
   */
  private versioned(){
   const record=this.db.prepare('INSERT OR IGNORE INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)');
@@ -64,6 +66,7 @@ export class Store {
    record.run(5,'model_catalog_state',Date.now());
    record.run(6,'workspaces',Date.now());
    record.run(7,'task_defaults',Date.now());
+   this.db.prepare('INSERT OR IGNORE INTO settings_revision(id,revision) VALUES(1,0)').run();record.run(8,'settings_revision',Date.now());
    const cur=Number(this.db.pragma('user_version',{simple:true}));if(cur<SCHEMA_VERSION)this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
   }).immediate();// serialised: the worker and the panel may open (and migrate) the same database at the same moment
  }
@@ -122,8 +125,25 @@ export class Store {
  workspaces(){return this.db.prepare('SELECT root,is_git,added_at FROM workspaces ORDER BY added_at,root').all() as {root:string;is_git:number;added_at:number}[];}
  taskDefaults():Record<string,unknown>{const r=this.db.prepare('SELECT payload FROM task_defaults WHERE id=1').get() as {payload:string}|undefined;try{return r?JSON.parse(r.payload):{};}catch{return {};}}
  setTaskDefaults(payload:Record<string,unknown>){this.db.prepare('INSERT INTO task_defaults(id,payload,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at').run(JSON.stringify(payload),Date.now());}
+ settingsRevision(){return Number((this.db.prepare('SELECT revision FROM settings_revision WHERE id=1').get() as {revision:number}|undefined)?.revision??0);}
+ settingsSnapshot(){return this.db.transaction(()=>({revision:this.settingsRevision(),taskDefaults:this.taskDefaults()}))();}
+ updateTaskDefaults(payload:Record<string,unknown>,expectedRevision:number){return this.db.transaction(()=>{
+  const revision=this.settingsRevision();if(revision!==expectedRevision)return null;
+  this.setTaskDefaults(payload);const next=revision+1;this.db.prepare('UPDATE settings_revision SET revision=? WHERE id=1').run(next);
+  this.event('settings','task_defaults_changed',{keys:Object.keys(payload),revision:next,source:'local-panel'});return next;
+ }).immediate();}
+ updateModelPreference(provider:string,model:string,patch:{enabled?:boolean;effort?:string|null},expectedRevision:number){return this.db.transaction(()=>{
+  const revision=this.settingsRevision();if(revision!==expectedRevision)return {status:'conflict' as const};
+  const row=this.db.prepare('SELECT supported FROM model_preferences WHERE provider=? AND model=?').get(provider,model) as {supported:number}|undefined;
+  if(!row||!row.supported)return {status:'missing' as const};
+  if(patch.enabled!==undefined)this.db.prepare('UPDATE model_preferences SET enabled=?,last_seen=? WHERE provider=? AND model=? AND supported=1').run(patch.enabled?1:0,Date.now(),provider,model);
+  if(patch.effort!==undefined)this.db.prepare('UPDATE model_preferences SET effort=?,last_seen=? WHERE provider=? AND model=? AND supported=1').run(patch.effort,Date.now(),provider,model);
+  const next=revision+1;this.db.prepare('UPDATE settings_revision SET revision=? WHERE id=1').run(next);
+  this.event('settings','model_preference_changed',{provider,model,...(patch.enabled!==undefined?{enabled:patch.enabled}:{}),...(patch.effort!==undefined?{effort:patch.effort}:{}),revision:next,source:'local-panel'});
+  return {status:'ok' as const,revision:next};
+ }).immediate();}
  /** `policy` = an already VALIDATED task policy (see policy.ts parseTaskPolicy); it is stored in the payload and resolved against the global configuration at run time. */
- submit(prompt:string,cwd:string,priority=0,policy?:unknown){const id=randomUUID();const now=Date.now();this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,policy===undefined?'{}':JSON.stringify({policy}),now,now);this.event(id,'submitted',policy===undefined?{cwd}:{cwd,policy:true});return id;}
+ submit(prompt:string,cwd:string,priority=0,policy?:unknown,settingsSnapshot?:unknown){const id=randomUUID();const now=Date.now();const payload={...(policy===undefined?{}:{policy}),...(settingsSnapshot===undefined?{}:{settingsSnapshot})};this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,JSON.stringify(payload),now,now);this.event(id,'submitted',policy===undefined?{cwd}:{cwd,policy:true,...(settingsSnapshot?{settingsRevision:(settingsSnapshot as any).revision}:{})});return id;}
  get(id:string){return this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Task|undefined;}
  tasks(){return this.db.prepare('SELECT * FROM tasks ORDER BY priority DESC,created_at').all() as Task[];}
  patch(id:string,status:string,payload:unknown,nextAt=0){this.db.transaction(()=>{if(['COMPLETED','FAILED','BLOCKED','CANCELLED','PAUSED'].includes(status))this.db.prepare('DELETE FROM task_controls WHERE task_id=?').run(id);this.db.prepare('UPDATE tasks SET status=?,payload=?,next_at=?,updated_at=? WHERE id=?').run(status,redact(JSON.stringify(payload)),nextAt,Date.now(),id);this.event(id,status,{nextAt});})();}

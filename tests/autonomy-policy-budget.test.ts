@@ -58,7 +58,7 @@ test('P4 submission: the policy is stored in the payload; legacy submissions are
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-api-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const ok=createTask(s,{prompt:'do the work',cwd:dir,policy:{budget:{calls:7}}});assert.equal(JSON.parse(s.get(ok.id)!.payload).policy.budget.calls,7);
  assert.throws(()=>createTask(s,{prompt:'do the work',cwd:dir,policy:{budget:{calls:1}}}),(e:any)=>e instanceof ControlError&&e.status===400);
- const plain=createTask(s,{prompt:'do the work',cwd:dir});assert.deepEqual(JSON.parse(s.get(plain.id)!.payload),{});
+ const plain=createTask(s,{prompt:'do the work',cwd:dir});const snapshot=JSON.parse(s.get(plain.id)!.payload).settingsSnapshot;assert.equal(snapshot.revision,0);assert.deepEqual(snapshot.taskDefaults,{});assert.ok(snapshot.capturedAt>0);
 });
 
 // ---------------------------------------------------------------- hard budgets, unit level
