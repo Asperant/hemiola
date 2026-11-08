@@ -10,7 +10,7 @@ import {link} from '../core/router.js';
 
 const miniWin=(w,now)=>{const unk=w.remaining==null||w.state==='unknown';const tone=quotaTone(w);
   return h('div',{class:'mq','data-k':w.window},h('span',{class:'muted'},windowTitle(w.window)),h('div',{class:['bar',tone==='ok'?'':tone==='unk'?'unk':tone,w.state==='stale'&&'stale'],role:'progressbar','aria-valuemin':0,'aria-valuemax':100,'aria-valuenow':unk?null:Math.round(w.remaining),'aria-label':windowTitle(w.window)},unk?null:h('i',{style:{width:Math.max(0,Math.min(100,w.remaining))+'%'}})),h('b',{'data-live':'1'},unk?'bilinmiyor':fmtPct(w.remaining,w.remaining%1?1:0)),w.state==='stale'?toneBadge('warn','eski','clock'):null);};
-const statusBadges=p=>[p.policy.enabled?(()=>{const c=capacityStatus(p.capacity.status);return toneBadge(c.tone,c.label,c.tone==='ok'?'check':c.tone==='bad'?'x':'alert');})():toneBadge('unk','Kapalı (yapılandırma)','x'),p.auth.state==='auth_required'?toneBadge('bad','Oturum gerekli','lock'):null];
+const statusBadges=p=>[p.policy.enabled?(p.routing?.supportedModels===0?toneBadge('warn','Desteklenen model yok','alert'):p.routing?.enabledModels===0?toneBadge('warn','Model seçilmedi','alert'):(()=>{const c=capacityStatus(p.capacity.status);return toneBadge(c.tone,c.label==='Hazır'?'Kapasite uygun':c.label,c.tone==='ok'?'check':c.tone==='bad'?'x':'alert');})()):toneBadge('unk','Kapalı (yapılandırma)','x'),p.auth.state==='auth_required'?toneBadge('bad','Oturum gerekli','lock'):null];
 
 export const providersList={
   title:()=>'Providers',crumbs:()=>[{label:'Providers'}],live:true,

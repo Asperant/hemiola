@@ -138,6 +138,14 @@ test('providers: one entity with availability, policy, capacity, quota, stats, m
  const us=(await get(f.base,s,'/api/usage/series?provider=codex&bucket=3600000')).body;const est=us.series.reduce((a:any,x:any)=>({i:a.i+(x.estimatedInput??0),c:a.c+x.estimatedCalls}),{i:0,c:0});assert.equal(est.c,1,'an estimate is counted only for calls WITHOUT a provider report');assert.equal(est.i,100,'only c-u2 (no provider report) contributes its chars/4 estimate');const tot=us.series.reduce((a:any,x:any)=>({c:a.c+x.calls,r:a.r+x.reportedCalls,u:a.u+x.unknownCalls}),{c:0,r:0,u:0});assert.ok(tot.c>=tot.r&&tot.u===tot.c-tot.r);
 });
 
+test('provider readiness never reads as ready when every supported model is disabled',async t=>{
+ const f=await startFixture({tasks:[]});t.after(()=>f.close());const s=await login(f.base);
+ await get(f.base,s,'/api/providers');const models=f.store.modelPreferences().filter(m=>m.provider==='antigravity'&&m.supported);
+ assert.ok(models.length>0);for(const m of models)f.store.setModelEnabled(m.provider,m.model,false);
+ const provider=(await get(f.base,s,'/api/providers')).body.items.find((p:any)=>p.provider==='antigravity');
+ assert.equal(provider.routing.supportedModels,models.length);assert.equal(provider.routing.enabledModels,0);assert.equal(provider.routing.ready,false);
+});
+
 test('system: worker/panel/build/db/maintenance/queue; the heartbeat probe value ready=64 is never reported as a queue length; stale thresholds agree',async t=>{
  const f=await startFixture({tasks:['completed','parallel']});t.after(()=>f.close());const s=await login(f.base);
  const sys=(await get(f.base,s,'/api/system')).body;
