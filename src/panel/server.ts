@@ -110,6 +110,7 @@ export function createPanel(opts:PanelOptions){
   }
    if(path==='/api/tasks'){const b=await body(req);return send(res,201,createTask(store,b));}
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
+   if(path==='/api/settings/config'){const b=await body(req);return send(res,200,await admin.applySetting(b));}
    const providerSetting=/^\/api\/providers\/(claude|codex|antigravity)\/preferences$/.exec(path);
    if(providerSetting){const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['enabled','revision'].includes(k))||typeof b.enabled!=='boolean'||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Sağlayıcı tercihi veya ayar revizyonu geçersiz.',400);
     const provider=providerSetting[1]!;const cfg=fresh().value;const canEnable=cfg.providers.includes(provider as any)&&cfg.providerPolicy[provider as 'claude']?.enabled!==false;

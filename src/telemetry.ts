@@ -13,6 +13,18 @@ export function effectiveConfigView(c:Config){
   schedulerMode:c.schedulerMode,adaptiveMaxAgents:c.adaptiveMaxAgents??null,maxAgents:c.maxAgents,providerConcurrency:c.providerConcurrency,providers:c.providers,providerPolicy:c.providerPolicy,
   quotaStopPercent:c.quotaStopPercent,quotaStaleMs:c.quotaStaleMs,requireKnownQuota:c.requireKnownQuota,quotaEstimatePercent:c.quotaEstimatePercent,quotaRequireWeekly:c.quotaRequireWeekly,quotaWeeklyStopPercent:c.quotaWeeklyStopPercent,quotaWeeklyEstimatePercent:c.quotaWeeklyEstimatePercent,
   taskMaxProviderCalls:c.taskMaxProviderCalls,autoUpdate:c.autoUpdate,
+  minFreeMemoryMb:c.minFreeMemoryMb,agentMemoryMb:c.agentMemoryMb,maxCpuRatio:c.maxCpuRatio,
+  adaptiveAgentCpuCores:c.adaptiveAgentCpuCores,adaptiveMaxNodes:c.adaptiveMaxNodes,adaptiveMaxExpansions:c.adaptiveMaxExpansions,adaptiveMaxExpansionNodes:c.adaptiveMaxExpansionNodes,
+  adaptiveMaxPhases:c.adaptiveMaxPhases??null,adaptiveStarvationMs:c.adaptiveStarvationMs,adaptiveOptimizePlan:c.adaptiveOptimizePlan,adaptiveStrictPlan:c.adaptiveStrictPlan,
+  nodeSizing:c.nodeSizing,nodeFragmentMerge:c.nodeFragmentMerge,pollMs:c.pollMs,stopPollMs:c.stopPollMs,
+  providerWaitMs:c.providerWaitMs,adaptiveProviderCooldownMs:c.adaptiveProviderCooldownMs,adaptiveProviderRecoveryMs:c.adaptiveProviderRecoveryMs,
+  planningTimeoutMs:c.planningTimeoutMs,providerTimeoutMs:c.providerTimeoutMs,maxRetries:c.maxRetries,adaptiveTaskBudgetMs:c.adaptiveTaskBudgetMs,adaptiveTaskTokenBudget:c.adaptiveTaskTokenBudget,
+  planningMaxAttempts:c.planningMaxAttempts,planRepairMax:c.planRepairMax,planRefineMax:c.planRefineMax,maxTaskResumes:c.maxTaskResumes,nodeRepairRounds:c.nodeRepairRounds,
+  repairWaveDepth:c.repairWaveDepth,taskRepairRounds:c.taskRepairRounds,maxNodeResumes:c.maxNodeResumes,autoResumeInterrupted:c.autoResumeInterrupted,
+  writerNodeTimeoutMs:c.writerNodeTimeoutMs,nodeTimeoutCeilingMs:c.nodeTimeoutCeilingMs,nodeProgressQuietMs:c.nodeProgressQuietMs,
+  planningStagedPromptChars:c.planningStagedPromptChars,planningStagedFiles:c.planningStagedFiles,fingerprintMaxBytes:c.fingerprintMaxBytes,fingerprintMaxFiles:c.fingerprintMaxFiles,
+  updateIntervalMs:c.updateIntervalMs,verificationRepairScope:c.verificationRepairScope,verificationTimeoutMs:c.verificationTimeoutMs,
+  quotaTtlMs:c.quotaTtlMs,quotaMinReadMs:c.quotaMinReadMs,quotaRetries:c.quotaRetries,quotaPostCallMinMs:c.quotaPostCallMinMs,
  };
 }
 export type ProbeView={available:boolean;version:string|null;executable:string|null;readOnlyEnforced:boolean|null;reason:string|null;at:number};

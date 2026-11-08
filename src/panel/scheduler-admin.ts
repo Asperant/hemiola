@@ -2,6 +2,7 @@ import {readFileSync,writeFileSync,renameSync,openSync,fsyncSync,closeSync,exist
 import {dirname,join} from 'node:path';
 import {execFile} from 'node:child_process';
 import {schema} from '../../config/schema.js';
+import type {Config} from '../../config/schema.js';
 import type {Store} from '../queue/task-store.js';
 import {withMaintenance} from '../updates/maintenance.js';
 import {ControlError} from './control.js';
@@ -29,6 +30,10 @@ const UNIT='ai-orchestrator.service';
 export const defaultRestart=()=>new Promise<void>((resolve,reject)=>{execFile('systemctl',['--user','restart',UNIT],{timeout:30000},err=>err?reject(new Error('systemctl restart başarısız: '+String(err.message).slice(0,200))):resolve());});
 const ACTIVE=['RUNNING','RECOVERING'];
 const FINISHED=['COMPLETED','FAILED','CANCELLED'];
+const PANEL_EDITABLE_KEYS=new Set([
+ 'maxAgents','providerConcurrency','minFreeMemoryMb','agentMemoryMb','maxCpuRatio','adaptiveAgentCpuCores','adaptiveMaxNodes','adaptiveMaxExpansions','adaptiveMaxExpansionNodes','adaptiveStarvationMs','adaptiveOptimizePlan','adaptiveStrictPlan','nodeSizing','nodeFragmentMerge','pollMs','stopPollMs',
+ 'providerWaitMs','adaptiveProviderCooldownMs','adaptiveProviderRecoveryMs','planningTimeoutMs','providerTimeoutMs','quotaTtlMs','quotaMinReadMs','quotaRetries','quotaPostCallMinMs','maxRetries','taskMaxProviderCalls','adaptiveTaskBudgetMs','adaptiveTaskTokenBudget','planningMaxAttempts','planRepairMax','planRefineMax','maxTaskResumes','nodeRepairRounds','repairWaveDepth','taskRepairRounds','maxNodeResumes','autoResumeInterrupted','writerNodeTimeoutMs','nodeTimeoutCeilingMs','nodeProgressQuietMs','planningStagedPromptChars','planningStagedFiles','fingerprintMaxBytes','fingerprintMaxFiles','verificationRepairScope','verificationTimeoutMs','updateIntervalMs','autoUpdate',
+]);
 
 function readRaw(path:string):Record<string,unknown>{if(!existsSync(path))return {};const v=JSON.parse(readFileSync(path,'utf8'));if(!v||typeof v!=='object'||Array.isArray(v))throw new Error('config.json bir nesne değil');return v as Record<string,unknown>;}
 const settingsOf=(raw:Record<string,unknown>):SchedulerSettings=>{const c=schema.parse(raw);return {mode:c.schedulerMode,adaptiveMaxAgents:c.adaptiveMaxAgents??null};};
@@ -58,7 +63,7 @@ export function blockers(store:Store,modeChange:boolean){
 }
 
 export function createSchedulerAdmin(deps:AdminDeps){
- const now=deps.now??Date.now;const sleep=deps.sleep??((ms:number)=>new Promise<void>(r=>setTimeout(r,ms)));
+ const {store}=deps;const now=deps.now??Date.now;const sleep=deps.sleep??((ms:number)=>new Promise<void>(r=>setTimeout(r,ms)));
  const restart=deps.restartWorker??defaultRestart;const lock=deps.lock??(<T>(fn:()=>Promise<T>)=>withMaintenance(deps.dataDir,fn));
  const timeout=deps.verifyTimeoutMs??45000;
  const heartbeat=()=>{try{return JSON.parse(readFileSync(join(deps.dataDir,'heartbeat.json'),'utf8'));}catch{return null;}};
@@ -159,7 +164,33 @@ export function createSchedulerAdmin(deps:AdminDeps){
    return {applied:true,message:'Ayar uygulandı ve çalışan servis tarafından doğrulandı.',settings:want,backedUp:bak!==null};
   });
  }
+ async function applySetting(body:unknown){
+  if(!body||typeof body!=='object'||Array.isArray(body))throw new ControlError('Geçersiz ayar isteği.',400);
+  const b=body as Record<string,unknown>;
+  if(Object.keys(b).some(k=>!['key','value','revision'].includes(k))||typeof b.key!=='string'||!PANEL_EDITABLE_KEYS.has(b.key)||!Number.isSafeInteger(b.revision)||Number(b.revision)<0||b.value===undefined||b.value===null||typeof b.value==='object')throw new ControlError('Bu ayar web panelinden değiştirilemez veya istek biçimi geçersiz.',400);
+  const key=b.key;let currentRaw:Record<string,unknown>;let current:Config;
+  try{currentRaw=readRaw(deps.configPath);current=schema.parse(currentRaw);}catch(e:any){throw new ControlError('Mevcut yapılandırma okunamadı/geçersiz; değişiklik yapılmadı: '+String(e?.message||e).slice(0,200),409);}
+  const nextRaw={...currentRaw,[key]:b.value};let next:Config;
+  try{next=schema.parse(nextRaw);}catch(e:any){throw new ControlError('Yeni değer doğrulamadan geçmedi; değişiklik yapılmadı: '+String(e?.message||e).slice(0,240),400);}
+  if(JSON.stringify((current as any)[key]??null)===JSON.stringify((next as any)[key]??null))return {applied:false,message:'Değişiklik yok: bu değer zaten kayıtlı.',key,value:(current as any)[key]??null,revision:store.settingsRevision()};
+  const hb0=heartbeat();if(!hb0?.at||now()-hb0.at>=HEARTBEAT_STALE_MS)throw new ControlError('Worker yanıt vermiyor (nabız yok); ayar uygulanamaz.',409);
+  return await lock(async()=>{
+   if(store.settingsRevision()!==b.revision)throw new ControlError('Ayarlar başka bir ekranda değişti; güncel değerleri yükleyip yeniden deneyin.',409,'settings_conflict');
+   const latestRaw=readRaw(deps.configPath);if(JSON.stringify(latestRaw)!==JSON.stringify(currentRaw))throw new ControlError('Yapılandırma dosyası dışarıdan değişti; listeyi yenileyip yeniden deneyin.',409,'settings_conflict');
+   let blocked=blockers(store,false);if(blocked.blocked)throw new ControlError(blocked.reasons.join(' | '),409);
+   const previousRaw=readFileSync(deps.configPath,'utf8');const oldPid=Number.isInteger(hb0.pid)?hb0.pid as number:null;const oldValue=(current as any)[key]??null;const bak=backup();
+   const waitForValue=async(expected:unknown,pid:number|null)=>{const end=now()+timeout;let last='nabız yok';while(now()<end){const hb=heartbeat();if(hb&&now()-hb.at<HEARTBEAT_STALE_MS&&(pid===null||hb.pid!==pid)){const got=hb.effective?.[key]??null;if(JSON.stringify(got)===JSON.stringify(expected??null))return;last=`worker ${key} değerini doğrulamadı`;}else last=hb?'eski worker nabzı':'nabız yok';await sleep(500);}throw new Error(`Worker yeni ${key} ayarını doğrulayamadı: ${last}`);};
+   const restore=async()=>{writeAtomic(deps.configPath,previousRaw);const pid=heartbeat()?.pid??null;await restart();await waitForValue(oldValue,pid);};
+   try{
+    writeAtomic(deps.configPath,JSON.stringify({...latestRaw,[key]:b.value},null,2)+'\n');blocked=blockers(store,false);if(blocked.blocked)throw new Error('Yeniden başlatmadan hemen önce durum değişti: '+blocked.reasons.join(' | '));
+    await restart();await waitForValue((next as any)[key]??null,oldPid);
+    const revision=store.recordConfigSettingsChange([key],Number(b.revision));if(revision===null)throw new Error('Ayar revizyonu işlem sırasında değişti.');
+    audit({event:'config_setting_applied',key,value:(next as any)[key],revision,backup:bak});
+    return {applied:true,message:'Ayar kaydedildi, worker yeniden başlatıldı ve yeni değer doğrulandı.',key,value:(next as any)[key]??null,revision,backedUp:bak!==null,activeTasksChanged:false};
+   }catch(e:any){const message=String(e?.message||e).slice(0,300);let restored=false;try{await restore();restored=true;}catch(err:any){audit({event:'config_setting_rollback_failed',key,error:String(err?.message||err)});}audit({event:'config_setting_failed',key,error:message,restored,backup:bak});throw new ControlError(`Ayar uygulanamadı: ${message}. Önceki yapılandırma ${restored?'geri yüklendi ve worker doğrulandı':'GERİ YÜKLENEMEDİ — config.json ve worker durumunu elle kontrol edin'}.`,500);}
+  });
+ }
  /** Current values of the keys this module manages, read from the file (the panel process itself keeps its startup copy for everything else). */
  const fileConfig=()=>{try{const c=settingsOf(readRaw(deps.configPath));return {schedulerMode:c.mode,adaptiveMaxAgents:c.adaptiveMaxAgents??undefined};}catch{return {};}};
- return {state,apply,fileConfig};
+ return {state,apply,applySetting,editableKeys:()=>[...PANEL_EDITABLE_KEYS],fileConfig};
 }

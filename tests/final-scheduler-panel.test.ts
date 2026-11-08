@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {Store} from '../src/queue/task-store.js';
 import {schema} from '../config/schema.js';
 import {createPanel} from '../src/panel/server.js';
+import {effectiveConfigView} from '../src/telemetry.js';
 import {maintenanceActive} from '../src/updates/maintenance.js';
 import type {Capability} from '../src/claw/capability-check.js';
 import type {Provider} from '../src/quota/cclimits-adapter.js';
@@ -19,9 +20,9 @@ const caps:Capability[]=(['claude','codex','antigravity'] as Provider[]).map(pro
 type W={mode:string;operatorCap:number|null};
 /** A fake worker: its heartbeat reports what it loaded from the config file at "start", exactly like the real service does. */
 function fakeWorker(data:string,configPath:string){
- let pid=1000;let loaded:W={mode:'batch',operatorCap:null};
- const load=()=>{const c=schema.parse(JSON.parse(readFileSync(configPath,'utf8')));loaded={mode:c.schedulerMode,operatorCap:c.adaptiveMaxAgents??null};};
- const beat=(over:Record<string,unknown>={})=>writeFileSync(join(data,'heartbeat.json'),JSON.stringify({pid,at:Date.now(),integrity:'ok',scheduler:{mode:loaded.mode,operatorCap:loaded.operatorCap,maxAgents:3,providerConcurrency:2,startedAt:Date.now(),activeCalls:0,
+ let pid=1000;let loaded:W={mode:'batch',operatorCap:null};let loadedConfig=schema.parse({});
+ const load=()=>{loadedConfig=schema.parse(JSON.parse(readFileSync(configPath,'utf8')));loaded={mode:loadedConfig.schedulerMode,operatorCap:loadedConfig.adaptiveMaxAgents??null};};
+ const beat=(over:Record<string,unknown>={})=>writeFileSync(join(data,'heartbeat.json'),JSON.stringify({pid,at:Date.now(),integrity:'ok',effective:effectiveConfigView(loadedConfig),scheduler:{mode:loaded.mode,operatorCap:loaded.operatorCap,maxAgents:3,providerConcurrency:2,startedAt:Date.now(),activeCalls:0,
   providers:[{provider:'claude',available:true,health:'healthy',fullAccess:true,userDisabled:false},{provider:'codex',available:true,health:'healthy',fullAccess:true,userDisabled:true},{provider:'antigravity',available:true,health:'healthy',fullAccess:true,userDisabled:false}],
   providerCapacity:[{provider:'claude',ceiling:2,limit:2,active:0,status:'ready',reason:'',until:null},{provider:'codex',ceiling:2,limit:0,active:0,status:'disabled_by_user',reason:'disabled by the user',until:null},{provider:'antigravity',ceiling:2,limit:0,active:0,status:'quota_exhausted',reason:'5h window exhausted',until:Date.now()+600000}],
   capacity:loaded.mode==='adaptive'?{newSlots:1,totalAgents:1,limiting:'quota',reason:'1 more agent(s) can start',factors:{providers:[{provider:'claude',quota:{eligible:true,state:'ok',remaining5hPercent:70,remainingWeeklyPercent:80,reservedPercent:0}}]}}:null,...over}}));
@@ -72,6 +73,21 @@ test('E2 POST /api/scheduler: Origin, CSRF, content-type ve oturum korumaları d
  assert.equal((await fetch(f.base+'/api/scheduler',{method:'POST',headers:{'content-type':'application/json',origin:f.base},body:'{}'})).status,401);
  assert.equal((await fetch(f.base+'/api/scheduler',{method:'PUT',headers:{cookie:'x'}})).status,401);
  assert.equal(f.raw(),before);assert.equal(f.calls(),0);
+});
+
+test('web config settings: scalar allowlist, schema validation, revision, CSRF, safe restart and worker verification',async t=>{
+ const f=await setup(t);const settings=await (await f.get('/api/settings')).json() as any;
+ assert.ok(settings.editable.keys.includes('maxRetries'));assert.ok(!settings.editable.keys.includes('sandboxMode'));
+ assert.equal((await f.post('/api/settings/config',{key:'maxRetries',value:4,revision:0},{'x-csrf-token':'bad'})).status,403);
+ for(const body of [{key:'sandboxMode',value:'off',revision:0},{key:'verification',value:[],revision:0},{key:'madeUp',value:1,revision:0},{key:'maxRetries',value:99,revision:0}])assert.equal((await f.post('/api/settings/config',body)).status,400,JSON.stringify(body));
+ const before=f.raw();const result=await f.post('/api/settings/config',{key:'maxRetries',value:4,revision:0});const j=await result.json() as any;
+ assert.equal(result.status,200,JSON.stringify(j));assert.equal(j.applied,true);assert.equal(f.cfg().maxRetries,4);assert.equal(f.cfg().providerConcurrency,2);assert.equal(f.worker.pid,1001);assert.equal(f.calls(),1);assert.equal(f.backups().length,1);assert.notEqual(f.raw(),before);
+ const hb=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.equal(hb.effective.maxRetries,4);assert.equal(j.revision,1);assert.ok(f.store.db.prepare("SELECT 1 FROM events WHERE task_id='settings' AND type='config_settings_changed'").get());
+ const stale=await f.post('/api/settings/config',{key:'maxRetries',value:3,revision:0});assert.equal(stale.status,409);assert.equal(f.cfg().maxRetries,4);assert.equal(f.calls(),1);
+});
+
+test('web config settings are refused while a task is active and do not touch config or restart the worker',async t=>{
+ const f=await setup(t);addTask(f,'RUNNING');const before=f.raw();const r=await f.post('/api/settings/config',{key:'maxRetries',value:4,revision:0});assert.equal(r.status,409);assert.match((await r.json() as any).error,/çalışıyor/);assert.equal(f.raw(),before);assert.equal(f.calls(),0);assert.equal(f.backups().length,0);
 });
 
 test('E3 başarılı uygulama: yalnızca iki anahtar değişir, diğer anahtarlar korunur, yedek 0600, atomik yazım, servis yeniden başlar ve yeni değerleri doğrular',async t=>{

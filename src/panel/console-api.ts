@@ -17,7 +17,7 @@ import {listProjects,projectDetail} from './projects-api.js';
 import {attention} from './attention.js';
 
 /** Read-only endpoints of the operations console. Nothing here writes, calls a provider, or reads provider quota: everything comes from SQLite, the heartbeat and local files. */
-export type ConsoleDeps={store:Store;dataDir:string;sourceDir:string;now:()=>number;heartbeat:()=>any;workerH:()=>WorkerHealth;config:()=>Config;configError:()=>string|null;policy:()=>QuotaPolicy;caps:()=>Promise<Capability[]>;admin:{state:()=>any};resources:()=>unknown;resourceHistory:()=>ResourceSample[];panel:()=>{pid:number;startedAt:number;port:number;sessions:number;rootUi:string}};
+export type ConsoleDeps={store:Store;dataDir:string;sourceDir:string;now:()=>number;heartbeat:()=>any;workerH:()=>WorkerHealth;config:()=>Config;configError:()=>string|null;policy:()=>QuotaPolicy;caps:()=>Promise<Capability[]>;admin:{state:()=>any;editableKeys:()=>string[]};resources:()=>unknown;resourceHistory:()=>ResourceSample[];panel:()=>{pid:number;startedAt:number;port:number;sessions:number;rootUi:string}};
 const DAY=86_400_000;
 const num=(sp:URLSearchParams,k:string)=>{const v=Number(sp.get(k));return Number.isFinite(v)&&v>0?v:undefined;};
 const bucketOf=(ms:number|undefined,def:number)=>Math.min(Math.max(ms??def,60_000),24*3_600_000);
@@ -57,7 +57,7 @@ export function createConsoleApi(d:ConsoleDeps){
   const hb=d.heartbeat();const file=d.config();const eff=effective();
   const f=JSON.parse(JSON.stringify(file)) as Record<string,unknown>;
   const drift=Object.keys(eff.values).filter(k=>k in f&&JSON.stringify((eff.values as any)[k]??null)!==JSON.stringify(f[k]??null));
-  return {now:d.now(),file:f,effective:eff.source==='worker'?eff.values:null,effectiveSource:eff.source,configError:d.configError(),drift,editable:{schedulerMode:true,adaptiveMaxAgents:true},restartRequired:true,workerReported:!!hb?.effective};
+  return {now:d.now(),file:f,effective:eff.source==='worker'?eff.values:null,effectiveSource:eff.source,configError:d.configError(),drift,editable:{schedulerMode:true,adaptiveMaxAgents:true,keys:d.admin.editableKeys()},revision:d.store.settingsRevision(),restartRequired:true,workerReported:!!hb?.effective};
  }
 
  async function system(){

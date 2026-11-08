@@ -129,6 +129,7 @@ export class Store {
  taskDefaults():Record<string,unknown>{const r=this.db.prepare('SELECT payload FROM task_defaults WHERE id=1').get() as {payload:string}|undefined;try{return r?JSON.parse(r.payload):{};}catch{return {};}}
  setTaskDefaults(payload:Record<string,unknown>){this.db.prepare('INSERT INTO task_defaults(id,payload,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at').run(JSON.stringify(payload),Date.now());}
  settingsRevision(){return Number((this.db.prepare('SELECT revision FROM settings_revision WHERE id=1').get() as {revision:number}|undefined)?.revision??0);}
+ recordConfigSettingsChange(keys:string[],expectedRevision:number){return this.db.transaction(()=>{const revision=this.settingsRevision();if(revision!==expectedRevision)return null;const next=revision+1;this.db.prepare('UPDATE settings_revision SET revision=? WHERE id=1').run(next);this.event('settings','config_settings_changed',{keys,revision:next,source:'local-panel'});return next;}).immediate();}
  settingsSnapshot(){return this.db.transaction(()=>({revision:this.settingsRevision(),taskDefaults:this.taskDefaults()}))();}
  providerEnabled(provider:string){const row=this.db.prepare('SELECT enabled FROM provider_preferences WHERE provider=?').get(provider) as {enabled:number}|undefined;return row?row.enabled===1:true;}
  disabledProviderKeys(){return (this.db.prepare('SELECT provider FROM provider_preferences WHERE enabled=0').all() as {provider:string}[]).map(r=>r.provider);}
