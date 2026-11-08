@@ -64,7 +64,7 @@ function dag({t,runs,m,route,now}){
         {label:'',render:n=>(n.dynamic?tag('dinamik'):null)}]}));
   const sc=t.scheduler;
   return stack(section('Plan & bağımlılık grafiği',body,{id:'dagbox',sub:`${nodes.length} düğüm`}),poolBox(sc),selectionBox(sc),qualityBox(sc),
-    sc&&sc.dynamic.length?section('Dinamik eklenen alt görevler',table({rows:sc.dynamic,key:d=>String(d.at),caption:'Dinamik genişleme',cols:[{label:'Zaman',render:d=>h('span',{class:'mono'},fmtTime(d.at))},{label:'Genişleten',render:d=>d.parent?mono(d.parent):'—'},{label:'Eklenenler',render:d=>d.nodes.map(n=>n.key).join(', ')},{label:'Bütçe',render:d=>d.budget?'kayıtlı':'—'}]}),{flush:true,sub:sc.rejected.length?`${sc.rejected.length} öneri reddedildi`:null}):null);
+    sc&&sc.dynamic.length?section('Dinamik eklenen alt görevler',table({rows:sc.dynamic,key:d=>String(d.at),caption:'Dinamik genişleme',cols:[{label:'Zaman',render:d=>h('span',{class:'mono'},fmtTime(d.at))},{label:'Genişleten',render:d=>d.parent?mono(d.parent):'—'},{label:'Eklenenler',render:d=>d.nodes.map(n=>n.key).join(', ')},{label:'Neden',cls:'wrap',render:d=>d.reason||'—'},{label:'Bütçe',render:d=>d.budget?'kayıtlı':'—'}]}),{flush:true,sub:sc.rejected.length?`${sc.rejected.length} öneri reddedildi`:null}):null);
 }
 // ---------------------------------------------------------------- Çalıştırmalar
 function runsTab({t,runs,m,route,now}){
