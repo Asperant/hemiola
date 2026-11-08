@@ -118,6 +118,21 @@ export function createPanel(opts:PanelOptions){
    const recoveryRoute=/^\/api\/tasks\/([0-9a-f-]{36})\/recovery$/.exec(path);if(recoveryRoute){const b=await body(req);return send(res,200,recoverTask(store,recoveryRoute[1]!,b,fresh().value));}
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
    if(path==='/api/settings/config'){const b=await body(req);const result=await admin.applySetting(b);cfgCache.at=-1e15;return send(res,200,result);}
+   if(path==='/api/settings/model-capability'){
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['model','tier','cost','revision'].includes(k))||typeof b.model!=='string'||b.model.length<1||b.model.length>120||!Number.isSafeInteger(b.revision)||b.revision<0||('tier'in b&&b.tier!==null&&!['economy','standard','strong'].includes(b.tier))||('cost'in b&&b.cost!==null&&(typeof b.cost!=='number'||!Number.isFinite(b.cost)||b.cost<=0||b.cost>1000)))throw new ControlError('Model seviyesi, göreli maliyet veya ayar revizyonu geçersiz.',400);
+    const catalog=await caps();if(!catalog.some(c=>c.models.includes(b.model)))throw new ControlError('Model kurulu CLI kataloğunda bulunmuyor.',409);
+    const current=fresh().value;const map={...current.modelCapabilities};const prev={...(map[b.model]??{})};
+    if('tier'in b){if(b.tier===null)delete prev.tier;else prev.tier=b.tier;}
+    if('cost'in b){if(b.cost===null)delete prev.cost;else prev.cost=b.cost;}
+    if(Object.keys(prev).length)map[b.model]=prev;else delete map[b.model];
+    const result=await admin.applySetting({key:'modelCapabilities',value:map,revision:b.revision});cfgCache.at=-1e15;return send(res,200,{...result,model:b.model,tier:prev.tier??null,cost:prev.cost??null});
+   }
+   if(path==='/api/settings/provider-policy'){
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['provider','enabled','maxConcurrency','revision'].includes(k))||!['claude','codex','antigravity'].includes(b.provider)||!Number.isSafeInteger(b.revision)||b.revision<0||('enabled'in b&&typeof b.enabled!=='boolean')||('maxConcurrency'in b&&b.maxConcurrency!==null&&(!Number.isInteger(b.maxConcurrency)||b.maxConcurrency<1||b.maxConcurrency>32))||(!('enabled'in b)&&!('maxConcurrency'in b)))throw new ControlError('Sağlayıcı politikası veya ayar revizyonu geçersiz.',400);
+    const current=fresh().value;const provider=b.provider as Provider;if(b.enabled===true&&!current.providers.includes(provider))throw new ControlError('Bu sağlayıcı providers listesinde kapalı; bu sınır bu kontrolden açılmaz.',409);
+    const map={...current.providerPolicy};const next={...(map[provider]??{})};if('enabled'in b)next.enabled=b.enabled;if('maxConcurrency'in b){if(b.maxConcurrency===null)delete next.maxConcurrency;else next.maxConcurrency=b.maxConcurrency;}
+    if(Object.keys(next).length)map[provider]=next;else delete map[provider];const result=await admin.applySetting({key:'providerPolicy',value:map,revision:b.revision});cfgCache.at=-1e15;return send(res,200,{...result,provider,policy:next});
+   }
    if(path==='/api/routing-preferences'){
     const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['mode','revision'].includes(k))||!['economy','balanced','quality'].includes(b.mode)||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Kalite/maliyet tercihi veya ayar revizyonu geçersiz.',400);
     const changed=store.updateRoutingPreference(b.mode,b.revision);if(changed.status==='conflict')throw new ControlError('Ayarlar başka bir ekranda değişti; güncel değerleri yükleyip yeniden deneyin.',409,'settings_conflict');

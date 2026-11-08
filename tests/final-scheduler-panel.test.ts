@@ -98,6 +98,21 @@ test('web settings persist quota, routing and optional phase controls into the w
  const hb2=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.equal(hb2.effective.adaptiveMaxPhases,null);
 });
 
+test('model capability override is typed, revisioned and verified by the restarted worker',async t=>{
+ const f=await setup(t);const result=await f.post('/api/settings/config',{key:'modelCapabilities',value:{'gpt-test':{tier:'strong',efforts:['low','high'],cost:2.5}},revision:0});const body=await result.json() as any;
+ assert.equal(result.status,200,JSON.stringify(body));assert.equal(f.cfg().modelCapabilities['gpt-test'].tier,'strong');assert.equal(f.calls(),1);
+ const hb=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.deepEqual(hb.effective.modelCapabilities['gpt-test'],{tier:'strong',efforts:['low','high'],cost:2.5});
+ for(const value of [[],{'bad/key':{tier:'strong'}},{'x':{tier:'invalid'}}])assert.equal((await f.post('/api/settings/config',{key:'modelCapabilities',value,revision:body.revision})).status,400);
+});
+
+test('provider policy controls persist enabled state and concurrency through the web settings route',async t=>{
+ const f=await setup(t);const r=await f.post('/api/settings/provider-policy',{provider:'codex',enabled:false,maxConcurrency:3,revision:0});const body=await r.json() as any;
+ assert.equal(r.status,200,JSON.stringify(body));assert.deepEqual(f.cfg().providerPolicy.codex,{enabled:false,maxConcurrency:3});assert.equal(f.calls(),1);
+ const hb=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.deepEqual(hb.effective.providerPolicy.codex,{enabled:false,maxConcurrency:3});
+ assert.equal((await f.post('/api/settings/provider-policy',{provider:'other',enabled:true,revision:body.revision})).status,400);
+ assert.equal((await f.post('/api/settings/provider-policy',{provider:'codex',enabled:true,maxConcurrency:33,revision:body.revision})).status,400);
+});
+
 test('web config settings are refused while a task is active and do not touch config or restart the worker',async t=>{
  const f=await setup(t);addTask(f,'RUNNING');const before=f.raw();const r=await f.post('/api/settings/config',{key:'maxRetries',value:4,revision:0});assert.equal(r.status,409);assert.match((await r.json() as any).error,/çalışıyor/);assert.equal(f.raw(),before);assert.equal(f.calls(),0);assert.equal(f.backups().length,0);
 });
