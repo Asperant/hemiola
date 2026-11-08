@@ -18,7 +18,7 @@ const post=(base:string,s:{cookie:string;csrf:string},path:string,body:unknown={
 
 test('all new console read endpoints require a session; none accepts a state-changing method',async t=>{
  const f=await startFixture({tasks:['completed']});t.after(()=>f.close());
- const paths=['/api/runs','/api/runs/x','/api/events?v=2','/api/events/1','/api/security','/api/settings','/api/task-defaults','/api/system','/api/attention','/api/providers','/api/providers/claude','/api/quota/history?provider=claude&window=five_hour','/api/quota/reservations','/api/usage/series','/api/projects','/api/projects/detail?root=/x','/api/search?q=abc'];
+ const paths=['/api/runs','/api/runs/x','/api/events?v=2','/api/events/1','/api/security','/api/settings','/api/task-defaults','/api/system','/api/attention','/api/providers','/api/providers/claude','/api/quota/history?provider=claude&window=five_hour','/api/quota/reservations','/api/usage/series','/api/projects','/api/projects/detail?root=/x','/api/search?q=abc','/api/tasks/00000000-0000-4000-8000-000000000000/diff'];
  for(const p of paths){const r=await fetch(f.base+p);assert.equal(r.status,401,p);}
  const s=await login(f.base);
  // Host header check covers the console endpoints and its static assets as well

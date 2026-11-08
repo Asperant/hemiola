@@ -15,6 +15,7 @@ import {createSchedulerAdmin,type AdminDeps} from './scheduler-admin.js';
 import {createConsoleApi} from './console-api.js';
 import {taskDiff,revertTaskCommit} from './task-git-review.js';
 import {withMaintenance} from '../updates/maintenance.js';
+import {recoverTask} from './task-recovery.js';
 import {resourceSample,type ResourceSample} from './system-api.js';
 import {liveCallsOf} from './runs.js';
 import {schema} from '../../config/schema.js';
@@ -114,6 +115,7 @@ export function createPanel(opts:PanelOptions){
   }
    if(path==='/api/tasks'){const b=await body(req);return send(res,201,createTask(store,b));}
    const gr=/^\/api\/tasks\/([0-9a-f-]{36})\/revert$/.exec(path);if(gr){const b=await body(req);let result;try{result=await withMaintenance(opts.dataDir,async()=>revertTaskCommit(store,gr[1]!,{expectCommit:b?.expectCommit,expectHead:b?.expectHead}));}catch(e:any){if(e instanceof ControlError)throw e;throw new ControlError('Başka bir bakım işlemi sürüyor; geri alma yapılmadı.',409,'maintenance_busy');}return send(res,200,result);}
+   const recoveryRoute=/^\/api\/tasks\/([0-9a-f-]{36})\/recovery$/.exec(path);if(recoveryRoute){const b=await body(req);return send(res,200,recoverTask(store,recoveryRoute[1]!,b,fresh().value));}
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
    if(path==='/api/settings/config'){const b=await body(req);const result=await admin.applySetting(b);cfgCache.at=-1e15;return send(res,200,result);}
    if(path==='/api/routing-preferences'){

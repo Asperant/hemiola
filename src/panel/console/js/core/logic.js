@@ -39,7 +39,7 @@ export function decisionFor(task,live,now=Date.now()){
     if(b&&b.effects)facts.push({k:'Dosya etkisi',v:'düğüm dosyaları değiştirmişti',tone:'bad'});
     const retry=task.retry||null;const lines=[info.explain];
     if(retry){
-      if(!retry.allowed)lines.push('Yeniden deneme kapalı: '+(retry.reasons.map(r=>RETRY_REASON[r]).filter(Boolean).join(' ')||'uygun değil')+(retry.reasons.includes('budget_exhausted')?' Aynı isteği daha yüksek bütçeyle yeni görev olarak başlatabilirsiniz.':''));
+      if(!retry.allowed)lines.push('Yeniden deneme kapalı: '+(retry.reasons.map(r=>RETRY_REASON[r]).filter(Boolean).join(' ')||'uygun değil')+(retry.reasons.includes('budget_exhausted')?' Global çağrı tavanı artırılamaz; süre ve token limitleri de görev içinde genişletilmez.':''));
       else if(retry.level==='caution')lines.push('Yeniden denemek için onay gerekir: '+retry.reasons.map(r=>RETRY_REASON[r]).filter(Boolean).join(' '));
     }
     return {tone,icon:tone==='bad'?'x':'alert',title:info.title,lines,action:info.action,facts,question:b&&b.question?{text:b.question,options:b.options||[]}:null,raw:task.error||null,legacy:!code};

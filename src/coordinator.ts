@@ -919,8 +919,10 @@ export class Coordinator {
   */
  private repairScopes(task:Task,nodeKey='verification-repair'):string[]{
   if(this.config.verificationRepairScope==='project')return ['*'];
+  let recovery:any={};try{recovery=JSON.parse(task.payload).recovery??{};}catch{/* invalid payload remains on the ordinary fail-closed path */}
+  if(recovery.projectRepair===true){this.store.event(task.id,'task_recovery_scope_applied',{node:nodeKey,scope:'project',source:'user-confirmed'});return ['*'];}
   const writers=this.store.nodes(task.id).filter(n=>!n.readOnly&&!String(n.key).startsWith('repair-'));
-  const scopes=[...new Set(writers.flatMap(n=>(Array.isArray(n.scopes)?n.scopes:[]) as string[]).filter(sc=>typeof sc==='string'))];
+  const scopes=[...new Set([...writers.flatMap(n=>(Array.isArray(n.scopes)?n.scopes:[]) as string[]).filter(sc=>typeof sc==='string'),...(Array.isArray(recovery.repairScopes)?recovery.repairScopes.filter((sc:any)=>typeof sc==='string'):[])])];
   const root=projectRoot(task.cwd),prefix=relative(root,realpathSync(task.cwd));
   for(const scope of scopes){
    const claim=canonicalClaim(root,scope,prefix,'write');

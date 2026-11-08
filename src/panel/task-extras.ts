@@ -40,13 +40,19 @@ export function taskExtras(store:Store,task:{id:string;status:string;created_at:
  const untrusted=(store.db.prepare("SELECT payload,created_at FROM events WHERE task_id=? AND type='git_untrusted' ORDER BY id DESC LIMIT 1").get(task.id) as any);
  const w=payload.commitWithheld;
  const rec=payload.recovery&&typeof payload.recovery==='object'?payload.recovery:null;
+ const parsedPolicy=parseTaskPolicy(payload.policy);const rawCallLimit=parsedPolicy.ok?parsedPolicy.policy.budget.calls:undefined;const effectiveCallLimit=b.calls.limit;
+ const doubled=typeof rawCallLimit==='number'?Math.min(cfg?.taskMaxProviderCalls&&cfg.taskMaxProviderCalls>0?cfg.taskMaxProviderCalls:1000,Math.max(rawCallLimit+1,rawCallLimit*2)):null;
+ const recoveryOptions={
+  increaseCalls:TERMINAL.includes(task.status)&&task.status!=='COMPLETED'&&payload.outcome?.code==='budget_exhausted'&&payload.outcome?.details?.kind==='calls'&&doubled!==null&&effectiveCallLimit!==null&&doubled>effectiveCallLimit&&doubled-b.calls.used>=3,
+  projectRepair:task.status==='BLOCKED'&&!!payload.outcome&&!['budget_exhausted','auth_required','security_refused','user_data_protected'].includes(payload.outcome.code),
+ };
  return {
   budget:{calls:b.calls,duration:b.duration,tokens:b.tokens,forecast:b.forecast},policy:b.policy,
   metrics:metricsRow?{at:metricsRow.created_at,...parse(metricsRow.payload)}:null,
   outcome,blocked,report:payload.report?.counts?{counts:payload.report.counts,nodes:Array.isArray(payload.report.nodes)?payload.report.nodes.slice(0,100):[]}:null,
   gitTrust:{...gitTrust,untrusted:untrusted?{at:untrusted.created_at,...(()=>{const p=parse(untrusted.payload);return {code:clip(p.code??p.reason,60),message:clip(p.message??p.note,300)};})()}:null},
   commitWithheld:w?{reasons:(Array.isArray(w.reasons)?w.reasons:[]).slice(0,8).map((r:unknown)=>clip(String(r),300)),files:(Array.isArray(w.files)?w.files:[]).slice(0,50).map((f:unknown)=>clip(String(f),300))}:null,
-  recovery:rec?{reason:clip(rec.reason,400),at:num(rec.at),resumes:num(rec.resumes),unresolved:Array.isArray(rec.unresolved)?rec.unresolved.slice(0,50):[],history:Array.isArray(rec.history)?rec.history.slice(-20):[]}:null,
+  recovery:rec?{reason:clip(rec.reason,400),at:num(rec.at),resumes:num(rec.resumes),unresolved:Array.isArray(rec.unresolved)?rec.unresolved.slice(0,50):[],history:Array.isArray(rec.history)?rec.history.slice(-20):[]}:null,recoveryOptions,
   retry:retryAdvice({status:task.status,outcome:payload.outcome,blocked:payload.blocked,budget:cfg?{limit:b.calls.limit,used:b.calls.used}:null}),
  };
 }

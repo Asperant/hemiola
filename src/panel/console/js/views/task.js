@@ -47,6 +47,16 @@ export const taskDetail={
       try{await post(`/api/tasks/${id}/revert`,{expectCommit:commit,expectHead:head});toast('Geri alma commit’i oluşturuldu.');ctx.refresh();}
       catch(e){toast(e.message||'Geri alma tamamlanamadı.',{tone:'bad'});}
     },
+    async 'guided-recovery'(action,el,ctx){
+      const t=ctx.model?.task?.data;if(!t||!['BLOCKED','FAILED'].includes(t.status))return;
+      const paths=action==='expand_repair_scope'?[...el.closest('.task-recovery').querySelectorAll('.recovery-scope:checked')].map(x=>x.value):undefined;
+      const checks={cleanup:t.retry?.requires?.includes('cleanup'),reconcile:t.retry?.requires?.includes('reconcile')||action!=='increase_calls'};
+      const detail=action==='increase_calls'?'Bu görev için çağrı bütçesi, sistemin global tavanını aşmadan artırılır.':action==='project_repair'?'Bir sonraki doğrulama onarımı bu görev için proje kapsamını kullanır.':`Yalnızca seçtiğiniz ${paths?.length||0} dosya onarım kapsamına eklenir.`;
+      if(action==='expand_repair_scope'&&!paths?.length){toast('Önce değişiklik listesinden dosya seçin.',{tone:'warn'});return;}
+      if(!confirm(`${detail}\n\nYarım kalmış dosyaları incelediğinizi ve varsa sağlayıcı süreçlerini kontrol ettiğinizi onaylıyor musunuz?`))return;
+      try{await post(`/api/tasks/${t.id}/recovery`,{action,expectStatus:t.status,paths,ack:{...checks,cleanup:true,reconcile:true}});toast('Kurtarma isteği kuyruğa alındı.');ctx.refresh();}
+      catch(e){toast(e.message||'Kurtarma başlatılamadı.',{tone:'bad'});}
+    },
   },
   render(m,route,ctx){
     if(!m.task.ok)return h('div',null,section('Görev',errBox(m.task.error,false)),btn('Görevlere dön',{href:'#/tasks'}));
@@ -94,6 +104,18 @@ function progressSummary(t){
  if(t.status==='BLOCKED'||t.status==='FAILED')return `${phase} · İncelemeniz gerekiyor`;
  return `${phase} · Adım bilgisi henüz yok`;
 }
+function recoveryBox(t){
+ if(!['BLOCKED','FAILED'].includes(t.status))return null;
+ const auth=t.outcome?.code==='auth_required'||t.blocked?.reason==='auth_required';
+ const options=t.recoveryOptions||{};const files=t.files?.available?(t.files.files||[]).slice(0,25):[];
+ if(!auth&&!options.increaseCalls&&!options.projectRepair&&!files.length)return null;
+ return section('Devam etmek için',h('div',{class:'stack task-recovery'},
+  auth?h('div',{class:'row'},h('span',null,'Sağlayıcı oturumunu düzeltin; panel sağlayıcıya giriş yapmaz.'),btn('Sağlayıcıları aç',{href:link({route:'providers'})})):null,
+  options.increaseCalls?btn('Çağrı bütçesini artır ve sürdür',{act:'guided-recovery',arg:'increase_calls',cls:'primary'}):null,
+  options.projectRepair?btn('Bu görevde proje kapsamında onar',{act:'guided-recovery',arg:'project_repair'}):null,
+  files.length?h('details',null,h('summary',null,'Belirli dosyaları onarıma ekle'),h('div',{class:'stack',style:{marginTop:'8px'}},files.map(f=>h('label',{class:'row wrap-any'},h('input',{type:'checkbox',class:'recovery-scope',value:f.path}),mono(f.path))),btn('Seçilen dosyalarla sürdür',{act:'guided-recovery',arg:'expand_repair_scope'}))):null,
+  h('div',{class:'faint'},'Seçiminiz yalnızca bu göreve uygulanır. Sandbox, korumalı yollar ve global sınırlar değişmez.')),{id:'recovery'});
+}
 function decisionBand(d,t){
   const toneIcon={ok:'check',warn:'alert',bad:'x',info:'play',unk:'help'}[d.tone]||'info';
   return h('section',{class:['band',d.tone],'aria-label':'Karar ve sıradaki adım','data-k':'band'},icon(d.icon||toneIcon,{cls:'ic',size:20}),
@@ -101,7 +123,7 @@ function decisionBand(d,t){
       d.question?h('div',{class:'stack',style:{gap:'2px',marginTop:'4px'}},h('b',null,'Ajanın sorusu: '),h('span',{class:'wrap-any'},d.question.text),d.question.options.length?h('ul',{style:{margin:'2px 0',paddingLeft:'18px'}},d.question.options.map(o=>h('li',null,o))):null):null,
       d.action?h('div',null,h('b',null,'Sıradaki adım: '),d.action):null,
       d.facts.length?h('div',{class:'facts'},d.facts.map(f=>h('span',{'data-k':f.k},f.k+': ',h('b',{class:'tone-'+f.tone},f.v)))):null,
-      d.raw?fold('Kayıtlı ham neden (Gelişmiş)',h('pre',{class:'raw'},d.raw)):null,
+      d.raw?fold('Teknik ayrıntı (Gelişmiş)',h('pre',{class:'raw'},d.raw)):null,recoveryBox(t),
       t.blocked?fold('Engel kanıtı (Gelişmiş)',kv([['Sağlayıcı',t.blocked.provider?providerName(t.blocked.provider):'—'],['Düğüm',t.blocked.node||'—'],['Kanıt (temizlenmiş)',(t.blocked.evidence||[]).join(' · ')||'—'],['Süreç sonlandırma',t.blocked.termination?`${t.blocked.termination.containment}${t.blocked.termination.treeTerminated===true?' · ağaç doğrulandı':t.blocked.termination.treeTerminated===false?' · ağaç DOĞRULANAMADI':' · bilinmiyor'}`:'bu çağrıyı orkestratör sonlandırmadı']])):null),
     h('span'));
 }
