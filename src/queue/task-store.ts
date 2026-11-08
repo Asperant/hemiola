@@ -5,7 +5,7 @@ import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {redact} from '../security.js';
 export type Task={id:string;prompt:string;cwd:string;status:string;priority:number;payload:string;next_at:number;created_at:number;updated_at:number};
-export const SCHEMA_VERSION=9;
+export const SCHEMA_VERSION=10;
 export class Store {
  db:Database.Database;
  constructor(file:string){mkdirSync(dirname(file),{recursive:true,mode:0o700});this.db=new Database(file);chmodSync(file,0o600);this.db.pragma('journal_mode = WAL');this.db.pragma('busy_timeout = 5000');this.db.pragma('foreign_keys = ON');
@@ -31,6 +31,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS task_defaults(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL,updated_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS settings_revision(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS provider_preferences(provider TEXT PRIMARY KEY,enabled INTEGER NOT NULL,last_seen INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS role_model_preferences(role TEXT PRIMARY KEY CHECK(role IN ('plan','node','final')),provider TEXT NOT NULL,model TEXT NOT NULL,effort TEXT,updated_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS quota_reservations(id INTEGER PRIMARY KEY,instance TEXT,task_id TEXT,provider TEXT,scope TEXT,five REAL,weekly REAL,status TEXT,created_at INTEGER,closed_at INTEGER);
  CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);`);
   this.migrate();
@@ -71,6 +72,7 @@ export class Store {
    record.run(7,'task_defaults',Date.now());
    this.db.prepare('INSERT OR IGNORE INTO settings_revision(id,revision) VALUES(1,0)').run();record.run(8,'settings_revision',Date.now());
    record.run(9,'provider_preferences',Date.now());
+   record.run(10,'role_model_preferences',Date.now());
    const cur=Number(this.db.pragma('user_version',{simple:true}));if(cur<SCHEMA_VERSION)this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
   }).immediate();// serialised: the worker and the panel may open (and migrate) the same database at the same moment
  }
@@ -153,6 +155,15 @@ export class Store {
   if(patch.effort!==undefined)this.db.prepare('UPDATE model_preferences SET effort=?,last_seen=? WHERE provider=? AND model=? AND supported=1').run(patch.effort,Date.now(),provider,model);
   const next=revision+1;this.db.prepare('UPDATE settings_revision SET revision=? WHERE id=1').run(next);
   this.event('settings','model_preference_changed',{provider,model,...(patch.enabled!==undefined?{enabled:patch.enabled}:{}),...(patch.effort!==undefined?{effort:patch.effort}:{}),revision:next,source:'local-panel'});
+  return {status:'ok' as const,revision:next};
+ }).immediate();}
+ roleModelPreferences(){return Object.fromEntries((this.db.prepare('SELECT role,provider,model,effort FROM role_model_preferences ORDER BY role').all() as {role:string;provider:string;model:string;effort:string|null}[]).map(r=>[r.role,{provider:r.provider,model:r.model,effort:r.effort}]));}
+ updateRoleModelPreference(role:'plan'|'node'|'final',value:{provider:string;model:string;effort:string|null}|null,expectedRevision:number){return this.db.transaction(()=>{
+  const revision=this.settingsRevision();if(revision!==expectedRevision)return {status:'conflict' as const};
+  if(value)this.db.prepare('INSERT INTO role_model_preferences(role,provider,model,effort,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET provider=excluded.provider,model=excluded.model,effort=excluded.effort,updated_at=excluded.updated_at').run(role,value.provider,value.model,value.effort,Date.now());
+  else this.db.prepare('DELETE FROM role_model_preferences WHERE role=?').run(role);
+  const next=revision+1;this.db.prepare('UPDATE settings_revision SET revision=? WHERE id=1').run(next);
+  this.event('settings','role_model_preference_changed',{role,...(value?{provider:value.provider,model:value.model,effort:value.effort}:{automatic:true}),revision:next,source:'local-panel'});
   return {status:'ok' as const,revision:next};
  }).immediate();}
  /** `policy` is validated and restricted by the same persisted defaults for every submission path (panel, CLI, and future callers). */

@@ -73,6 +73,19 @@ test('selection picks the cheapest sufficient supported model/effort and explain
  assert.equal(selectOption(agy,classifyTask('Design the system architecture and trade-offs'),{overrides:{'claude-opus-4-6-thinking':{efforts:['high']}}}),null);
 });
 
+test('role model preferences softly promote only eligible model and effort options',()=>{
+ const easy=classifyTask('Rename the variable foo to bar');
+ const preferred=selectOptions(codex,easy,{preferredModel:'gpt-6-astra'}).selections[0]!;
+ assert.equal(preferred.option.model,'gpt-6-astra');
+ const preferredEffort=selectOptions(codex,easy,{preferredModel:'gpt-6-astra',preferredEffort:'high'}).selections[0]!;
+ assert.deepEqual([preferredEffort.option.model,preferredEffort.option.effort],['gpt-6-astra','high']);
+ const disabled=selectOptions(codex,easy,{preferredModel:'gpt-6-astra',disabledModels:['codex:gpt-6-astra']}).selections[0]!;
+ assert.equal(disabled.option.model,'gpt-6-luna','disabled model preferences fall back to normal selection');
+ const route=rankProviders([codex],healthy(),st,{profile:easy,role:'node',roleModelPreferences:{node:{provider:'codex',model:'gpt-6-astra',effort:null}}});
+ assert.equal(route.ranked[0]!.model,'gpt-6-astra');assert.match(route.ranked[0]!.preference?.why.join(' ')||'',/soft node model preference/);
+ const blocked=rankProviders([codex],healthy(),st,{profile:easy,role:'node',disabledModels:['codex:gpt-6-astra'],roleModelPreferences:{node:{provider:'codex',model:'gpt-6-astra',effort:null}}});
+ assert.equal(blocked.ranked[0]!.model,'gpt-6-luna');assert.equal(blocked.ranked[0]!.preference,undefined,'a closed gate removes the role preference bonus');
+});
 test('stale stored model effort falls back to currently supported automatic effort instead of making the model unroutable',()=>{
  const result=selectOptions(codex,classifyTask('Rename the variable foo to bar'),{modelEfforts:{'codex:gpt-6-luna':'ultra'}});
  assert.ok(result.selections.length>0);assert.ok(result.selections.every(s=>s.option.model!=='gpt-6-luna'||['low','medium','high',null].includes(s.option.effort)));
@@ -308,6 +321,19 @@ const load=(provider:string,o:Partial<ProviderLoad>={}):ProviderLoad=>({provider
 const limits={maxAgents:4,minFreeMemoryMb:512,maxCpuRatio:.85,agentMemoryMb:256};
 const okRes={cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000};
 
+test('coordinator applies an eligible role model preference and records the choice in the routing audit',async t=>{
+ const h=harness(t,{caps:[codex]});h.store.syncModelCatalog(codex.models.map(model=>({provider:'codex',model,supported:true})));
+ const saved=h.store.updateRoleModelPreference('plan',{provider:'codex',model:'gpt-6-astra',effort:'high'},h.store.settingsRevision());assert.equal(saved.status,'ok');
+ const id=h.store.submit('Design a robust synchronization layer',h.cwd);await h.coordinator.tick();
+ const decision=(h.store.events(id) as any[]).filter(e=>e.type==='routing_decision').map(e=>JSON.parse(e.payload)).find(e=>e.role==='plan');
+ assert.ok(decision);assert.equal(decision.chosen.model,'gpt-6-astra');assert.deepEqual(decision.roleModelPreference,{provider:'codex',model:'gpt-6-astra',effort:'high',applied:true,reason:'eligible model selected'});
+});
+test('a role preference cannot re-enable a provider disabled by system configuration',async t=>{
+ const h=harness(t,{caps:[codex],config:{providerPolicy:{codex:{enabled:false}}}});h.store.syncModelCatalog(codex.models.map(model=>({provider:'codex',model,supported:true})));
+ h.store.updateRoleModelPreference('plan',{provider:'codex',model:'gpt-6-astra',effort:null},h.store.settingsRevision());
+ const id=h.store.submit('Design a synchronization layer',h.cwd);await h.coordinator.tick();
+ assert.equal(h.calls.length,0);const events=h.store.events(id) as any[];assert.ok(events.some(e=>e.type==='role_model_preference_skipped'&&JSON.parse(e.payload).reason.includes('disabled')));
+});
 test('parallelism: independent work fans out; RAM, CPU, quota and ready-node count each limit it with a recorded reason',()=>{
  const wide=planParallelism({resources:okRes,limits,readyNodes:3,providers:[load('claude'),load('codex'),load('antigravity')],stopPercent:5});
  assert.equal(wide.slots,3);assert.equal(wide.measurements.cpuRatio,.1);assert.equal(wide.measurements.providers.length,3);

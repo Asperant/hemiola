@@ -5,6 +5,7 @@ import {join,extname,sep,isAbsolute} from 'node:path';
 import type {Store} from '../queue/task-store.js';
 import type {Config} from '../../config/schema.js';
 import type {Capability} from '../claw/capability-check.js';
+import type {Provider} from '../quota/cclimits-adapter.js';
 import {redact} from '../security.js';
 import * as q from './queries.js';
 import * as L from './live.js';
@@ -111,6 +112,22 @@ export function createPanel(opts:PanelOptions){
    if(path==='/api/tasks'){const b=await body(req);return send(res,201,createTask(store,b));}
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
    if(path==='/api/settings/config'){const b=await body(req);return send(res,200,await admin.applySetting(b));}
+   if(path==='/api/role-models'){
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['role','provider','model','effort','revision'].includes(k))||!['plan','node','final'].includes(b.role)||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Rol modeli tercihi veya ayar revizyonu geçersiz.',400);
+    const automatic=b.provider===undefined&&b.model===undefined&&b.effort===undefined;
+    let value:null|{provider:string;model:string;effort:string|null}=null;
+    if(!automatic){
+     if(!['claude','codex','antigravity'].includes(b.provider)||typeof b.model!=='string'||b.model.length<1||b.model.length>120||('effort'in b&&b.effort!==null&&typeof b.effort!=='string'))throw new ControlError('Sağlayıcı ve model seçilmeli; effort isteğe bağlıdır.',400);
+     const catalog=await caps();const cap=catalog.find(c=>c.provider===b.provider);if(!cap||!cap.models.includes(b.model)||b.provider==='antigravity'&&!/^gemini-/i.test(b.model))throw new ControlError('Model kurulu sağlayıcının desteklenen listesinde yok.',409);
+     const cfg=fresh().value;const provider=b.provider as Provider;if(!cfg.providers.includes(provider)||cfg.providerPolicy[provider]?.enabled===false)throw new ControlError('Sağlayıcı sistem yapılandırmasında kapalı; rol tercihi bu sınırı açamaz.',409);
+     const pref=store.modelPreferences().find(m=>m.provider===b.provider&&m.model===b.model);if(!pref?.supported||!pref.enabled)throw new ControlError('Rol tercihi yalnızca açık ve desteklenen modellerden seçilebilir.',409);
+     const suffix=/-(low|medium|high|xhigh|max)$/.exec(b.model)?.[1];const efforts=cap.metadata?.[b.model]?.efforts??(suffix?[suffix]:[]);
+     if(b.effort!==undefined&&b.effort!==null&&(!efforts.includes(b.effort)||!['low','medium','high','xhigh','max'].includes(b.effort)))throw new ControlError('Bu model için seçilen effort kurulu CLI tarafından bildirilmedi.',409);
+     value={provider:b.provider,model:b.model,effort:b.effort??null};
+    }
+    const changed=store.updateRoleModelPreference(b.role,value,b.revision);if(changed.status==='conflict')throw new ControlError('Ayarlar başka bir ekranda değişti; güncel değerleri yükleyip yeniden deneyin.',409,'settings_conflict');
+    return send(res,200,{role:b.role,...(value?{...value}:{automatic:true}),revision:changed.revision,appliesTo:'new routing decisions; preference is skipped when any eligibility gate rejects it'});
+   }
    const providerSetting=/^\/api\/providers\/(claude|codex|antigravity)\/preferences$/.exec(path);
    if(providerSetting){const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['enabled','revision'].includes(k))||typeof b.enabled!=='boolean'||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Sağlayıcı tercihi veya ayar revizyonu geçersiz.',400);
     const provider=providerSetting[1]!;const cfg=fresh().value;const canEnable=cfg.providers.includes(provider as any)&&cfg.providerPolicy[provider as 'claude']?.enabled!==false;

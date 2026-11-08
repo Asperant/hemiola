@@ -85,6 +85,19 @@ test('model settings require the local CSRF session and persist enabled state; u
  assert.equal(after.models.find((m:any)=>m.provider==='codex'&&m.model==='supported').selectedEffort,'max');
 });
 
+test('role model preferences are revisioned, limited to enabled supported catalog entries, and reset to automatic',async t=>{
+ const listed=caps.map(c=>c.provider==='codex'?{...c,metadata:{supported:{efforts:['low','high']}}}:c);const f=await setup(t,{capabilities:async()=>listed});const s=await login(f.base);
+ assert.equal((await fetch(f.base+'/api/role-models',{method:'POST'})).status,401);
+ const before=await (await fetch(f.base+'/api/models',{headers:{cookie:s.cookie}})).json() as any;assert.deepEqual(before.rolePreferences,{});
+ assert.equal((await post(f.base,'/api/role-models',s,{role:'made-up',revision:before.revision})).status,400);
+ assert.equal((await post(f.base,'/api/role-models',s,{role:'plan',provider:'codex',model:'supported',effort:'medium',revision:before.revision})).status,409);
+ const saved=await post(f.base,'/api/role-models',s,{role:'plan',provider:'codex',model:'supported',effort:'high',revision:before.revision});assert.equal(saved.status,200);const data=await saved.json() as any;
+ assert.deepEqual(f.store.roleModelPreferences().plan,{provider:'codex',model:'supported',effort:'high'});assert.equal(data.revision,before.revision+1);
+ assert.equal((await post(f.base,'/api/role-models',s,{role:'plan',revision:before.revision})).status,409,'stale settings cannot overwrite a newer role choice');
+ const reset=await post(f.base,'/api/role-models',s,{role:'plan',revision:data.revision});assert.equal(reset.status,200);assert.equal(reset.status===200,(await reset.json() as any).automatic);
+ assert.deepEqual(f.store.roleModelPreferences(),{});assert.equal(f.store.events('settings').filter((e:any)=>e.type==='role_model_preference_changed').length,2);
+});
+
 test('provider preferences require session and revision, can only restrict config, and are audited atomically',async t=>{
  const f=await setup(t);const s=await login(f.base);assert.equal((await fetch(f.base+'/api/providers/codex/preferences',{method:'POST'})).status,401);
  const before=await (await fetch(f.base+'/api/providers',{headers:{cookie:s.cookie}})).json() as any;const codex=before.items.find((p:any)=>p.provider==='codex');assert.equal(codex.settings.enabled,true);assert.equal(codex.settings.canEnable,true);

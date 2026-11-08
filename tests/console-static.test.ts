@@ -47,6 +47,12 @@ test('root mapping: `/` serves the selected UI; the other stays at /next/ (previ
  assert.equal((await fetch(b.base+'/legacy',{redirect:'manual'})).status,302);
 });
 
+test('model Settings exposes role-level soft preferences and an automatic reset',()=>{
+ const settings=readFileSync(join(CONSOLE,'js/views/settings.js'),'utf8');
+ for(const text of ['Rol modelleri','Planlayıcı','Yazıcı ajanlar','Nihai yanıt','role-model-save','Otomatik'])assert.ok(settings.includes(text),`missing role preference UI text: ${text}`);
+ assert.ok(settings.includes('/api/role-models'));assert.match(settings,/otomatik yönlendirmeyi durdurmaz/);
+});
+
 test('XSS / CSP guarantees of the console sources: no HTML sinks, no eval, no inline style or script, no external origins',()=>{
  const all=files(CONSOLE);assert.ok(all.length>20);
  for(const p of all){const rel=p.slice(SOURCE.length+1);const src=readFileSync(p,'utf8');const ext=extname(p);
