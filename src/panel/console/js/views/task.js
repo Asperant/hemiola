@@ -32,7 +32,8 @@ export const taskDetail={
     const jobs=[settle(get('/api/tasks/'+id)),settle(get('/api/tasks/'+id+'/live')),settle(get('/api/runs'+qs({task:id,limit:200})))];
     const ev=eventTabs[tab];if(ev)jobs.push(settle(get('/api/events'+qs({v:2,task:id,limit:100,category:ev.category,type:ev.type,before:route.query.before}))));
     const [task,live,runs,events]=await Promise.all(jobs);
-    const diff=tab==='files'?await settle(get('/api/tasks/'+id+'/diff')):null;
+    const needsRecoveryDiff=task.ok&&['BLOCKED','FAILED'].includes(task.data.status);
+    const diff=tab==='files'||needsRecoveryDiff?await settle(get('/api/tasks/'+id+'/diff')):null;
     const items=runs.ok?runs.data.items:[];
     return {id,task,live,runs,diff,events:events||(prev&&prev.events)||null,eventsTab:ev?tab:prev&&prev.eventsTab,nodes:task.ok?annotateNodes(task.data,items):[]};
   },
@@ -70,7 +71,7 @@ export const taskDetail={
         h('span',{class:'mono faint',title:t.id},shortId(t.id)),h('span',{class:'muted trunc',title:t.cwd,style:{maxWidth:'360px'}},midTrunc(t.cwd,52)))),
       h('div',{class:'row'},acts.map(a=>h('button',{class:['btn',a.tone],type:'button','data-act':'task-action','data-arg':`${t.id}:${a.id}`,disabled:!a.enabled||null,title:a.reason||null,'aria-disabled':a.enabled?null:'true'},a.label)),
         ['BLOCKED','FAILED','CANCELLED'].includes(t.status)?h('button',{class:'btn desktop-only',type:'button','data-act':'clone',title:'Aynı istek ve proje; yeni bütçeyle başlatılır'},icon('copy'),'Yeni görev olarak kopyala'):null));
-    const band=decisionBand(dec,t);
+    const band=decisionBand(dec,t,m.diff?.ok?m.diff.data:null,m.diff&&!m.diff.ok?m.diff.error:null);
     const tabBar=tabs(TABS.map(([id,label])=>({id,label,href:link({route:'tasks',id:t.id,tab:id==='overview'?null:id}),badge:tabBadge(id,t,runs,m)})),tab,'Görev sekmeleri');
     const content=T.render(tab,{t,live,runs,m,route,ctx,now});
     return h('div',null,header,band,tabBar,h('div',{class:'task-grid'},h('div',{class:'task-main',role:'tabpanel'},content),summaryRail(t,live,runs,now)));
@@ -104,7 +105,7 @@ function progressSummary(t){
  if(t.status==='BLOCKED'||t.status==='FAILED')return `${phase} · İncelemeniz gerekiyor`;
  return `${phase} · Adım bilgisi henüz yok`;
 }
-function recoveryBox(t){
+function recoveryBox(t,diff,diffError){
  if(!['BLOCKED','FAILED'].includes(t.status))return null;
  const auth=t.outcome?.code==='auth_required'||t.blocked?.reason==='auth_required';
  const options=t.recoveryOptions||{};const files=t.files?.available?(t.files.files||[]).slice(0,25):[];
@@ -113,17 +114,20 @@ function recoveryBox(t){
   auth?h('div',{class:'row'},h('span',null,'Sağlayıcı oturumunu düzeltin; panel sağlayıcıya giriş yapmaz.'),btn('Sağlayıcıları aç',{href:link({route:'providers'})})):null,
   options.increaseCalls?btn('Çağrı bütçesini artır ve sürdür',{act:'guided-recovery',arg:'increase_calls',cls:'primary'}):null,
   options.projectRepair?btn('Bu görevde proje kapsamında onar',{act:'guided-recovery',arg:'project_repair'}):null,
-  files.length?h('details',null,h('summary',null,'Belirli dosyaları onarıma ekle'),h('div',{class:'stack',style:{marginTop:'8px'}},files.map(f=>h('label',{class:'row wrap-any'},h('input',{type:'checkbox',class:'recovery-scope',value:f.path}),mono(f.path))),btn('Seçilen dosyalarla sürdür',{act:'guided-recovery',arg:'expand_repair_scope'}))):null,
+  files.length?h('details',null,h('summary',null,'Belirli dosyaları onarıma ekle'),h('div',{class:'stack',style:{marginTop:'8px'}},
+   files.map(f=>h('label',{class:'row wrap-any'},h('input',{type:'checkbox',class:'recovery-scope',value:f.path}),mono(f.path))),
+   diff?h('div',{class:'stack'},h('b',null,'Dosya farkı'),diff.patch?h('pre',{class:'raw diff-view',tabindex:'0','aria-label':'Kurtarma öncesi dosya farkı'},diff.patch):h('div',{class:'muted'},'Gösterilecek metin farkı yok.'),diff.note?h('div',{class:'faint'},diff.note):null):diffError?errBox(diffError,false):h('div',{class:'muted'},'Dosya farkı henüz belirlenemedi.'),
+   btn('Seçilen dosyalarla sürdür',{act:'guided-recovery',arg:'expand_repair_scope'}))):null,
   h('div',{class:'faint'},'Seçiminiz yalnızca bu göreve uygulanır. Sandbox, korumalı yollar ve global sınırlar değişmez.')),{id:'recovery'});
 }
-function decisionBand(d,t){
+function decisionBand(d,t,diff=null,diffError=null){
   const toneIcon={ok:'check',warn:'alert',bad:'x',info:'play',unk:'help'}[d.tone]||'info';
   return h('section',{class:['band',d.tone],'aria-label':'Karar ve sıradaki adım','data-k':'band'},icon(d.icon||toneIcon,{cls:'ic',size:20}),
     h('div',{class:'stack',style:{gap:'4px',minWidth:0}},h('h2',null,d.title),d.lines.map(l=>h('div',{class:'muted',style:{color:'var(--text)'}},l)),
       d.question?h('div',{class:'stack',style:{gap:'2px',marginTop:'4px'}},h('b',null,'Ajanın sorusu: '),h('span',{class:'wrap-any'},d.question.text),d.question.options.length?h('ul',{style:{margin:'2px 0',paddingLeft:'18px'}},d.question.options.map(o=>h('li',null,o))):null):null,
       d.action?h('div',null,h('b',null,'Sıradaki adım: '),d.action):null,
       d.facts.length?h('div',{class:'facts'},d.facts.map(f=>h('span',{'data-k':f.k},f.k+': ',h('b',{class:'tone-'+f.tone},f.v)))):null,
-      d.raw?fold('Teknik ayrıntı (Gelişmiş)',h('pre',{class:'raw'},d.raw)):null,recoveryBox(t),
+      d.raw?fold('Teknik ayrıntı (Gelişmiş)',h('pre',{class:'raw'},d.raw)):null,recoveryBox(t,diff,diffError),
       t.blocked?fold('Engel kanıtı (Gelişmiş)',kv([['Sağlayıcı',t.blocked.provider?providerName(t.blocked.provider):'—'],['Düğüm',t.blocked.node||'—'],['Kanıt (temizlenmiş)',(t.blocked.evidence||[]).join(' · ')||'—'],['Süreç sonlandırma',t.blocked.termination?`${t.blocked.termination.containment}${t.blocked.termination.treeTerminated===true?' · ağaç doğrulandı':t.blocked.termination.treeTerminated===false?' · ağaç DOĞRULANAMADI':' · bilinmiyor'}`:'bu çağrıyı orkestratör sonlandırmadı']])):null),
     h('span'));
 }

@@ -6,10 +6,11 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {Store} from '../src/queue/task-store.js';
 import {capturePin} from '../src/execution/git-pin.js';
+import {GitManager} from '../src/execution/git-manager.js';
 import {taskDiff,revertTaskCommit} from '../src/panel/task-git-review.js';
 
 function fixture(t:any){
- const dir=mkdtempSync(join(tmpdir(),'task-git-review-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const dir=mkdtempSync(join(tmpdir(),'repo-fixture-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const repo=join(dir,'repo');mkdirSync(repo);const run=(args:string[])=>execFileSync('git',args,{cwd:repo,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
  run(['init','--quiet']);run(['config','user.name','Test User']);run(['config','user.email','test@example.invalid']);
  writeFileSync(join(repo,'README.md'),'base\n');run(['add','.']);run(['commit','--quiet','-m','base']);const pin=capturePin(repo);
@@ -28,6 +29,19 @@ test('task diff is bounded to visible paths and safe revert creates a new commit
  assert.equal(result.status,'reverted');assert.notEqual(result.revertCommit,f.commit);assert.equal(existsSync(join(f.repo,'src/change.ts')),false);
  assert.equal(f.run(['status','--porcelain']), '');assert.ok(f.store.events(f.id).some((e:any)=>e.type==='task_git_reverted'));
  assert.throws(()=>revertTaskCommit(f.store,f.id,{expectCommit:f.commit,expectHead:result.revertCommit}),/güncel değil/);
+});
+
+test('blocked task diff shows only safe worktree paths and keeps user-dirty baseline files out',t=>{
+ const f=fixture(t);writeFileSync(join(f.repo,'user.txt'),'user baseline\n');const manager=new GitManager(f.repo,join(f.dir,'backup'),capturePin(f.repo));const baseline=manager.snapshot();
+ writeFileSync(join(f.repo,'src','change.ts'),'export const value = 3;\n');writeFileSync(join(f.repo,'new.ts'),'export const fresh = true;\n');
+ writeFileSync(join(f.repo,'.env'),'TOKEN=private-current\n');
+ const id=f.store.submit('blocked task',f.repo);f.store.patch(id,'BLOCKED',{gitPin:capturePin(f.repo),baseline});
+ const d=taskDiff(f.store,id);
+ assert.equal(d.commit,null);assert.equal(d.source,'working_tree');assert.equal(d.revertAvailable,false);
+ assert.deepEqual(d.files.map((x:any)=>x.path).sort(),['new.ts','src/change.ts']);
+ assert.match(d.patch,/export const value = 3/);assert.match(d.patch,/export const fresh = true/);
+ assert.doesNotMatch(d.patch,/user baseline|private-current|\.env/);
+ assert.equal(readFileSync(join(f.repo,'user.txt'),'utf8'),'user baseline\n');
 });
 
 test('dirty user files and stale heads refuse revert without changing user data',t=>{

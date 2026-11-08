@@ -1,4 +1,6 @@
 import {execFileSync} from 'node:child_process';
+import {lstatSync,readFileSync,realpathSync} from 'node:fs';
+import {relative,resolve} from 'node:path';
 import type {Store} from '../queue/task-store.js';
 import {gitEnv} from '../execution/git-safe.js';
 import {isPinned,trustedGit,GitUntrusted,type GitPin} from '../execution/git-pin.js';
@@ -7,6 +9,7 @@ import {ControlError} from './control.js';
 
 const HASH=/^[0-9a-f]{40,64}$/;
 const DIFF_LIMIT=240_000;
+const UNTRACKED_LIMIT=100_000;
 const git=(pin:Extract<GitPin,{top:string}>,cwd:string,args:string[],maxBuffer=512*1024)=>trustedGit(pin,cwd,args,{env:gitEnv(),encoding:'utf8',timeout:5000,maxBuffer,stdio:['ignore','pipe','ignore']});
 const payloadOf=(raw:string)=>{try{return JSON.parse(raw)||{};}catch{return {};}};
 function taskOf(store:Store,id:string){const task=store.get(id);if(!task)throw new ControlError('Görev bulunamadı.',404);return {task,payload:payloadOf(task.payload)};}
@@ -17,10 +20,32 @@ function safeReviewPath(path:string){
 }
 function trustedError(e:any):never{if(e instanceof GitUntrusted)throw new ControlError('Git güvenlik kontrolü başarısız; değişiklik yapılmadı.',409,'git_untrusted');throw e;}
 
+function worktreeDiff(pin:Extract<GitPin,{top:string}>,task:any,payload:any){
+ const baseline=payload.baseline;
+ if(!baseline||baseline.version!==2||baseline.root!==pin.top||typeof baseline.head!=='string')throw new ControlError('Bu görev için güvenilir başlangıç noktası yok; çalışma ağacı diff’i üretilemedi.',409);
+ const head=git(pin,task.cwd,['rev-parse','--verify','HEAD']).trim();if(head!==baseline.head)throw new ControlError('Depo HEAD’i görev başladıktan sonra değişti; güncel çalışma ağacı diff’i belirsiz.',409,'stale_head');
+ const status=git(pin,task.cwd,['status','--porcelain=v1','-z','--untracked-files=all','--no-renames']);const rows=status.split('\0').filter(x=>x.length>=4&&x[2]===' ').map(x=>({status:x.slice(0,2)==='??'?'??':x.slice(0,2).trim()||'?',path:x.slice(3)}));
+ const dirtyAtStart=baseline.dirty&&typeof baseline.dirty==='object'?baseline.dirty:{};const changed=rows.filter(x=>!Object.hasOwn(dirtyAtStart,x.path));const visible=changed.filter(x=>safeReviewPath(x.path)&&!/[\u0000-\u001f\u007f]/.test(x.path)).slice(0,100);const omitted=rows.length-visible.length;
+ const tracked=visible.filter(x=>x.status!=='??');let patch='';
+ if(tracked.length)patch=git(pin,task.cwd,['--literal-pathspecs','diff','--no-ext-diff','--no-textconv','--no-color','--no-renames','--unified=3',head,'--',...tracked.map(x=>x.path)],768*1024);
+ const additions:string[]=[];let untrackedBytes=0;let truncated=rows.length>100;
+ for(const row of visible.filter(x=>x.status==='??')){
+  try{
+   const full=resolve(pin.top,row.path);const rel=relative(pin.top,full);if(!rel||rel==='..'||rel.startsWith('../'))continue;
+   const st=lstatSync(full);if(!st.isFile()||st.isSymbolicLink()||st.size>UNTRACKED_LIMIT||untrackedBytes+st.size>UNTRACKED_LIMIT){additions.push(`\n[${row.path}: yeni dosya içeriği güvenli boyut sınırını aşıyor]\n`);truncated=true;continue;}
+   if(realpathSync(full)!==full)continue;const buf=readFileSync(full);if(buf.includes(0)){additions.push(`\n[${row.path}: ikili dosya içeriği gösterilmiyor]\n`);continue;}
+   const text=buf.toString('utf8');untrackedBytes+=buf.length;const lines=text.replace(/\r\n/g,'\n').split('\n');if(lines.at(-1)==='')lines.pop();
+   additions.push(`diff --git a/${row.path} b/${row.path}\nnew file\n--- /dev/null\n+++ b/${row.path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(x=>'+'+x).join('\n')}\n`);
+  }catch{/* a file removed or replaced during this read is omitted */}
+ }
+ const cleaned=redact(patch+additions.join(''));if(cleaned.length>DIFF_LIMIT)truncated=true;
+ return {commit:null,head,source:'working_tree',files:visible.map(x=>({status:x.status,path:redact(x.path).slice(0,300)})),patch:cleaned.slice(0,DIFF_LIMIT),omittedFiles:omitted,revertAvailable:false,revertReason:'Çalışma ağacı değişikliği otomatik geri alınamaz.',truncated,note:'Anlık fark. Dosya görevden sonra elle değiştirildiyse bu değişiklik de görünebilir; geri alma sunulmaz.'};
+}
+
 /** Bounded, read-only review of the task commit. Hidden and credential-like paths are omitted. */
 export function taskDiff(store:Store,id:string){
  const {task,payload}=taskOf(store,id);const pin=pinOf(payload);const commit=payload.commit;
- if(typeof commit!=='string'||!HASH.test(commit))throw new ControlError('Bu görev için doğrulanabilir bir commit yok.',409);
+ if(typeof commit!=='string'||!HASH.test(commit))try{return worktreeDiff(pin,task,payload);}catch(e:any){if(e instanceof ControlError)throw e;trustedError(e);}
  try{
   const resolved=git(pin,task.cwd,['rev-parse','--verify',`${commit}^{commit}`]).trim();if(resolved!==commit)throw new ControlError('Görev commit’i doğrulanamadı.',409);
   const raw=git(pin,task.cwd,['diff-tree','--root','--no-commit-id','--name-only','-r','-z','--no-renames',commit]);
