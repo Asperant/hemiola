@@ -230,6 +230,14 @@ test('task detail: outcome, budget, effective policy, commit withheld, git trust
  assert.equal((await get(f.base,s,'/api/tasks?project='+encodeURIComponent(f.cwd))).body.total,5);assert.equal((await get(f.base,s,'/api/tasks?project=/other')).body.total,0);assert.equal((await get(f.base,s,'/api/tasks?limit=2&offset=4')).body.items.length,1);
 });
 
+test('task detail reports working time without queue or paused intervals',async t=>{
+ const f=await startFixture({tasks:[]});t.after(()=>f.close());const s=await login(f.base);const now=Date.now();
+ const id=taskRow(f.store,{prompt:'progress fixture',cwd:f.cwd,status:'RUNNING',createdAt:now-20_000,payload:{phase:'execution'}});
+ ev(f.store,id,'RUNNING',{},now-10_000);ev(f.store,id,'PAUSED',{},now-7_000);ev(f.store,id,'RUNNING',{},now-5_000);
+ const d=(await get(f.base,s,`/api/tasks/${id}`)).body;
+ assert.ok(d.workDurationMs>=7_900&&d.workDurationMs<=8_100,`work time ${d.workDurationMs}ms excludes 3s paused and 10s queued`);
+});
+
 test('retry safety: server computes and ENFORCES the advice; stale screens are refused; legacy records keep working; the retry is audited',async t=>{
  const f=await startFixture({tasks:['budget','cleanup','refused']});t.after(()=>f.close());const s=await login(f.base);
  // budget exhausted without room: refused

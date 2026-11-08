@@ -6,7 +6,7 @@ import {icon} from '../ui/icons.js';
 import {taskActionList} from '../ui/actions.js';
 import {openNewTask} from '../ui/newtask.js';
 import {taskTitle,decisionFor,phaseStrip,nodeCounts,listProtection} from '../core/logic.js';
-import {providerName,limitingInfo,RETRY_REASON,EFFECTIVE} from '../core/i18n.js';
+import {providerName,limitingInfo,RETRY_REASON,EFFECTIVE,WAIT_REASON} from '../core/i18n.js';
 import {fmtClock,fmtDur,fmtNum,fmtCompact,baseName,shortId,fmtDateTime,midTrunc} from '../core/format.js';
 import {link,setQuery} from '../core/router.js';
 import * as T from './task-tabs.js';
@@ -46,9 +46,9 @@ export const taskDetail={
     const dec=decisionFor(t,live,now);const acts=taskActionList(t);
     const strip=phaseStrip(t);
     const header=h('div',{class:'page-h'},h('div',{class:'titles'},
-      h('h1',{class:'wrap-any'},taskTitle(t)),
+      h('h1',{class:'wrap-any'},taskTitle(t)),h('div',{class:'muted task-progress'},progressSummary(t)),
       h('div',{class:'row',style:{marginTop:'6px'}},statusBadge(t.status),phases(strip),
-        h('span',{class:'muted'},'Süre ',t.finishedAt?fmtDur(t.finishedAt-t.createdAt):h('span',{'data-tick':'elapsed','data-ts':t.createdAt},fmtClock(now-t.createdAt))),
+        h('span',{class:'muted'},'Toplam süre ',t.finishedAt?fmtDur(t.finishedAt-t.createdAt):h('span',{'data-tick':'elapsed','data-ts':t.createdAt},fmtClock(now-t.createdAt))),t.workDurationMs!=null?h('span',{class:'muted'},'Çalışma süresi ',fmtDur(t.workDurationMs)):null,
         h('span',{class:'mono faint',title:t.id},shortId(t.id)),h('span',{class:'muted trunc',title:t.cwd,style:{maxWidth:'360px'}},midTrunc(t.cwd,52)))),
       h('div',{class:'row'},acts.map(a=>h('button',{class:['btn',a.tone],type:'button','data-act':'task-action','data-arg':`${t.id}:${a.id}`,disabled:!a.enabled||null,title:a.reason||null,'aria-disabled':a.enabled?null:'true'},a.label)),
         ['BLOCKED','FAILED','CANCELLED'].includes(t.status)?h('button',{class:'btn desktop-only',type:'button','data-act':'clone',title:'Aynı istek ve proje; yeni bütçeyle başlatılır'},icon('copy'),'Yeni görev olarak kopyala'):null));
@@ -64,6 +64,27 @@ function tabBadge(id,t,runs,m){
   if(id==='files')return t.commitWithheld?'⚠':(t.files&&t.files.scopeViolation)?'⚠':null;
   if(id==='verification')return t.verification.length?(t.verification.at(-1).ok?'✔':'✖'):null;
   return null;
+}
+function progressSummary(t){
+ const nodes=t.nodes||[];
+ if(nodes.length){
+  const done=nodes.filter(n=>n.status==='COMPLETED').length;
+  const active=nodes.filter(n=>n.status==='RUNNING').length;
+  const waiting=nodes.filter(n=>n.wait||['WAITING','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(n.status)).length;
+  const queued=Math.max(0,nodes.length-done-active-waiting);
+  const parts=[`${done}/${nodes.length} adım tamamlandı`];if(active)parts.push(`${active} çalışıyor`);if(waiting)parts.push(`${waiting} bekliyor`);if(queued)parts.push(`${queued} sırada`);
+  const expanded=(t.scheduler?.dynamic||[]).length;
+  if(expanded)parts.push(`plan ${expanded} kez genişledi`);
+  if(t.status==='RUNNING'||t.status==='RECOVERING')parts.push('Sizden bir işlem beklenmiyor');
+  else if(t.status==='WAITING_FOR_QUOTA'||t.status==='WAITING_FOR_RESOURCES')parts.push(t.waitReason?`Bekleme: ${t.waitReason}`:'Kaynak bekleniyor');
+  else if(t.status==='PAUSED')parts.push('Devam ettirmeniz bekleniyor');
+  else if(t.status==='BLOCKED'||t.status==='FAILED')parts.push('İncelemeniz gerekiyor');
+  return parts.join(' · ');
+ }
+ const phase=t.phase==='planning'?'Plan hazırlanıyor':t.phase==='verification'?'Değişiklikler denetleniyor':t.phase==='final'?'Sonuç hazırlanıyor':'Görev sıraya alındı';
+ if(t.status==='PAUSED')return `${phase} · Devam ettirmeniz bekleniyor`;
+ if(t.status==='BLOCKED'||t.status==='FAILED')return `${phase} · İncelemeniz gerekiyor`;
+ return `${phase} · Adım bilgisi henüz yok`;
 }
 function decisionBand(d,t){
   const toneIcon={ok:'check',warn:'alert',bad:'x',info:'play',unk:'help'}[d.tone]||'info';

@@ -114,6 +114,20 @@ function progress(store:Store,id:string,status:string,phase?:string){
  return phase==='planning'?5:phase?10:0;
 }
 
+/** Total time in RUNNING/RECOVERING states, excluding queue and paused intervals. */
+function workDuration(events:any[],status:string,now:number){
+ let start:number|null=null,total=0,known=false;
+ for(const e of events){
+  if(!['RUNNING','RECOVERING','READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES','PAUSED','COMPLETED','FAILED','BLOCKED','CANCELLED'].includes(e.type))continue;
+  known=true;const at=Number(e.created_at);if(!Number.isFinite(at))continue;
+  if(e.type==='RUNNING'||e.type==='RECOVERING'){if(start===null)start=at;}
+  else if(start!==null){total+=Math.max(0,at-start);start=null;}
+ }
+ if(start!==null)total+=Math.max(0,now-start);
+ if(!known&&['RUNNING','RECOVERING'].includes(status))return null;
+ return known?total:null;
+}
+
 type Assignment={seq:number;taskId:string;node:string;provider:string;model:string;effort:string;quotaKnown:boolean;startedAt:number;error:string|null;handedOff:boolean};
 /** Walks the append-only event log; an agent run ends at a provider_error (quota => handed to another provider). */
 function assignments(store:Store,taskId?:string,limit=400){
@@ -158,7 +172,7 @@ export function taskDetail(store:Store,id:string,now=Date.now(),cfg?:Config){
  const verification=events.filter(e=>e.type==='verification').map(e=>({at:e.created_at,...sanitizeChecks(parse(e.payload))}));
  const errors=events.filter(e=>e.type==='provider_error').map(e=>({at:e.created_at,detail:text(e.payload,800)}));
  const usage=[...new Set(all.map(a=>a.provider))].map(p=>({provider:p,...tokens(store,id,p)!}));
- return {id:t.id,prompt:text(t.prompt,20000),cwd:t.cwd,status:t.status,priority:t.priority,phase:payload.phase??null,progress:progress(store,id,t.status,payload.phase),createdAt:t.created_at,startedAt:first,finishedAt:terminal?(firstTerminal??t.updated_at):null,updatedAt:t.updated_at,nextAt:t.next_at||null,waitReason:text(payload.waitReason,400),error:text(payload.error,2000),pendingControl:store.pendingControl(id),
+ return {id:t.id,prompt:text(t.prompt,20000),cwd:t.cwd,status:t.status,priority:t.priority,phase:payload.phase??null,progress:progress(store,id,t.status,payload.phase),workDurationMs:workDuration(events,t.status,now),createdAt:t.created_at,startedAt:first,finishedAt:terminal?(firstTerminal??t.updated_at):null,updatedAt:t.updated_at,nextAt:t.next_at||null,waitReason:text(payload.waitReason,400),error:text(payload.error,2000),pendingControl:store.pendingControl(id),
   leader:leader?{provider:leader.provider,model:leader.model,effort:leader.effort}:null,finalOutput:lp?.finalBy?{provider:lp.finalBy.provider,model:lp.finalBy.model??'sağlayıcı varsayılanı',effort:lp.finalBy.effort??'sağlayıcı varsayılanı',switchedFromLeader:!!lp.switched,status:lp.status}:null,memory:payload.memory?{status:payload.memory.status,entries:payload.memory.entries??null,error:payload.memory.error?text(payload.memory.error,300):null}:null,rollback:payload.rollback??null,
   nodes:nodes.map(n=>({key:n.key,goal:text(n.goal,1000),status:n.status,attempts:n.attempts,startedAt:Number.isFinite(n.startedAt)?n.startedAt:null,finishedAt:Number.isFinite(n.finishedAt)?n.finishedAt:null,durationMs:Number.isFinite(n.startedAt)&&Number.isFinite(n.finishedAt)?Math.max(0,n.finishedAt-n.startedAt):null,provider:n.provider??null,model:n.model??null,effort:n.routing?.effort??n.effort??null,routing:n.routing??null,dependsOn:n.dependsOn||[],scopes:n.scopes||[],readOnly:!!n.readOnly,result:text(n.result,3000),handedOff:all.some(a=>a.node===n.key&&a.handedOff),priority:typeof n.priority==='number'?n.priority:null,kind:text(n.kind,30),complexity:typeof n.complexity==='number'?n.complexity:null,acceptance:Array.isArray(n.acceptance)?n.acceptance.slice(0,20).map((x:unknown)=>text(x,400)):n.acceptance?[text(n.acceptance,800)]:[],tools:Array.isArray(n.tools)?n.tools.slice(0,30).map((x:unknown)=>text(String(x),60)):[],recovery:n.recovery?{state:text(n.recovery.state,30),continuations:n.recovery.count??0,reason:text(n.recovery.reason,300)}:null})),
   assignments:all,handoffs,verification,errors,usage,commit:typeof payload.commit==='string'?payload.commit:null,result:text(payload.result,20000),validated:payload.validated??null,files:{...changedFiles(t.cwd,payload.commit,t.status,payload.gitPin),scopeViolation:latestScopeViolation(events)},scheduler:schedulerView(payload,events),
