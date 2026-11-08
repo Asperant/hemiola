@@ -33,7 +33,7 @@ async function setup(t:any,o:{config?:Record<string,unknown>;restart?:(w:ReturnT
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-sched-panel-'));const data=join(dir,'state');mkdirSync(data,{recursive:true});const cfgDir=join(dir,'cfg');mkdirSync(cfgDir);const configPath=join(cfgDir,'config.json');
  writeFileSync(configPath,JSON.stringify({providerConcurrency:2,maxAgents:3,providers:['claude','codex','antigravity'],futureUnknownKey:{keep:true},...(o.config??{})},null,2)+'\n',{mode:0o600});
  const store=new Store(join(data,'state.sqlite3'));const worker=fakeWorker(data,configPath);let calls=0;
- const panel=createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:schema.parse({}),resources:()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}),capabilities:async()=>caps,
+ const panel=createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:schema.parse({}),liveConfigPath:configPath,resources:()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}),capabilities:async()=>caps,
   scheduler:{configPath,verifyTimeoutMs:o.verifyTimeoutMs??1500,sleep:(ms:number)=>new Promise<void>(r=>setTimeout(r,Math.min(ms,5))),...(o.realLock?{}:{lock:<T>(fn:()=>Promise<T>)=>fn()}),restartWorker:async()=>{calls++;worker.restarts=calls;if(o.restart)await o.restart(worker,calls);else worker.restart();}}} as any);
  await panel.listen();const base=`http://127.0.0.1:${panel.address().port}`;
  t.after(async()=>{await panel.close();store.close();rmSync(dir,{recursive:true,force:true});});
@@ -78,12 +78,24 @@ test('E2 POST /api/scheduler: Origin, CSRF, content-type ve oturum korumaları d
 test('web config settings: scalar allowlist, schema validation, revision, CSRF, safe restart and worker verification',async t=>{
  const f=await setup(t);const settings=await (await f.get('/api/settings')).json() as any;
  assert.ok(settings.editable.keys.includes('maxRetries'));assert.ok(!settings.editable.keys.includes('sandboxMode'));
+ for(const k of ['adaptiveMaxPhases','quotaStopPercent','quotaRequireWeekly','quotaWeeklyStopPercent','requireKnownQuota','quotaEstimatePercent','quotaWeeklyEstimatePercent','quotaStaleMs','trustEstimatedCapabilities','processStopGraceMs'])assert.ok(settings.editable.keys.includes(k),k);
  assert.equal((await f.post('/api/settings/config',{key:'maxRetries',value:4,revision:0},{'x-csrf-token':'bad'})).status,403);
  for(const body of [{key:'sandboxMode',value:'off',revision:0},{key:'verification',value:[],revision:0},{key:'madeUp',value:1,revision:0},{key:'maxRetries',value:99,revision:0}])assert.equal((await f.post('/api/settings/config',body)).status,400,JSON.stringify(body));
  const before=f.raw();const result=await f.post('/api/settings/config',{key:'maxRetries',value:4,revision:0});const j=await result.json() as any;
  assert.equal(result.status,200,JSON.stringify(j));assert.equal(j.applied,true);assert.equal(f.cfg().maxRetries,4);assert.equal(f.cfg().providerConcurrency,2);assert.equal(f.worker.pid,1001);assert.equal(f.calls(),1);assert.equal(f.backups().length,1);assert.notEqual(f.raw(),before);
  const hb=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.equal(hb.effective.maxRetries,4);assert.equal(j.revision,1);assert.ok(f.store.db.prepare("SELECT 1 FROM events WHERE task_id='settings' AND type='config_settings_changed'").get());
  const stale=await f.post('/api/settings/config',{key:'maxRetries',value:3,revision:0});assert.equal(stale.status,409);assert.equal(f.cfg().maxRetries,4);assert.equal(f.calls(),1);
+});
+
+test('web settings persist quota, routing and optional phase controls into the worker configuration',async t=>{
+ const f=await setup(t);let revision=0;
+ for(const [key,value] of [['quotaStopPercent',14],['quotaRequireWeekly',false],['requireKnownQuota',false],['quotaEstimatePercent',1.25],['trustEstimatedCapabilities',true],['processStopGraceMs',8000],['adaptiveMaxPhases',6]] as const){
+  const r=await f.post('/api/settings/config',{key,value,revision});const j=await r.json() as any;assert.equal(r.status,200,JSON.stringify(j));revision=j.revision;assert.equal(f.cfg()[key],value,key);
+ }
+ const quota=(await (await f.get('/api/quota')).json()) as any;assert.equal(quota.stopPercent,14);
+ const hb=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.equal(hb.effective.quotaRequireWeekly,false);assert.equal(hb.effective.trustEstimatedCapabilities,true);assert.equal(hb.effective.processStopGraceMs,8000);
+ const clear=await f.post('/api/settings/config',{key:'adaptiveMaxPhases',value:null,revision});const j=await clear.json() as any;assert.equal(clear.status,200,JSON.stringify(j));assert.equal('adaptiveMaxPhases'in f.cfg(),false);assert.equal(f.calls(),8);
+ const hb2=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.equal(hb2.effective.adaptiveMaxPhases,null);
 });
 
 test('web config settings are refused while a task is active and do not touch config or restart the worker',async t=>{

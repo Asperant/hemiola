@@ -13,7 +13,7 @@ import {toast} from '../ui/toast.js';
 import {confirmDialog} from '../ui/modal.js';
 
 const ENUMS={MODE_NAME,SANDBOX_MODE,CONTAINMENT_MODE,ISOLATION_MODE,CONTRACT_MODE,ONOFF:{on:'Açık',off:'Kapalı'},REPAIR_SCOPE:{planned:'Yalnız planlanan dosyalar',project:'Tüm proje'}};
-const CONFIG_LIMITS={maxAgents:[1,16],providerConcurrency:[1,8],minFreeMemoryMb:[128,null],agentMemoryMb:[64,null],maxCpuRatio:[1,100],adaptiveAgentCpuCores:[0.05,16],adaptiveMaxNodes:[1,500],adaptiveMaxExpansions:[0,20],adaptiveMaxExpansionNodes:[1,50],adaptiveStarvationMs:[1000,null],pollMs:[100,null],stopPollMs:[100,5000],providerWaitMs:[0,null],adaptiveProviderCooldownMs:[1000,null],adaptiveProviderRecoveryMs:[1000,null],planningTimeoutMs:[1000,900000],providerTimeoutMs:[1000,null],quotaTtlMs:[1000,null],quotaMinReadMs:[0,null],quotaRetries:[0,5],quotaPostCallMinMs:[0,null],maxRetries:[0,5],taskMaxProviderCalls:[0,100000],adaptiveTaskBudgetMs:[60000,null],adaptiveTaskTokenBudget:[1000,null],planningMaxAttempts:[1,8],planRepairMax:[0,3],planRefineMax:[0,2],maxTaskResumes:[0,8],nodeRepairRounds:[0,4],repairWaveDepth:[1,6],taskRepairRounds:[0,12],maxNodeResumes:[0,4],writerNodeTimeoutMs:[0,3600000],nodeTimeoutCeilingMs:[30000,3600000],nodeProgressQuietMs:[0,3600000],planningStagedPromptChars:[500,null],planningStagedFiles:[100,null],fingerprintMaxBytes:[1048576,null],fingerprintMaxFiles:[100,5000000],verificationTimeoutMs:[1000,900000],updateIntervalMs:[60000,null],quotaStopPercent:[0,50],quotaWeeklyStopPercent:[0,50],quotaEstimatePercent:[0,25],quotaWeeklyEstimatePercent:[0,25],quotaStaleMs:[5000,null]};
+const CONFIG_LIMITS={maxAgents:[1,16],providerConcurrency:[1,8],minFreeMemoryMb:[128,null],agentMemoryMb:[64,null],maxCpuRatio:[1,100],adaptiveAgentCpuCores:[0.05,16],adaptiveMaxNodes:[1,500],adaptiveMaxExpansions:[0,20],adaptiveMaxExpansionNodes:[1,50],adaptiveMaxPhases:[1,100],adaptiveStarvationMs:[1000,null],pollMs:[100,null],stopPollMs:[100,5000],providerWaitMs:[0,null],adaptiveProviderCooldownMs:[1000,null],adaptiveProviderRecoveryMs:[1000,null],planningTimeoutMs:[1000,900000],providerTimeoutMs:[1000,null],processStopGraceMs:[500,60000],quotaTtlMs:[1000,null],quotaMinReadMs:[0,null],quotaRetries:[0,5],quotaPostCallMinMs:[0,null],maxRetries:[0,5],taskMaxProviderCalls:[0,100000],adaptiveTaskBudgetMs:[60000,null],adaptiveTaskTokenBudget:[1000,null],planningMaxAttempts:[1,8],planRepairMax:[0,3],planRefineMax:[0,2],maxTaskResumes:[0,8],nodeRepairRounds:[0,4],repairWaveDepth:[1,6],taskRepairRounds:[0,12],maxNodeResumes:[0,4],writerNodeTimeoutMs:[0,3600000],nodeTimeoutCeilingMs:[30000,3600000],nodeProgressQuietMs:[0,3600000],planningStagedPromptChars:[500,null],planningStagedFiles:[100,null],fingerprintMaxBytes:[1048576,null],fingerprintMaxFiles:[100,5000000],verificationTimeoutMs:[1000,900000],updateIntervalMs:[60000,null],quotaStopPercent:[0,50],quotaWeeklyStopPercent:[0,50],quotaEstimatePercent:[0,25],quotaWeeklyEstimatePercent:[0,25],quotaStaleMs:[5000,null]};
 export function fmtValue(e,v){
   if(v===undefined)return '—';
   const f=e.fmt;
@@ -31,7 +31,7 @@ export function fmtValue(e,v){
 }
 const group=(id)=>GROUPS.find(g=>g[0]===id);
 export default {
-  title:()=>'Settings',crumbs:(r)=>[{label:'Settings',href:'#/settings'},...(r.id?[{label:(group(r.id)||[0,r.id])[1]}]:[])],
+  title:()=>'Ayarlar',crumbs:(r)=>[{label:'Ayarlar',href:'#/settings'},...(r.id?[{label:(group(r.id)||[0,r.id])[1]}]:[])],
   skeleton:()=>section('Ayarlar',skeleton(8)),
   async load(route){
     const g=route.id||'general';
@@ -53,13 +53,13 @@ export default {
     async 'model-toggle'(arg,el,ctx){const [provider,model]=decodeURIComponent(arg).split('\n');if(!provider||!model)return;el.disabled=true;try{await post('/api/models',{provider,model,enabled:el.dataset.enabled!=='true',revision:Number(el.dataset.revision)});toast(el.dataset.enabled==='true'?'Model yeni görevler için kapatıldı.':'Model yeni görevler için açıldı.');ctx.refresh();}catch(e){toast(e.message||'Model ayarı kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
     async 'role-model-save'(role,el,ctx){const f=el.closest('[data-role-model-form]');const selected=f?.querySelector('select')?.value;if(!f||!['plan','node','final'].includes(role))return;const body={role,revision:Number(f.dataset.revision)};if(selected){const [provider,model,effort]=selected.split('\n');Object.assign(body,{provider,model,...(effort?{effort}:{})});}el.disabled=true;try{await post('/api/role-models',body);toast('Rol modeli tercihi kaydedildi. Kullanılamazsa uygun otomatik yönlendirme sürer.');ctx.refresh();}catch(e){toast(e.message||'Rol modeli tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
     async 'quality-balance-save'(arg,el,ctx){const f=el.closest('[data-quality-balance-form]');const mode=f?.querySelector('select')?.value;if(!f||!['economy','balanced','quality'].includes(mode))return;el.disabled=true;try{await post('/api/routing-preferences',{mode,revision:Number(f.dataset.revision)});toast('Kalite/maliyet dengesi kaydedildi; yeni provider çağrılarında uygulanır.');ctx.refresh();}catch(e){toast(e.message||'Kalite/maliyet tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
-    async 'config-setting'(key,el,ctx){const row=el.closest('[data-k]');const input=row?.querySelector('.config-input');if(!key||!input)return;let value=input.type==='checkbox'?input.checked:input.value===''?null:input.type==='number'?Number(input.value):input.value;if(value===null){toast('Bu ayar için bir değer girin.',{tone:'bad'});return;}if(row.dataset.configFormat==='ratio')value=Number(value)/100;await confirmDialog({title:'Yapılandırma ayarını uygula',summary:row.querySelector('b')?.textContent||'Ayar',confirmLabel:'Kaydet ve worker’ı yeniden başlat',effects:[['Uygulama','Ayar dosyası güvenli biçimde yedeklenir; değişiklik yeni görevlere uygulanır.'],['Çalışan görevler','Çalışan görev varken işlem reddedilir.'],['Geri alma','Worker yeni değeri doğrulamazsa önceki ayar geri yüklenir.']],run:async()=>{el.disabled=true;try{const r=await post('/api/settings/config',{key,value,revision:Number(el.dataset.revision)});toast(r.message);ctx.refresh();}catch(e){toast(e.message||'Ayar kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}}});},
+    async 'config-setting'(key,el,ctx){const row=el.closest('[data-k]');const input=row?.querySelector('.config-input');if(!key||!input)return;let value=input.type==='checkbox'?input.checked:input.value===''?null:input.type==='number'?Number(input.value):input.value;if(value===null&&row.dataset.configFormat!=='cap'){toast('Bir değer girin.',{tone:'bad'});return;}if(row.dataset.configFormat==='ratio')value=Number(value)/100;await confirmDialog({title:'Ayarı kaydet',summary:row.querySelector('b')?.textContent||'Ayar',confirmLabel:'Kaydet ve servisi yeniden başlat',effects:[['Ne olur','Yapılandırmanın yedeği alınır; servis yeni ayarla başlatılır.'],['Görevler','Çalışan görev varsa işlem yapılmaz.'],['Geri alma','Yeni ayar doğrulanamazsa önceki ayar geri yüklenir.']],run:async()=>{el.disabled=true;try{const r=await post('/api/settings/config',{key,value,revision:Number(el.dataset.revision)});toast(r.message);ctx.refresh();}catch(e){toast(e.message||'Ayar kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}}});},
     async 'save-task-defaults'(arg,el,ctx){const f=document.querySelector('#task-default-form');if(!f)return;const value=(name)=>f.querySelector(`[name="${name}"]`)?.value||'';const number=(name)=>value(name)===''?null:Number(value(name));const body={revision:Number(f.dataset.revision),maxActiveAgents:number('maxActiveAgents'),allowedProviders:[...f.querySelectorAll('[name="allowedProviders"]:checked')].map(x=>x.value),budget:{calls:number('calls'),durationMs:number('durationMinutes')===null?null:Number(value('durationMinutes'))*60_000,tokens:number('tokens')}};el.disabled=true;try{await post('/api/task-defaults',body);toast('Yeni görev varsayılanları kaydedildi.');ctx.refresh();}catch(e){toast(e.message||'Ayarlar kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
     async bind(name,value,el,ctx){if(!name.startsWith('model-effort:'))return;const [provider,model]=decodeURIComponent(name.slice(13)).split('\n');if(!provider||!model)return;el.disabled=true;try{await post('/api/models',{provider,model,effort:value||null,revision:Number(el.dataset.revision)});toast('Model tercihi kaydedildi; yeni yönlendirmelerde kullanılır.');ctx.refresh();}catch(e){toast(e.message||'Effort tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}}
   },
   render(m,route,ctx){
     const g=GROUPS.some(x=>x[0]===route.id)?route.id:'general';const now=ctx.serverNow();
-    const advanced=['scheduler','quota','safety','updates','diagnostics','about'];const isAdvanced=advanced.includes(g);const shown=GROUPS.filter(([id])=>isAdvanced?advanced.includes(id):!advanced.includes(id));
+    const advanced=['scheduler','quota','safety','taskPolicy','updates','diagnostics','about'];const isAdvanced=advanced.includes(g);const shown=GROUPS.filter(([id])=>isAdvanced?advanced.includes(id):!advanced.includes(id));
     const primary=tabs([{id:'basic',label:'Temel',href:link({route:'settings',id:null})},{id:'advanced',label:'Gelişmiş',href:link({route:'settings',id:'scheduler'})}],isAdvanced?'advanced':'basic','Ayar düzeyi');
     const nav=tabs(shown.map(([id,l])=>({id,label:l,href:link({route:'settings',id:id==='general'?null:id})})),g,'Ayar grupları');
     let body;
@@ -69,8 +69,9 @@ export default {
     else if(g==='diagnostics')body=diagnostics(m,now);
     else if(g==='about')body=about(m);
     else if(g==='tasks')body=h('div',{class:'stack',style:{gap:'var(--gap)'}},taskDefaultsForm(m.taskDefaults),settingsGroup(g,m,now));
+    else if(g==='taskPolicy')body=settingsGroup(g,m,now);
     else body=settingsGroup(g,m,now);
-    return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Ayarlar'),h('div',{class:'sub'},'Güvenlik sınırları korumalıdır. Gelişmiş yapılandırma yalnızca gerektiğinde gösterilir.'))),primary,nav,body);
+  return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Ayarlar'),h('div',{class:'sub'},'Görünümü ve yeni görevlerin çalışma tercihlerini yönetin.'))),primary,nav,body);
   },
 };
 function providerPreferences(result){
@@ -146,27 +147,28 @@ function taskDefaultsForm(result){
     btn('Varsayılanları kaydet',{act:'save-task-defaults',cls:'primary'})),{id:'task-defaults',sub:'Kaydedildiğinde hemen geçerli olur · yeni panel ve CLI görevleri'});
 }
 function settingsGroup(g,m,now){
-  const s=m.settings;if(!s.ok)return section('Ayarlar',errBox(s.error));const d=s.data;const meta=group(g);
-  const rows=catalogOf(g).map(e=>{
+  const s=m.settings;if(!s.ok)return section('Ayarlar',errBox(s.error));const d=s.data;const meta=group(g);const sourceGroup=g==='taskPolicy'?'tasks':g;
+  const advancedTaskKeys=new Set(['adaptiveMaxPhases','planningMaxAttempts','planRepairMax','planRefineMax','maxTaskResumes','nodeRepairRounds','repairWaveDepth','taskRepairRounds','maxNodeResumes','writerNodeTimeoutMs','nodeTimeoutCeilingMs','nodeProgressQuietMs','planningStagedPromptChars','planningStagedFiles','fingerprintMaxBytes','fingerprintMaxFiles']);
+  const managedProviderKeys=new Set(['providers','providerPolicy','models','modelCapabilities','modelTiers']);
+  const rows=catalogOf(sourceGroup).filter(e=>g==='taskPolicy'?advancedTaskKeys.has(e.key):g==='tasks'?!advancedTaskKeys.has(e.key):g==='providers'?!managedProviderKeys.has(e.key):true).map(e=>{
     const fileV=d.file[e.key];const effV=d.effective?d.effective[e.key]:undefined;const drift=d.drift.includes(e.key);const [kt,kl]=KIND_LABEL[e.kind];
-    const canEdit=d.editable?.keys?.includes(e.key)&&fileV!==undefined;
-    const kindLabel=canEdit?'Web panelinden · worker yeniden başlatılır':e.kind==='secure'?'Güvenlik sınırı veya komut listesi içerdiği için panelden değiştirilmiyor':e.kind==='file'?'Birden çok yapılandırma alanı içeriyor; güvenli form henüz sunulmuyor':kl;
-    const detail=fold('Ayrıntılar',h('div',{class:'stack'},kv([['Anlam',e.adv],['Çalışan worker',effV!==undefined?mono(JSON.stringify(effV??null).slice(0,300)):'Worker etkin değeri bildirmiyor'],['Yapılandırılmış değer',mono(JSON.stringify(fileV??null).slice(0,300))]])));
-    const badge=toneBadge(canEdit?'info':kt,canEdit?'Web paneli':kl,e.kind==='secure'?'lock':e.kind==='sys'?'gear':'help');
+    const canEdit=d.editable?.keys?.includes(e.key);
+    const kindLabel=canEdit?'Kaydedince servis yeniden başlatılır.':e.kind==='secure'?'Bu koruma ayarı arayüzden değiştirilemez.':e.kind==='sys'?'Sistem bölümünden düzenlenir.':'Otomatik belirlenir veya kendi bölümünden yönetilir.';
+    const badge=toneBadge(canEdit?'info':kt,canEdit?'Düzenlenebilir':e.kind==='secure'?'Sabit koruma':e.kind==='sys'?'Sistem ayarı':'Otomatik',e.kind==='secure'?'lock':canEdit?'gear':'info');
     const value=canEdit?configEditor(e,fileV,d.revision):e.kind==='sys'?h('a',{href:'#/system'},fmtValue(e,fileV)):fmtValue(e,fileV);
     return h('div',{class:'srow','data-k':e.key,'data-config-format':e.fmt},
-      h('div',{class:'grow'},h('div',{class:'row'},h('b',null,e.label),badge,drift?toneBadge('warn','Çalışan servisten farklı (yeniden başlatma bekliyor)','clock'):null),
-        h('div',{class:'muted'},e.desc),h('div',{class:'faint'},'Etki: '+e.effect),h('div',{class:'faint'},kindLabel),detail),
+      h('div',{class:'grow'},h('div',{class:'row'},h('b',null,e.label),badge,drift?toneBadge('warn','Uygulama bekliyor','clock'):null),
+        h('div',{class:'muted'},e.desc),h('div',{class:'faint'},kindLabel)),
       h('div',{class:'sval'},value));
   });
-  return section(meta[1],h('div',{class:'stack',style:{gap:'0'}},d.configError?errBox('Yapılandırma dosyası okunamadı: '+d.configError,false):null,rows),{id:g,sub:meta[2]+(d.workerReported?' · çalışan worker etkin ayarlarını bildiriyor':' · worker etkin ayarları bildirmiyor: değerler dosyadandır')});
+  return section(meta[1],h('div',{class:'stack',style:{gap:'0'}},d.configError?errBox('Ayar dosyası okunamadı: '+d.configError,false):null,rows),{id:g,sub:meta[2]});
 }
 function configEditor(e,value,revision){
  const enumValues=e.key==='verificationRepairScope'?['planned','project']:e.key==='nodeSizing'?['on','off']:null;
- const display=e.fmt==='ratio'?Number(value)*100:value;const unit={ms:'milisaniye',mb:'MB',bytes:'bayt',pct:'%',ratio:'%'}[e.fmt];
- const control=e.fmt==='bool'?h('input',{class:'config-input',type:'checkbox',checked:value===true,'aria-label':e.label}):enumValues?h('select',{class:'input sm config-input','aria-label':e.label},enumValues.map(v=>h('option',{value:v,selected:value===v},fmtValue(e,v)))):h('input',{class:'input sm config-input',type:'number',value:String(display),...(CONFIG_LIMITS[e.key]?.[0]!=null?{min:CONFIG_LIMITS[e.key][0]}:{}),...(CONFIG_LIMITS[e.key]?.[1]!=null?{max:CONFIG_LIMITS[e.key][1]}:{}),step:e.fmt==='ratio'?1:e.fmt==='pct'?0.1:1,'aria-label':e.label});
+ const display=e.fmt==='ratio'?Number(value)*100:value;const unit={ms:'ms',mb:'MB',bytes:'bayt',pct:'%',ratio:'%'}[e.fmt];
+ const control=e.fmt==='bool'?h('input',{class:'config-input',type:'checkbox',checked:value===true,'aria-label':e.label}):enumValues?h('select',{class:'input sm config-input','aria-label':e.label},enumValues.map(v=>h('option',{value:v,selected:value===v},fmtValue(e,v)))):h('input',{class:'input sm config-input',type:'number',value:display==null?'':String(display),...(display==null?{placeholder:'Otomatik'}:{}),...(CONFIG_LIMITS[e.key]?.[0]!=null?{min:CONFIG_LIMITS[e.key][0]}:{}),...(CONFIG_LIMITS[e.key]?.[1]!=null?{max:CONFIG_LIMITS[e.key][1]}:{}),step:e.fmt==='ratio'?1:e.fmt==='pct'?0.1:1,'aria-label':e.label});
  const writable=actionsAllowed(window.innerWidth).settings;
- return h('div',{class:'stack',style:{gap:'6px',minWidth:'190px'}},control,unit?h('span',{class:'faint'},unit):null,h('button',{type:'button',class:'btn sm','data-act':'config-setting','data-arg':e.key,'data-revision':String(revision),disabled:!writable},writable?'Kaydet ve uygula':'Ayar kaydı geniş ekranda kullanılabilir'));
+ return h('div',{class:'stack',style:{gap:'6px',minWidth:'190px'}},control,unit?h('span',{class:'faint'},unit):null,h('button',{type:'button',class:'btn sm','data-act':'config-setting','data-arg':e.key,'data-revision':String(revision),disabled:!writable},writable?'Kaydet':'Ayarları geniş ekranda değiştirebilirsiniz'));
 }
 function diagnostics(m,now){
   if(!m.system||!m.system.ok)return section('Tanılama',errBox(m.system?m.system.error:'—'));

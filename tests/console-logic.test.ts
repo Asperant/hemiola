@@ -39,6 +39,10 @@ test('Turkish dictionaries are complete: every StopCode, every emitted event typ
  // security-sensitive keys are never offered for editing
  for(const k of ['sandboxMode','sandboxReadOnlyPaths','sandboxBwrapPath','processContainment','verificationIsolation','verificationReadOnlyPaths','verification','providerContract','resultContract'])assert.equal(cat.CATALOG.find((e:any)=>e.key===k).kind,'secure',k);
  assert.deepEqual(cat.CATALOG.filter((e:any)=>e.kind==='sys').map((e:any)=>e.key).sort(),['adaptiveMaxAgents','schedulerMode']);
+ const settingsUi=readFileSync(join(SOURCE,'src/panel/console/js/views/settings.js'),'utf8');
+ for(const noisy of ['Web paneli','System sayfasından değiştirilebilir','Yapılandırma dosyasından (yeniden başlatma gerekir)','Boş bırakılacak RAM','worker etkin ayarlarını bildiriyor'])assert.ok(!settingsUi.includes(noisy),`Settings UI still contains: ${noisy}`);
+ assert.match(settingsUi,/taskPolicy/,'advanced task policies have their own section');
+ for(const key of ['quotaStopPercent','quotaRequireWeekly','requireKnownQuota','trustEstimatedCapabilities','processStopGraceMs','adaptiveMaxPhases'])assert.ok(settingsUi.includes(key)||cat.CATALOG.some((e:any)=>e.key===key),key);
 });
 
 test('design tokens meet WCAG AA contrast in light and dark themes',()=>{

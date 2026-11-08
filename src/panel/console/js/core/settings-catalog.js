@@ -3,7 +3,7 @@
 //       'file'   = read-only here; edit the config file (applies after a worker restart)
 //       'secure' = security-sensitive: NEVER offered for editing in this UI (weakening a protection is not a UI operation)
 // fmt: bool | int | pct | ratio | ms | mb | bytes | list | map | cap | text | enum:<NAME>
-export const GROUPS=[['general','Genel','Görünüm ve tarayıcı tercihleri'],['models','Modeller','Kurulu CLI modellerini görüntüleyin ve yeni görevler için açıp kapatın'],['scheduler','Eşzamanlılık','Eşzamanlılık ve kaynak sınırları'],['providers','Sağlayıcılar','Sağlayıcı, model ve zaman aşımı'],['quota','Kota','Kota kapısı'],['safety','Güvenlik','Güvenlik ve doğrulama'],['tasks','Görevler','Yeni görev varsayılanları ve gelişmiş görev politikaları'],['updates','Güncellemeler','Otomatik güncelleme'],['diagnostics','Tanılama','Tanılama'],['about','Hakkında','Sürüm ve kimlik']];
+export const GROUPS=[['general','Görünüm','Tema ve panel tercihleri'],['models','Modeller','Açık modeller ve yönlendirme tercihleri'],['scheduler','Çalışma kapasitesi','Eşzamanlı çalışma ve kaynak sınırları'],['providers','Sağlayıcılar','Sağlayıcı erişimi ve çağrı tercihleri'],['quota','Kota','Kota koruması ve tahminler'],['safety','Güvenlik','Koruma sınırları ve doğrulama'],['tasks','Görevler','Yeni görevlerin varsayılanları'],['taskPolicy','Görev sınırları','Planlama, onarım ve devam sınırları'],['updates','Güncellemeler','Otomatik güncelleme tercihleri'],['diagnostics','Tanılama','Servis ve ayar durumu'],['about','Hakkında','Sürüm bilgisi']];
 const E=(key,group,label,desc,effect,kind,fmt,adv='')=>({key,group,label,desc,effect,kind,fmt,adv});
 export const CATALOG=[
  // scheduler & capacity
@@ -11,14 +11,14 @@ export const CATALOG=[
  E('adaptiveMaxAgents','scheduler','Ajan üst sınırı','Aynı anda çalışacak ajan sayısı için tavan; boşsa otomatik.','Gerçek kapasite her zaman kaynak ve kota sınırlarının altında kalır.','sys','cap','adaptiveMaxAgents: 1–256 veya yok'),
  E('maxAgents','scheduler','Klasik modda azami ajan','Yalnız batch modunda geçerli üst sınır.','Batch modunda aynı anda çalışan ajan sayısı.','file','int','maxAgents: 1–16'),
  E('providerConcurrency','scheduler','Sağlayıcı başına eşzamanlı çağrı','Her sağlayıcıya aynı anda yapılacak varsayılan çağrı sayısı.','Sağlayıcı şeridinin sınırı; adaptif öğrenme bunu aşağı çekebilir.','file','int','providerConcurrency: 1–8'),
- E('minFreeMemoryMb','scheduler','Boş bırakılacak RAM','Yeni ajan başlatılırken serbest kalması gereken bellek.','Düşük RAM’de yeni ajan başlatılmaz.','file','mb','minFreeMemoryMb'),
+ E('minFreeMemoryMb','scheduler','Bellek rezervi','Yeni görevler için sistemde boş kalması gereken bellek.','Bellek bu düzeyin altındaysa yeni ajan başlamaz.','file','mb','minFreeMemoryMb'),
  E('agentMemoryMb','scheduler','Ajan başına RAM tahmini','Kapasite hesabında her ajan için ayrılan bellek.','RAM sınırlı kapasiteyi doğrudan etkiler.','file','mb','agentMemoryMb'),
  E('maxCpuRatio','scheduler','CPU tavanı','CPU kullanımı bu orana ulaşınca yeni ajan başlatılmaz.','Yüksek CPU’da kapasite düşer.','file','ratio','maxCpuRatio: 0.01–1'),
  E('adaptiveAgentCpuCores','scheduler','Ajan başına CPU tahmini','Kapasite hesabında bir ajanın kullandığı çekirdek tahmini.','CPU sınırlı kapasiteyi etkiler.','file','int','adaptiveAgentCpuCores'),
  E('adaptiveMaxNodes','scheduler','Plan başına en çok düğüm','Bir planın alabileceği düğüm üst sınırı.','Daha büyük planlar reddedilir/bölünür.','file','int','adaptiveMaxNodes'),
  E('adaptiveMaxExpansions','scheduler','En çok plan genişletme','Çalışırken plana yeni düğüm ekleme hakkı.','Dinamik genişlemeyi sınırlar.','file','int','adaptiveMaxExpansions'),
  E('adaptiveMaxExpansionNodes','scheduler','Genişleme başına en çok düğüm','Tek bir genişlemede eklenebilecek düğüm.','Dinamik genişlemeyi sınırlar.','file','int','adaptiveMaxExpansionNodes'),
- E('adaptiveMaxPhases','scheduler','En çok plan fazı','Devam planlarının faz sınırı.','Uzun işlerde devam sayısını sınırlar.','file','cap','adaptiveMaxPhases'),
+ E('adaptiveMaxPhases','tasks','Devam aşaması sınırı','Bir görev için izin verilen devam aşamalarının üst sınırı.','Boş değer otomatik sınır kullanır.','file','cap','adaptiveMaxPhases: 1–100 veya otomatik'),
  E('adaptiveStarvationMs','scheduler','Sıra koruması süresi','Bu kadar bekleyen düğüm öne alınır.','Uzun bekleyen düğümlerin açlığını önler.','file','ms','adaptiveStarvationMs'),
  E('adaptiveOptimizePlan','scheduler','Planı iyileştir','Plan kalite kontrolü ve birleştirme.','Gereksiz düğümleri azaltabilir.','file','bool','adaptiveOptimizePlan'),
  E('adaptiveStrictPlan','scheduler','Sıkı plan doğrulaması','Planı daha katı doğrular.','Daha fazla plan reddi/onarımı.','file','bool','adaptiveStrictPlan'),
@@ -32,7 +32,7 @@ export const CATALOG=[
  E('models','providers','Varsayılan modeller','Sağlayıcı başına varsayılan model.','Yönlendirme bu modeli tercih edebilir.','file','map','models'),
  E('modelCapabilities','providers','Model yetenekleri','Model başına katman (economy/standard/strong), effort ve göreli maliyet.','Yönlendirme kararlarını belirler.','file','map','modelCapabilities'),
  E('modelTiers','providers','Model katmanları','Model başına katman eşlemesi.','Yönlendirme kararlarını belirler.','file','map','modelTiers'),
- E('trustEstimatedCapabilities','providers','Tahmini model yeteneklerine güven','Bilinmeyen modellerde katman tahminini kullan.','Tahmin yanlışsa yanlış model seçilebilir.','file','bool','trustEstimatedCapabilities'),
+ E('trustEstimatedCapabilities','providers','Model yetenek tahminlerini kullan','CLI model bilgisi yoksa model adına göre tahmin yürüt.','Tahminler doğrulanmış model desteği değildir.','file','bool','trustEstimatedCapabilities'),
  E('providerWaitMs','providers','Sağlayıcı bekleme süresi','Sağlayıcı bulunamadığında bekleme süresi.','Görevin kota/sağlayıcı beklemesini etkiler.','file','ms','providerWaitMs'),
  E('adaptiveProviderCooldownMs','providers','Hata sonrası bekleme','Sağlayıcı hatasından sonra bekleme.','Geçici hatalarda sağlayıcıyı dinlendirir.','file','ms','adaptiveProviderCooldownMs'),
  E('adaptiveProviderRecoveryMs','providers','Kapasite toparlama süresi','Başarı sonrası eşzamanlılığı artırma aralığı.','Adaptif eşzamanlılığı belirler.','file','ms','adaptiveProviderRecoveryMs'),
@@ -40,10 +40,10 @@ export const CATALOG=[
  E('providerTimeoutMs','providers','Çağrı zaman aşımı','Bir sağlayıcı çağrısı için varsayılan süre sınırı.','Aşılırsa çağrı sonlandırılır.','file','ms','providerTimeoutMs'),
  E('providerInactivityMs','providers','Sağlayıcı sessizlik zaman aşımı','İlerleme bırakan sağlayıcıyı sonlandırır (sağlayıcı bazında).','Süreç kapsama “zorunlu” olmadan açılamaz.','file','map','providerInactivityMs.<p> (0 = kapalı, ≥10000)'),
  // quota
- E('quotaStopPercent','quota','5 saatlik kota alt sınırı','5 saatlik kotası bu yüzdenin altına inen sağlayıcıya yeni iş verilmez.','Düşük kotada yeni iş başlamaz.','file','pct','quotaStopPercent: 0–50'),
- E('quotaRequireWeekly','quota','Haftalık kotayı da doğrula','Haftalık kota okunamıyorsa sağlayıcıya yeni iş verilmez.','Kapalıysa bilinmeyen haftalık kota kabul edilir.','file','bool','quotaRequireWeekly'),
+ E('quotaStopPercent','quota','5 saatlik kota sınırı','Bu oranın altındaki sağlayıcıya yeni görev verilmez.','Düşük kotada yeni görev başlamaz.','file','pct','quotaStopPercent: 0–50'),
+ E('quotaRequireWeekly','quota','Haftalık kotayı doğrula','Haftalık kota verisi yoksa sağlayıcıyı kullanma.','Kapalıysa bilinmeyen haftalık kota kabul edilebilir.','file','bool','quotaRequireWeekly'),
  E('quotaWeeklyStopPercent','quota','Haftalık kota alt sınırı','Haftalık kota bu yüzdeye inince durur.','0 = yalnız tükenince.','file','pct','quotaWeeklyStopPercent: 0–50'),
- E('requireKnownQuota','quota','Kotası okunamayan sağlayıcıya iş verme','Bilinmeyen/eski/hatalı kota güvenli tarafta kalınarak “kullanılamaz” sayılır.','Kapatmak maliyet/kota riskidir.','file','bool','requireKnownQuota'),
+ E('requireKnownQuota','quota','Kota verisi olmadan görev başlatma','Bilinmeyen, eski veya hatalı kota verisinde sağlayıcıyı kullanma.','Kapalıysa kota riski artabilir.','file','bool','requireKnownQuota'),
  E('quotaEstimatePercent','quota','Çağrı başına tahmini 5 sa tüketimi','Kota kapısı yerel tahmin olarak her çağrıya bu kadar puan yazar.','Projeksiyonu etkiler (tahmin, ölçüm değil).','file','pct','quotaEstimatePercent'),
  E('quotaWeeklyEstimatePercent','quota','Çağrı başına tahmini haftalık tüketim','Yerel tahmin (haftalık pencere).','Projeksiyonu etkiler.','file','pct','quotaWeeklyEstimatePercent'),
  E('quotaStaleMs','quota','Kota okuması eskime süresi','Bu süreden eski okumaya güvenilmez.','Eski veri “kullanılamaz” sayılır.','file','ms','quotaStaleMs'),
@@ -56,7 +56,7 @@ export const CATALOG=[
  E('sandboxReadOnlyPaths','safety','Ek salt-okunur yollar','Sandbox’a eklenen salt-okunur yollar.','Güvenlik sınırı: arayüzden düzenlenmez.','secure','list','sandboxReadOnlyPaths'),
  E('sandboxBwrapPath','safety','Sandbox ikilisi','Güvenilir bubblewrap yolu.','Güvenlik sınırı: arayüzden düzenlenmez.','secure','text','sandboxBwrapPath'),
  E('processContainment','safety','Süreç ağacı denetimi','Ajan süreçlerinin kesin kapatılmasını ve doğrulanmasını sağlar.','Gevşetmek arayüzden sunulmaz.','secure','enum:CONTAINMENT_MODE','processContainment: off | pidns | pidns-required'),
- E('processStopGraceMs','safety','Sonlandırma bekleme süresi','Süreç sonlandırmadan önce nazik bekleme.','Sonlandırma gecikmesini belirler.','file','ms','processStopGraceMs'),
+ E('processStopGraceMs','safety','Süreç kapatma beklemesi','Zorla kapatmadan önce ajanın normal çıkışı için beklenecek süre.','Süreç ağacı sınırları değişmez.','file','ms','processStopGraceMs'),
  E('verificationIsolation','safety','Testleri izole çalıştır','Orkestratörün doğrulama komutlarını korumalı ortamda çalıştırır.','Gevşetmek arayüzden sunulmaz.','secure','enum:ISOLATION_MODE','verificationIsolation: off | enforce'),
  E('verificationReadOnlyPaths','safety','Doğrulama salt-okunur yolları','Doğrulamada ek salt-okunur yollar.','Güvenlik sınırı: arayüzden düzenlenmez.','secure','list','verificationReadOnlyPaths'),
  E('verification','safety','Doğrulama komutları','Her görev sonunda çalıştırılan komutlar.','Keyfi komut yüzeyi: arayüzden düzenlenmez.','secure','list','verification: [{cmd,args}]'),
@@ -90,4 +90,4 @@ export const CATALOG=[
  E('updateIntervalMs','updates','Güncelleme kontrol sıklığı','Ne sıklıkla güncelleme aranır.','—','file','ms','updateIntervalMs'),
 ];
 export const catalogOf=g=>CATALOG.filter(e=>e.group===g);
-export const KIND_LABEL={sys:['info','System sayfasından değiştirilebilir'],file:['unk','Yapılandırma dosyasından (yeniden başlatma gerekir)'],secure:['warn','Güvenlik ayarı — salt okunur']};
+export const KIND_LABEL={sys:['info','Sistem ayarlarından düzenlenir'],file:['unk','Gelişmiş ayar'],secure:['warn','Koruma sınırı · sabit']};

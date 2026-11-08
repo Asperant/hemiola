@@ -32,7 +32,7 @@ const ACTIVE=['RUNNING','RECOVERING'];
 const FINISHED=['COMPLETED','FAILED','CANCELLED'];
 const PANEL_EDITABLE_KEYS=new Set([
  'maxAgents','providerConcurrency','minFreeMemoryMb','agentMemoryMb','maxCpuRatio','adaptiveAgentCpuCores','adaptiveMaxNodes','adaptiveMaxExpansions','adaptiveMaxExpansionNodes','adaptiveStarvationMs','adaptiveOptimizePlan','adaptiveStrictPlan','nodeSizing','nodeFragmentMerge','pollMs','stopPollMs',
- 'providerWaitMs','adaptiveProviderCooldownMs','adaptiveProviderRecoveryMs','planningTimeoutMs','providerTimeoutMs','quotaTtlMs','quotaMinReadMs','quotaRetries','quotaPostCallMinMs','maxRetries','taskMaxProviderCalls','adaptiveTaskBudgetMs','adaptiveTaskTokenBudget','planningMaxAttempts','planRepairMax','planRefineMax','maxTaskResumes','nodeRepairRounds','repairWaveDepth','taskRepairRounds','maxNodeResumes','autoResumeInterrupted','writerNodeTimeoutMs','nodeTimeoutCeilingMs','nodeProgressQuietMs','planningStagedPromptChars','planningStagedFiles','fingerprintMaxBytes','fingerprintMaxFiles','verificationRepairScope','verificationTimeoutMs','updateIntervalMs','autoUpdate',
+ 'adaptiveMaxPhases','providerWaitMs','adaptiveProviderCooldownMs','adaptiveProviderRecoveryMs','planningTimeoutMs','providerTimeoutMs','quotaStopPercent','quotaRequireWeekly','quotaWeeklyStopPercent','requireKnownQuota','quotaEstimatePercent','quotaWeeklyEstimatePercent','quotaStaleMs','quotaTtlMs','quotaMinReadMs','quotaRetries','quotaPostCallMinMs','trustEstimatedCapabilities','processStopGraceMs','maxRetries','taskMaxProviderCalls','adaptiveTaskBudgetMs','adaptiveTaskTokenBudget','planningMaxAttempts','planRepairMax','planRefineMax','maxTaskResumes','nodeRepairRounds','repairWaveDepth','taskRepairRounds','maxNodeResumes','autoResumeInterrupted','writerNodeTimeoutMs','nodeTimeoutCeilingMs','nodeProgressQuietMs','planningStagedPromptChars','planningStagedFiles','fingerprintMaxBytes','fingerprintMaxFiles','verificationRepairScope','verificationTimeoutMs','updateIntervalMs','autoUpdate',
 ]);
 
 function readRaw(path:string):Record<string,unknown>{if(!existsSync(path))return {};const v=JSON.parse(readFileSync(path,'utf8'));if(!v||typeof v!=='object'||Array.isArray(v))throw new Error('config.json bir nesne değil');return v as Record<string,unknown>;}
@@ -167,10 +167,10 @@ export function createSchedulerAdmin(deps:AdminDeps){
  async function applySetting(body:unknown){
   if(!body||typeof body!=='object'||Array.isArray(body))throw new ControlError('Geçersiz ayar isteği.',400);
   const b=body as Record<string,unknown>;
-  if(Object.keys(b).some(k=>!['key','value','revision'].includes(k))||typeof b.key!=='string'||!PANEL_EDITABLE_KEYS.has(b.key)||!Number.isSafeInteger(b.revision)||Number(b.revision)<0||b.value===undefined||b.value===null||typeof b.value==='object')throw new ControlError('Bu ayar web panelinden değiştirilemez veya istek biçimi geçersiz.',400);
+  if(Object.keys(b).some(k=>!['key','value','revision'].includes(k))||typeof b.key!=='string'||!PANEL_EDITABLE_KEYS.has(b.key)||!Number.isSafeInteger(b.revision)||Number(b.revision)<0||b.value===undefined||(b.value===null&&b.key!=='adaptiveMaxPhases')||typeof b.value==='object'&&b.value!==null)throw new ControlError('Bu ayar web arayüzünden değiştirilemez veya istek biçimi geçersiz.',400);
   const key=b.key;let currentRaw:Record<string,unknown>;let current:Config;
   try{currentRaw=readRaw(deps.configPath);current=schema.parse(currentRaw);}catch(e:any){throw new ControlError('Mevcut yapılandırma okunamadı/geçersiz; değişiklik yapılmadı: '+String(e?.message||e).slice(0,200),409);}
-  const nextRaw={...currentRaw,[key]:b.value};let next:Config;
+  const nextRaw={...currentRaw};if(b.value===null)delete nextRaw[key];else nextRaw[key]=b.value;let next:Config;
   try{next=schema.parse(nextRaw);}catch(e:any){throw new ControlError('Yeni değer doğrulamadan geçmedi; değişiklik yapılmadı: '+String(e?.message||e).slice(0,240),400);}
   if(JSON.stringify((current as any)[key]??null)===JSON.stringify((next as any)[key]??null))return {applied:false,message:'Değişiklik yok: bu değer zaten kayıtlı.',key,value:(current as any)[key]??null,revision:store.settingsRevision()};
   const hb0=heartbeat();if(!hb0?.at||now()-hb0.at>=HEARTBEAT_STALE_MS)throw new ControlError('Worker yanıt vermiyor (nabız yok); ayar uygulanamaz.',409);
@@ -182,7 +182,7 @@ export function createSchedulerAdmin(deps:AdminDeps){
    const waitForValue=async(expected:unknown,pid:number|null)=>{const end=now()+timeout;let last='nabız yok';while(now()<end){const hb=heartbeat();if(hb&&now()-hb.at<HEARTBEAT_STALE_MS&&(pid===null||hb.pid!==pid)){const got=hb.effective?.[key]??null;if(JSON.stringify(got)===JSON.stringify(expected??null))return;last=`worker ${key} değerini doğrulamadı`;}else last=hb?'eski worker nabzı':'nabız yok';await sleep(500);}throw new Error(`Worker yeni ${key} ayarını doğrulayamadı: ${last}`);};
    const restore=async()=>{writeAtomic(deps.configPath,previousRaw);const pid=heartbeat()?.pid??null;await restart();await waitForValue(oldValue,pid);};
    try{
-    writeAtomic(deps.configPath,JSON.stringify({...latestRaw,[key]:b.value},null,2)+'\n');blocked=blockers(store,false);if(blocked.blocked)throw new Error('Yeniden başlatmadan hemen önce durum değişti: '+blocked.reasons.join(' | '));
+    writeAtomic(deps.configPath,JSON.stringify(nextRaw,null,2)+'\n');blocked=blockers(store,false);if(blocked.blocked)throw new Error('Yeniden başlatmadan hemen önce durum değişti: '+blocked.reasons.join(' | '));
     await restart();await waitForValue((next as any)[key]??null,oldPid);
     const revision=store.recordConfigSettingsChange([key],Number(b.revision));if(revision===null)throw new Error('Ayar revizyonu işlem sırasında değişti.');
     audit({event:'config_setting_applied',key,value:(next as any)[key],revision,backup:bak});

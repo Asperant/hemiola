@@ -12,6 +12,7 @@ export function effectiveConfigView(c:Config){
   providerInactivityMs:c.providerInactivityMs,sandboxBwrapPath:c.sandboxBwrapPath,
   schedulerMode:c.schedulerMode,adaptiveMaxAgents:c.adaptiveMaxAgents??null,maxAgents:c.maxAgents,providerConcurrency:c.providerConcurrency,providers:c.providers,providerPolicy:c.providerPolicy,
   quotaStopPercent:c.quotaStopPercent,quotaStaleMs:c.quotaStaleMs,requireKnownQuota:c.requireKnownQuota,quotaEstimatePercent:c.quotaEstimatePercent,quotaRequireWeekly:c.quotaRequireWeekly,quotaWeeklyStopPercent:c.quotaWeeklyStopPercent,quotaWeeklyEstimatePercent:c.quotaWeeklyEstimatePercent,
+  trustEstimatedCapabilities:c.trustEstimatedCapabilities,
   taskMaxProviderCalls:c.taskMaxProviderCalls,autoUpdate:c.autoUpdate,
   minFreeMemoryMb:c.minFreeMemoryMb,agentMemoryMb:c.agentMemoryMb,maxCpuRatio:c.maxCpuRatio,
   adaptiveAgentCpuCores:c.adaptiveAgentCpuCores,adaptiveMaxNodes:c.adaptiveMaxNodes,adaptiveMaxExpansions:c.adaptiveMaxExpansions,adaptiveMaxExpansionNodes:c.adaptiveMaxExpansionNodes,
