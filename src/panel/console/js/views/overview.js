@@ -8,6 +8,7 @@ import {fmtPct,fmtMb,fmtClock,fmtAgo,fmtUntil,firstLine,shortId,fmtDur} from '..
 import {windowsByProvider,visibleAttention,quotaTone} from '../core/logic.js';
 import {dismissed} from '../core/store.js';
 import {link} from '../core/router.js';
+import {openNewTask} from '../ui/newtask.js';
 
 const PROVS=['claude','codex','antigravity'];
 const cell=(label,value,{href=null,tone=null,title=null}={})=>{const inner=[h('span',{class:'k'},label),h('span',{class:['v',tone&&'tone-'+tone],'data-live':'1'},value)];return href?h('a',{class:'sc',href,title},inner):h('span',{class:'sc',title},inner);};
@@ -15,10 +16,11 @@ const cell=(label,value,{href=null,tone=null,title=null}={})=>{const inner=[h('s
 export default {
   title:()=>'Overview',live:true,
   crumbs:()=>[{label:'Overview'}],
+  acts:{'new-task-here'(arg,el,ctx){const projects=ctx.model.projects;if(projects?.ok&&projects.data.items.length)openNewTask({cwd:projects.data.items[0].root});}},
   skeleton:()=>h('div',null,h('div',{class:'strip'},skeleton(1)),h('div',{class:'ov-grid'},section('Sağlayıcı şeritleri',skeleton(4)),section('Dikkat gerektirenler',skeleton(3)))),
   async load(){
-    const [overview,system,worker,security,providers,runs]=await Promise.all([settle(get('/api/overview')),settle(get('/api/system')),settle(get('/api/worker')),settle(get('/api/security')),settle(get('/api/providers')),settle(get('/api/runs'+qs({status:'running',limit:50})))]);
-    return {overview,system,worker,security,providers,runs};
+    const [overview,system,worker,security,providers,runs,projects]=await Promise.all([settle(get('/api/overview')),settle(get('/api/system')),settle(get('/api/worker')),settle(get('/api/security')),settle(get('/api/providers')),settle(get('/api/runs'+qs({status:'running',limit:50}))),settle(get('/api/projects'))]);
+    return {overview,system,worker,security,providers,runs,projects};
   },
   render(m,route,ctx){
     const st=ctx.state;const res=st.res;const now=ctx.serverNow();
@@ -40,10 +42,14 @@ export default {
 
 function firstUse(m){
  const providers=m.providers.ok?m.providers.data.items:[];const needLogin=providers.filter(p=>p.auth?.state==='auth_required');
+ const workspaces=m.projects.ok?m.projects.data.items:null;const hasProject=!!workspaces?.length;const allProvidersDisabled=providers.length>0&&providers.every(p=>!p.policy?.enabled);
  return section('İlk görevinizi başlatın',h('div',{class:'stack'},
-   h('p',{class:'muted'},'Önce bir proje klasörü ekleyin veya seçin. Sonra yapmak istediğiniz değişikliği yazıp görevi başlatın.'),
-   needLogin.length?h('div',{class:'tone-warn'},`${needLogin.map(p=>providerName(p.provider)).join(', ')} için sağlayıcı oturumu gerekiyor. Ayrıntıyı sağlayıcı kartında görün.`):h('div',{class:'muted'},'Sağlayıcı bağlantı durumu yukarıdaki kartlarda görünür.'),
-   h('div',{class:'row'},btn('Proje ekle',{href:'#/projects',cls:'primary'}),btn('Yeni görev',{act:'new-task'}))));
+   h('p',{class:'muted'},hasProject?'Projeniz hazır. Yapılacak değişikliği yazıp yeni görevi başlatın.':'Önce bir proje klasörü ekleyin veya yeni görev formunda bir klasör yolu girin.'),
+   allProvidersDisabled?h('div',{class:'band bad',role:'alert'},icon('alert',{cls:'ic'}),h('span',null,'Tüm sağlayıcılar kapalı. Yeni görevler çalışamaz; Settings → Sağlayıcılar bölümünden kullanmak istediklerinizi açın.'),btn('Sağlayıcı ayarları',{href:'#/settings/providers',cls:'sm'})):
+     needLogin.length?h('div',{class:'tone-warn',role:'status'},`${needLogin.map(p=>providerName(p.provider)).join(', ')} için oturum açılması gerekiyor. Sağlayıcı kartındaki adımları izleyin.`):h('div',{class:'muted'},'Sağlayıcı kartları CLI durumunu gösterir; hesap erişimi ancak çağrı sırasında doğrulanabilir.'),
+   !m.projects.ok?h('div',{class:'tone-warn'},'Kayıtlı projeler yüklenemedi. Projeler bölümünden yeniden deneyebilir veya görev formuna klasör yolunu girebilirsiniz.'):
+     hasProject?h('div',{class:'muted'},`${workspaces.length} proje hazır.`):null,
+   h('div',{class:'row'},hasProject?btn('Yeni görev başlat',{act:'new-task-here',cls:'primary'}):btn('Proje ekle',{href:'#/projects',cls:'primary'}),btn(hasProject?'Projeleri gör':'Yine de görev başlat',hasProject?{href:'#/projects'}:{act:'new-task'}))));
 }
 
 function strip({m,sys,ov,workerH,alive,calls,now}){

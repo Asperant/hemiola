@@ -362,6 +362,24 @@ test('projects: add a local repository, open its empty workspace and select it i
  assert.match(await text(page),/Görev yok/);await page.click('button:has-text("Bu projede yeni görev")');await page.waitForSelector('[role="dialog"]');assert.equal(await page.locator('select[aria-label="Mevcut proje seç"]').inputValue(),f.cwd,'registered workspace is available in the task picker');await page.keyboard.press('Escape');
 });
 
+test('first use: guides users to add a project, then offers a task for a registered project without overstating provider access',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{empty:true},{hash:'#/overview'});
+ await page.waitForSelector('#view a:has-text("Proje ekle")');
+ assert.match(await text(page,'#view'),/Sağlayıcı kartları CLI durumunu gösterir; hesap erişimi ancak çağrı sırasında doğrulanabilir/);
+ assert.equal(await page.$('#view button:has-text("Yeni görev başlat")'),null,'without a project the first action is to add one');
+ await page.click('#view a:has-text("Proje ekle")');await page.waitForFunction(()=>location.hash==='#/projects');await settle(page);
+ await page.click('button[data-act="add-project"]');await page.waitForSelector('[role="dialog"]');
+ await page.fill('input[aria-label="Proje klasörünün mutlak yolu"]',f.cwd);await page.click('button:has-text("Klasörü ekle")');await page.waitForFunction(()=>location.hash.includes('/projects/'));await settle(page);
+ await go(page,f.base,'#/overview');
+ assert.match(await text(page,'#view'),/Projeniz hazır/);assert.ok(await page.$('#view button:has-text("Yeni görev başlat")'),'registered project changes the primary next step');
+ await page.click('#view button:has-text("Yeni görev başlat")');await page.waitForSelector('.modal');
+ assert.equal(await page.inputValue('.modal select[aria-label="Mevcut proje seç"]'),f.cwd,'new task picker includes the ready project');
+ await page.keyboard.press('Escape');
+ await go(page,f.base,'#/settings/providers');
+ for(let i=0;i<3;i++){const enabled=page.locator('#provider-use [data-provider] button[aria-pressed="true"]').first();await enabled.click();const remaining=2-i;await page.waitForFunction((n:number)=>document.querySelectorAll('#provider-use [data-provider] button[aria-pressed="true"]').length===n,remaining,{timeout:8000});}
+ await go(page,f.base,'#/overview');assert.match(await text(page,'#view'),/Tüm sağlayıcılar kapalı/);assert.ok(await page.$('#view a:has-text("Sağlayıcı ayarları")'),'configuration blocker links to its fix');
+});
+
 test('new task dialog: basic + advanced policy, validation, no double submit, creates the task through the existing API and opens it',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['completed']},{hash:'#/tasks'});
  await page.click('button[data-act="new-task"]');await page.waitForSelector('.modal');await page.waitForFunction(()=>/Ajan dosya koruması/.test(document.querySelector('.modal')?.textContent||''),null,{timeout:8000});
