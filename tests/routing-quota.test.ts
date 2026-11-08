@@ -86,6 +86,14 @@ test('role model preferences softly promote only eligible model and effort optio
  const blocked=rankProviders([codex],healthy(),st,{profile:easy,role:'node',disabledModels:['codex:gpt-6-astra'],roleModelPreferences:{node:{provider:'codex',model:'gpt-6-astra',effort:null}}});
  assert.equal(blocked.ranked[0]!.model,'gpt-6-luna');assert.equal(blocked.ranked[0]!.preference,undefined,'a closed gate removes the role preference bonus');
 });
+test('quality/money mode orders only models that already pass task capability requirements',()=>{
+ const easy=classifyTask('Rename the variable foo to bar');
+ assert.equal(selectOptions(codex,easy,{qualityMode:'economy'}).selections[0]!.option.model,'gpt-6-luna');
+ const quality=selectOptions(codex,easy,{qualityMode:'quality'}).selections[0]!;
+ assert.equal(quality.option.model,'gpt-6-astra');assert.equal(quality.option.effort,'high');assert.equal(quality.option.meetsRequirement,true);
+ const hard=classifyTask('Design the system architecture and trade-offs');
+ const result=selectOptions(codex,hard,{qualityMode:'quality'}).selections[0]!;assert.equal(result.option.meetsRequirement,true,'quality mode never relaxes or bypasses capability requirements');
+});
 test('stale stored model effort falls back to currently supported automatic effort instead of making the model unroutable',()=>{
  const result=selectOptions(codex,classifyTask('Rename the variable foo to bar'),{modelEfforts:{'codex:gpt-6-luna':'ultra'}});
  assert.ok(result.selections.length>0);assert.ok(result.selections.every(s=>s.option.model!=='gpt-6-luna'||['low','medium','high',null].includes(s.option.effort)));
@@ -333,6 +341,12 @@ test('a role preference cannot re-enable a provider disabled by system configura
  h.store.updateRoleModelPreference('plan',{provider:'codex',model:'gpt-6-astra',effort:null},h.store.settingsRevision());
  const id=h.store.submit('Design a synchronization layer',h.cwd);await h.coordinator.tick();
  assert.equal(h.calls.length,0);const events=h.store.events(id) as any[];assert.ok(events.some(e=>e.type==='role_model_preference_skipped'&&JSON.parse(e.payload).reason.includes('disabled')));
+});
+test('coordinator reads the persisted quality/money mode on every routing decision',async t=>{
+ const h=harness(t,{caps:[codex]});h.store.syncModelCatalog(codex.models.map(model=>({provider:'codex',model,supported:true})));
+ h.store.updateRoutingPreference('quality',h.store.settingsRevision());const id=h.store.submit('Rename a small helper variable',h.cwd);await h.coordinator.tick();
+ const decision=(h.store.events(id) as any[]).filter(e=>e.type==='routing_decision').map(e=>JSON.parse(e.payload)).find(e=>e.role==='plan');
+ assert.equal(decision.qualityMode,'quality');assert.equal(decision.chosen.model,'gpt-6-astra');
 });
 test('parallelism: independent work fans out; RAM, CPU, quota and ready-node count each limit it with a recorded reason',()=>{
  const wide=planParallelism({resources:okRes,limits,readyNodes:3,providers:[load('claude'),load('codex'),load('antigravity')],stopPercent:5});

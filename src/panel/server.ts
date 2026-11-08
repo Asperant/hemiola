@@ -112,6 +112,11 @@ export function createPanel(opts:PanelOptions){
    if(path==='/api/tasks'){const b=await body(req);return send(res,201,createTask(store,b));}
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
    if(path==='/api/settings/config'){const b=await body(req);return send(res,200,await admin.applySetting(b));}
+   if(path==='/api/routing-preferences'){
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['mode','revision'].includes(k))||!['economy','balanced','quality'].includes(b.mode)||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Kalite/maliyet tercihi veya ayar revizyonu geçersiz.',400);
+    const changed=store.updateRoutingPreference(b.mode,b.revision);if(changed.status==='conflict')throw new ControlError('Ayarlar başka bir ekranda değişti; güncel değerleri yükleyip yeniden deneyin.',409,'settings_conflict');
+    return send(res,200,{mode:b.mode,revision:changed.revision,appliesTo:'upcoming provider calls; eligibility, quota and task budgets remain enforced'});
+   }
    if(path==='/api/role-models'){
     const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['role','provider','model','effort','revision'].includes(k))||!['plan','node','final'].includes(b.role)||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Rol modeli tercihi veya ayar revizyonu geçersiz.',400);
     const automatic=b.provider===undefined&&b.model===undefined&&b.effort===undefined;

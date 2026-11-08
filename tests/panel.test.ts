@@ -98,6 +98,15 @@ test('role model preferences are revisioned, limited to enabled supported catalo
  assert.deepEqual(f.store.roleModelPreferences(),{});assert.equal(f.store.events('settings').filter((e:any)=>e.type==='role_model_preference_changed').length,2);
 });
 
+test('quality/money preference is revisioned and never accepts an unknown mode',async t=>{
+ const f=await setup(t);const s=await login(f.base);const before=await (await fetch(f.base+'/api/models',{headers:{cookie:s.cookie}})).json() as any;
+ assert.equal(before.routingMode,'balanced');assert.equal((await post(f.base,'/api/routing-preferences',s,{mode:'unbounded',revision:before.revision})).status,400);
+ const economy=await post(f.base,'/api/routing-preferences',s,{mode:'economy',revision:before.revision});assert.equal(economy.status,200);const saved=await economy.json() as any;
+ assert.equal(f.store.routingPreference(),'economy');assert.equal((await post(f.base,'/api/routing-preferences',s,{mode:'quality',revision:before.revision})).status,409);
+ const quality=await post(f.base,'/api/routing-preferences',s,{mode:'quality',revision:saved.revision});assert.equal(quality.status,200);assert.equal(f.store.routingPreference(),'quality');
+ assert.equal(f.store.events('settings').filter((e:any)=>e.type==='routing_preference_changed').length,2);
+});
+
 test('provider preferences require session and revision, can only restrict config, and are audited atomically',async t=>{
  const f=await setup(t);const s=await login(f.base);assert.equal((await fetch(f.base+'/api/providers/codex/preferences',{method:'POST'})).status,401);
  const before=await (await fetch(f.base+'/api/providers',{headers:{cookie:s.cookie}})).json() as any;const codex=before.items.find((p:any)=>p.provider==='codex');assert.equal(codex.settings.enabled,true);assert.equal(codex.settings.canEnable,true);

@@ -86,7 +86,7 @@ export function createConsoleApi(d:ConsoleDeps){
   }));
   const current=new Set(rows.map(m=>`${m.provider}:${m.model}`));
   for(const m of d.store.modelPreferences())if(!current.has(`${m.provider}:${m.model}`))rows.push({provider:m.provider as Provider,model:m.model,label:null,discovered:false,supported:false,enabled:false,efforts:[],effortOptions:[],selectedEffort:null,effortControl:'none',effortSource:'not currently listed by the installed CLI'});
-  return {checkedAt:d.now(),revision:d.store.settingsRevision(),source:'installed CLI discovery',providers:caps.map(c=>({provider:c.provider,version:c.version,available:c.available,health:c.health})),models:rows,rolePreferences:d.store.roleModelPreferences()};
+  return {checkedAt:d.now(),revision:d.store.settingsRevision(),source:'installed CLI discovery',providers:caps.map(c=>({provider:c.provider,version:c.version,available:c.available,health:c.health})),models:rows,rolePreferences:d.store.roleModelPreferences(),routingMode:d.store.routingPreference()};
  }
 
  function attentionNow(){

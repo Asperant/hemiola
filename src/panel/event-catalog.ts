@@ -38,7 +38,7 @@ add('recovery','warning','recovery_paused','node_interrupted');
 // git / files
 add('git','info','git_diff_observed');
 add('git','warning','commit_withheld','git_untrusted');
-add('system','info','project_added','model_preference_changed','provider_preference_changed','role_model_preference_changed','role_model_preference_skipped','task_defaults_changed');
+add('system','info','project_added','model_preference_changed','provider_preference_changed','role_model_preference_changed','role_model_preference_skipped','routing_preference_changed','task_defaults_changed');
 // security
 add('security','info','worker_sandbox','worker_containment');
 add('security','info','scratch_audit');
