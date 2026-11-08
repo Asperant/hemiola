@@ -471,7 +471,7 @@ live('AS25 AGENT-SIDE BROWSER (#21, DOCUMENTED LIMITATION): `orchestrator browse
 });
 
 // ── progress-aware writer deadline on the real (sandboxed + pid-namespace supervised) path ─────────────────────────────────────────
-const PD_CFG={providerTimeoutMs:1500,maxRetries:0,nodeProgressQuietMs:600,nodeTimeoutCeilingMs:30000,providers:['codex']} as any;
+const PD_CFG={providerTimeoutMs:1500,maxRetries:0,nodeProgressQuietMs:600,nodeTimeoutCeilingMs:30000,providers:['claude','codex']} as any;
 const sleepers=()=>spawnSync('pgrep',['-f','sleep (7771|7772)$'],{encoding:'utf8'}).stdout.trim().split('\n').filter(Boolean);
 live('AS26 REAL COORDINATOR, progress-aware deadline: a writer that keeps reporting provider progress is NOT cut at the 1.5 s soft deadline; one call, no timeout, no fail-over, no second provider, no wasted work',async t=>{
  const c=coordFx(t,['Write pkga steady'],PD_CFG);const t0=Date.now();
