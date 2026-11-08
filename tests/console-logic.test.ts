@@ -61,6 +61,8 @@ test('Turkish dictionaries are complete: every StopCode, every emitted event typ
  const settingsUi=readFileSync(join(SOURCE,'src/panel/console/js/views/settings.js'),'utf8');
  for(const noisy of ['Web paneli','System sayfasından değiştirilebilir','Yapılandırma dosyasından (yeniden başlatma gerekir)','Boş bırakılacak RAM','worker etkin ayarlarını bildiriyor'])assert.ok(!settingsUi.includes(noisy),`Settings UI still contains: ${noisy}`);
  assert.match(settingsUi,/taskPolicy/,'advanced task policies have their own section');
+ for(const act of ['provider-access-save','default-model-save','provider-inactivity-save'])assert.ok(settingsUi.includes(act),act);
+ assert.match(settingsUi,/Sağlayıcı varsayılan modelleri/);assert.doesNotMatch(settingsUi,/actionsAllowed\(window\.innerWidth\)\.settings/,'settings controls remain available on mobile');
  for(const key of ['quotaStopPercent','quotaRequireWeekly','requireKnownQuota','trustEstimatedCapabilities','processStopGraceMs','adaptiveMaxPhases'])assert.ok(settingsUi.includes(key)||cat.CATALOG.some((e:any)=>e.key===key),key);
 });
 

@@ -113,6 +113,26 @@ test('provider policy controls persist enabled state and concurrency through the
  assert.equal((await f.post('/api/settings/provider-policy',{provider:'codex',enabled:true,maxConcurrency:33,revision:body.revision})).status,400);
 });
 
+test('Settings can change configured provider access, default model and per-provider inactivity safely',async t=>{
+ const f=await setup(t,{config:{processContainment:'pidns-required',modelTiers:{supported:'strong'}}});
+ let r=await f.post('/api/settings/provider-access',{provider:'antigravity',enabled:false,revision:0});let j=await r.json() as any;
+ assert.equal(r.status,200,JSON.stringify(j));assert.deepEqual(f.cfg().providers,['claude','codex']);assert.equal(f.calls(),1);
+ const hb1=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.deepEqual(hb1.effective.providers,['claude','codex']);
+ const enabled=await f.post('/api/models',{provider:'codex',model:'supported',enabled:true,revision:j.revision});j=await enabled.json() as any;assert.equal(enabled.status,200,JSON.stringify(j));
+ r=await f.post('/api/settings/default-model',{provider:'codex',model:'supported',revision:j.revision});j=await r.json() as any;
+ assert.equal(r.status,200,JSON.stringify(j));assert.equal(f.cfg().models.codex,'supported');assert.equal(JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8')).effective.models.codex,'supported');
+ r=await f.post('/api/settings/model-capability',{model:'supported',tier:null,cost:null,revision:j.revision});j=await r.json() as any;
+ assert.equal(r.status,200,JSON.stringify(j));assert.equal(f.cfg().modelCapabilities.supported.tier,null,'an explicit automatic choice masks the old legacy tier');
+ r=await f.post('/api/settings/provider-inactivity',{provider:'claude',timeoutMs:10000,revision:j.revision});j=await r.json() as any;
+ assert.equal(r.status,200,JSON.stringify(j));assert.equal(f.cfg().providerInactivityMs.claude,10000);assert.equal(JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8')).effective.providerInactivityMs.claude,10000);
+ assert.equal((await f.post('/api/settings/provider-inactivity',{provider:'claude',timeoutMs:9999,revision:j.revision})).status,400);
+});
+
+test('provider inactivity setting cannot be enabled without strict process containment',async t=>{
+ const f=await setup(t);const before=f.raw();const r=await f.post('/api/settings/provider-inactivity',{provider:'claude',timeoutMs:30000,revision:0});
+ assert.equal(r.status,409);assert.match((await r.json() as any).error,/doğrulanmış süreç kapsaması/);assert.equal(f.raw(),before);assert.equal(f.calls(),0);
+});
+
 test('web config settings are refused while a task is active and do not touch config or restart the worker',async t=>{
  const f=await setup(t);addTask(f,'RUNNING');const before=f.raw();const r=await f.post('/api/settings/config',{key:'maxRetries',value:4,revision:0});assert.equal(r.status,409);assert.match((await r.json() as any).error,/çalışıyor/);assert.equal(f.raw(),before);assert.equal(f.calls(),0);assert.equal(f.backups().length,0);
 });

@@ -11,7 +11,7 @@ export type History=(provider:string,model:string,kind:string)=>{n:number;ok:num
 
 /** How well a capability fact is established. Names alone never reach 'cli-metadata'. */
 export type Confidence='configured'|'cli-metadata'|'estimated'|'unknown';
-export type ModelOverride={tier?:Tier;efforts?:Effort[];cost?:number};
+export type ModelOverride={tier?:Tier|null;efforts?:Effort[];cost?:number};
 export type ModelCapability={
  provider:string;model:string;label?:string;
  tier:{value:Tier|null;source:string;confidence:Confidence};

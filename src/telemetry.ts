@@ -10,7 +10,7 @@ export function effectiveConfigView(c:Config){
  return {
   sandboxMode:c.sandboxMode,processContainment:c.processContainment,processStopGraceMs:c.processStopGraceMs,verificationIsolation:c.verificationIsolation,providerContract:c.providerContract,resultContract:c.resultContract,
   providerInactivityMs:c.providerInactivityMs,sandboxBwrapPath:c.sandboxBwrapPath,
-  schedulerMode:c.schedulerMode,adaptiveMaxAgents:c.adaptiveMaxAgents??null,maxAgents:c.maxAgents,providerConcurrency:c.providerConcurrency,providers:c.providers,providerPolicy:c.providerPolicy,
+  schedulerMode:c.schedulerMode,adaptiveMaxAgents:c.adaptiveMaxAgents??null,maxAgents:c.maxAgents,providerConcurrency:c.providerConcurrency,providers:c.providers,providerPolicy:c.providerPolicy,models:c.models,
   modelCapabilities:c.modelCapabilities,
   quotaStopPercent:c.quotaStopPercent,quotaStaleMs:c.quotaStaleMs,requireKnownQuota:c.requireKnownQuota,quotaEstimatePercent:c.quotaEstimatePercent,quotaRequireWeekly:c.quotaRequireWeekly,quotaWeeklyStopPercent:c.quotaWeeklyStopPercent,quotaWeeklyEstimatePercent:c.quotaWeeklyEstimatePercent,
   trustEstimatedCapabilities:c.trustEstimatedCapabilities,

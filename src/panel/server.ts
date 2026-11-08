@@ -5,6 +5,7 @@ import {join,extname,sep,isAbsolute} from 'node:path';
 import type {Store} from '../queue/task-store.js';
 import type {Config} from '../../config/schema.js';
 import type {Capability} from '../claw/capability-check.js';
+import {antigravityModelEligible} from '../claw/capability-check.js';
 import type {Provider} from '../quota/cclimits-adapter.js';
 import {redact} from '../security.js';
 import * as q from './queries.js';
@@ -122,7 +123,7 @@ export function createPanel(opts:PanelOptions){
     const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['model','tier','cost','revision'].includes(k))||typeof b.model!=='string'||b.model.length<1||b.model.length>120||!Number.isSafeInteger(b.revision)||b.revision<0||('tier'in b&&b.tier!==null&&!['economy','standard','strong'].includes(b.tier))||('cost'in b&&b.cost!==null&&(typeof b.cost!=='number'||!Number.isFinite(b.cost)||b.cost<=0||b.cost>1000)))throw new ControlError('Model seviyesi, göreli maliyet veya ayar revizyonu geçersiz.',400);
     const catalog=await caps();if(!catalog.some(c=>c.models.includes(b.model)))throw new ControlError('Model kurulu CLI kataloğunda bulunmuyor.',409);
     const current=fresh().value;const map={...current.modelCapabilities};const prev={...(map[b.model]??{})};
-    if('tier'in b){if(b.tier===null)delete prev.tier;else prev.tier=b.tier;}
+    if('tier'in b){if(b.tier===null)prev.tier=null;else prev.tier=b.tier;}
     if('cost'in b){if(b.cost===null)delete prev.cost;else prev.cost=b.cost;}
     if(Object.keys(prev).length)map[b.model]=prev;else delete map[b.model];
     const result=await admin.applySetting({key:'modelCapabilities',value:map,revision:b.revision});cfgCache.at=-1e15;return send(res,200,{...result,model:b.model,tier:prev.tier??null,cost:prev.cost??null});
@@ -132,6 +133,20 @@ export function createPanel(opts:PanelOptions){
     const current=fresh().value;const provider=b.provider as Provider;if(b.enabled===true&&!current.providers.includes(provider))throw new ControlError('Bu sağlayıcı providers listesinde kapalı; bu sınır bu kontrolden açılmaz.',409);
     const map={...current.providerPolicy};const next={...(map[provider]??{})};if('enabled'in b)next.enabled=b.enabled;if('maxConcurrency'in b){if(b.maxConcurrency===null)delete next.maxConcurrency;else next.maxConcurrency=b.maxConcurrency;}
     if(Object.keys(next).length)map[provider]=next;else delete map[provider];const result=await admin.applySetting({key:'providerPolicy',value:map,revision:b.revision});cfgCache.at=-1e15;return send(res,200,{...result,provider,policy:next});
+   }
+   if(path==='/api/settings/provider-access'){
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['provider','enabled','revision'].includes(k))||!['claude','codex','antigravity'].includes(b.provider)||typeof b.enabled!=='boolean'||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Sağlayıcı erişimi veya ayar revizyonu geçersiz.',400);
+    const current=fresh().value;const provider=b.provider as Provider;const providers=current.providers.filter(p=>p!==provider);if(b.enabled)providers.push(provider);const result=await admin.applySetting({key:'providers',value:providers,revision:b.revision});cfgCache.at=-1e15;return send(res,200,{...result,provider,enabled:b.enabled});
+   }
+   if(path==='/api/settings/default-model'){
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['provider','model','revision'].includes(k))||!['claude','codex','antigravity'].includes(b.provider)||!Number.isSafeInteger(b.revision)||b.revision<0||(b.model!==null&&(typeof b.model!=='string'||b.model.length<1||b.model.length>120)))throw new ControlError('Varsayılan model veya ayar revizyonu geçersiz.',400);
+    const provider=b.provider as Provider;const current=fresh().value;if(b.model!==null){const catalog=await caps();const cap=catalog.find(c=>c.provider===provider);const pref=store.modelPreferences().find(m=>m.provider===provider&&m.model===b.model);if(!current.providers.includes(provider)||current.providerPolicy[provider]?.enabled===false||!cap?.models.includes(b.model)||provider==='antigravity'&&!antigravityModelEligible(b.model)||!pref?.supported||!pref.enabled)throw new ControlError('Varsayılan model yalnızca açık, desteklenen bir model ve sağlayıcı için seçilebilir.',409);}
+    const map={...current.models};if(b.model===null)delete map[provider];else map[provider]=b.model;const result=await admin.applySetting({key:'models',value:map,revision:b.revision});cfgCache.at=-1e15;return send(res,200,{...result,provider,model:map[provider]??null});
+   }
+   if(path==='/api/settings/provider-inactivity'){
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['provider','timeoutMs','revision'].includes(k))||!['claude','codex','antigravity'].includes(b.provider)||!Number.isSafeInteger(b.revision)||b.revision<0||!Number.isInteger(b.timeoutMs)||b.timeoutMs<0||b.timeoutMs>3_600_000||(b.timeoutMs!==0&&b.timeoutMs<10_000))throw new ControlError('Sessizlik süresi 0 (kapalı) veya 10 saniye ile 60 dakika arasında olmalıdır.',400);
+    const current=fresh().value;if(current.processContainment!=='pidns-required')throw new ControlError('Sessizlik denetimi için doğrulanmış süreç kapsaması zorunludur. Bu güvenlik sınırı panelden değiştirilemez.',409);
+    const provider=b.provider as Provider;const map={...current.providerInactivityMs};if(b.timeoutMs===0)delete map[provider];else map[provider]=b.timeoutMs;const result=await admin.applySetting({key:'providerInactivityMs',value:map,revision:b.revision});cfgCache.at=-1e15;return send(res,200,{...result,provider,timeoutMs:map[provider]??0});
    }
    if(path==='/api/routing-preferences'){
     const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['mode','revision'].includes(k))||!['economy','balanced','quality'].includes(b.mode)||!Number.isSafeInteger(b.revision)||b.revision<0)throw new ControlError('Kalite/maliyet tercihi veya ayar revizyonu geçersiz.',400);
