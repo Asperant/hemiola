@@ -6,12 +6,10 @@ import {visibleAttention} from '../core/logic.js';
 import {link} from '../core/router.js';
 
 export const NAV=[
-  {group:'OPERATE',items:[['overview','Overview','home','Anlık durum ve dikkat gerektirenler'],['tasks','Tasks','list','Görevler'],['runs','Runs','run','Ajan / model çalıştırmaları']]},
-  {group:'RESOURCES',items:[['providers','Providers','cube','Sağlayıcılar ve kota'],['system','System','cpu','Zamanlayıcı, kaynaklar ve sistem sağlığı']]},
-  {group:'ASSURE',items:[['security','Security','lock','Güvenlik duruşu ve kanıtlar'],['events','Events','activity','Olay gezgini']]},
-  {group:'WORKSPACE',items:[['projects','Projects','folder','Proje çalışma alanları'],['settings','Settings','gear','Ayarlar ve tanılama']]},
+  {group:'',items:[['tasks','Görevler','list','Görevleri görüntüle ve yönet'],['projects','Projeler','folder','Proje çalışma alanları'],['settings','Ayarlar','gear','Uygulama tercihleri']]},
+  {group:'Gelişmiş',items:[['overview','Sistem durumu','home','Canlı çalışma ve sistem özeti'],['runs','Çalıştırmalar','run','Ajan ve model çağrıları'],['providers','Sağlayıcılar','cube','Sağlayıcı bağlantısı ve kota'],['system','Sistem','cpu','Zamanlayıcı ve kaynaklar'],['security','Güvenlik','lock','Güvenlik durumu ve ayrıntıları'],['events','Olaylar','activity','Sistem olayları']]},
 ];
-export const ROUTE_TITLE={overview:'Overview',tasks:'Tasks',runs:'Runs',providers:'Providers',system:'System',security:'Security',events:'Events',projects:'Projects',settings:'Settings'};
+export const ROUTE_TITLE={overview:'Sistem durumu',tasks:'Görevler',runs:'Çalıştırmalar',providers:'Sağlayıcılar',system:'Sistem',security:'Güvenlik',events:'Olaylar',projects:'Projeler',settings:'Ayarlar'};
 const WORKER={healthy:['ok','Worker sağlıklı','check'],busy:['info','Worker meşgul','play'],stopping:['warn','Worker kapanıyor','alert'],offline:['bad','Worker çevrimdışı','x'],stale:['bad','Worker nabzı eski','alert'],recovering:['warn','Worker toparlanıyor','clock']};
 export const workerBadge=(w,sse)=>{
   if(sse==='lost')return h('a',{class:'badge unk',href:'#/system',title:'Panel ile canlı bağlantı koptu; yeniden deneniyor.'},icon('help'),'Bağlantı koptu');
@@ -32,7 +30,7 @@ export function buildShell(){
 }
 const navLink=(r,label,ic,title,cur)=>h('a',{class:'nav',href:'#/'+r,'aria-current':cur?'page':null,title,'data-route':r},icon(ic),h('span',{class:'label'},label));
 export function renderRail(route,prefs){
-  const nav=h('div',null,NAV.map(g=>h('div',{'data-k':g.group},h('div',{class:'grp'},g.group),g.items.map(([r,l,ic,t])=>navLink(r,l,ic,t,route.route===r)))));
+  const nav=h('div',null,NAV.map(g=>h('section',{'data-k':g.group||'main','aria-label':g.group||'Ana menü'},g.group?h('h2',{class:'grp'},g.group):null,g.items.map(([r,l,ic,t])=>navLink(r,l,ic,t,route.route===r)))));
   return nav;
 }
 export function renderRailFoot(st,build){
@@ -60,6 +58,6 @@ export function renderTop(crumbs,st){
 export function renderBottom(route,st){
   const items=visibleAttention(st.attention.items,dismissed());
   const a=(r,l,ic)=>h('a',{href:'#/'+r,'aria-current':route.route===r?'page':null},icon(ic),l);
-  return [a('overview','Overview','home'),a('tasks','Tasks','list'),a('providers','Providers','cube'),
-    h('a',{href:link({route:route.route,id:route.id,tab:route.tab,query:{...route.query,drawer:'attention:all'}}),'aria-label':'Uyarılar'+(items.shown.length?` (${items.shown.length})`:'')},icon('bell'),'Alerts'+(items.shown.length?` ${items.shown.length}`:''))];
+  return [a('tasks','Görevler','list'),a('projects','Projeler','folder'),a('settings','Ayarlar','gear'),
+    h('a',{href:link({route:route.route,id:route.id,tab:route.tab,query:{...route.query,drawer:'attention:all'}}),'aria-label':'Uyarılar'+(items.shown.length?` (${items.shown.length})`:'')},icon('bell'),'Uyarılar'+(items.shown.length?` ${items.shown.length}`:''))];
 }

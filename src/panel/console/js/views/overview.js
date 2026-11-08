@@ -14,8 +14,8 @@ const PROVS=['claude','codex','antigravity'];
 const cell=(label,value,{href=null,tone=null,title=null}={})=>{const inner=[h('span',{class:'k'},label),h('span',{class:['v',tone&&'tone-'+tone],'data-live':'1'},value)];return href?h('a',{class:'sc',href,title},inner):h('span',{class:'sc',title},inner);};
 
 export default {
-  title:()=>'Overview',live:true,
-  crumbs:()=>[{label:'Overview'}],
+  title:()=>'Sistem durumu',live:true,
+  crumbs:()=>[{label:'Sistem durumu'}],
   acts:{'new-task-here'(arg,el,ctx){const projects=ctx.model.projects;if(projects?.ok&&projects.data.items.length)openNewTask({cwd:projects.data.items[0].root});}},
   skeleton:()=>h('div',null,h('div',{class:'strip'},skeleton(1)),h('div',{class:'ov-grid'},section('Sağlayıcı şeritleri',skeleton(4)),section('Dikkat gerektirenler',skeleton(3)))),
   async load(){

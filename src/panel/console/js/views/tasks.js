@@ -1,11 +1,11 @@
 // Tasks: operations table (search, filters, saved views, sorting, pagination). Detail lives in task.js.
 import {h} from '../core/dom.js';
 import {get,settle,qs} from '../core/api.js';
-import {table,statusBadge,protectionBadge,phases,section,empty,errBox,skeleton,toneBadge,mono,btn,tag} from '../ui/components.js';
+import {table,statusBadge,phases,section,empty,errBox,skeleton,toneBadge,mono,btn,tag} from '../ui/components.js';
 import {icon} from '../ui/icons.js';
 import {TASK_STATUS,STATUS_ORDER,stopInfo,providerName} from '../core/i18n.js';
 import {fmtDur,fmtAgo,midTrunc,shortId,firstLine} from '../core/format.js';
-import {savedViewParams,SAVED_VIEWS,listProtection,phaseStrip} from '../core/logic.js';
+import {savedViewParams,SAVED_VIEWS,phaseStrip} from '../core/logic.js';
 import {setQuery,link} from '../core/router.js';
 export {taskDetail} from './task.js';
 
@@ -17,8 +17,8 @@ const paramsOf=(route,now)=>{const q=route.query;const v=savedViewParams(q.view,
 const phaseOf=(t)=>phaseStrip({status:t.status,phase:t.phase,nodes:Array.from({length:t.nodes.total},()=>({}))});
 
 export const tasksList={
-  title:()=>'Tasks',
-  crumbs:()=>[{label:'Tasks'}],
+  title:()=>'Görevler',
+  crumbs:()=>[{label:'Görevler'}],
   skeleton:()=>section('Görevler',skeleton(8)),
   async load(route){
     const now=Date.now();const [list,projects]=await Promise.all([settle(get('/api/tasks'+qs(paramsOf(route,now)))),settle(get('/api/projects'))]);
@@ -55,12 +55,11 @@ export const tasksList={
           {label:'Lider / model',hideM:true,render:t=>t.leader?`${providerName(t.leader.provider)}${t.leader.model?' · '+t.leader.model:''}`:'—'},
           {label:'Süre',sort:'created',num:true,hideM:true,render:t=>h('span',{'data-live':'1'},fmtDur(t.elapsedMs))},
           {label:'Bütçe',hideM:true,num:true,render:t=>t.calls?`${t.calls}${t.callLimit?' / '+t.callLimit:''} çağrı`:(t.callLimit?`0 / ${t.callLimit} çağrı`:'—')},
-          {label:'Güvenlik',render:t=>{const p=listProtection(t.security);return p?protectionBadge(p.level,{detail:p.detail,compact:true}):h('span',{class:'faint'},'—');}},
           {label:'Sonuç / kod',render:t=>t.code?h('span',{title:stopInfo(t.code).explain},stopInfo(t.code).title):t.commitWithheld?toneBadge('warn','commit tutuldu','alert'):t.commit?h('span',{class:'mono'},t.commit):'—'},
           {label:'Güncelleme',sort:'updated',render:t=>h('span',{'data-tick':'ago','data-ts':t.updatedAt},fmtAgo(t.updatedAt,now))}]}),
         h('div',{class:'row',style:{padding:'8px 12px',borderTop:'1px solid var(--border)'}},h('span',{class:'muted'},d.total?`${off+1}–${Math.min(off+PAGE,d.total)} / ${d.total} görev`:'0 görev'),h('span',{class:'sp'}),
           btn('Önceki',{act:'page',arg:'prev',cls:'sm',disabled:off===0}),btn('Sonraki',{act:'page',arg:'next',cls:'sm',disabled:off+PAGE>=d.total})));}
-    return h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Tasks'),h('div',{class:'sub'},'Görevler: arama, filtre ve kayıtlı görünümlerle yönetin. Satıra tıklayın veya ↑↓ / j k + Enter kullanın.')),btn('Yeni görev',{act:'new-task',cls:'primary desktop-only',ic:'plus'})),
+    return h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Görevler'),h('div',{class:'sub'},'Görevleri arayın, filtreleyin ve durumlarını takip edin.')),btn('Yeni görev',{act:'new-task',cls:'primary desktop-only',ic:'plus'})),
       h('div',{class:'sec'},h('div',{class:'body',style:{padding:'8px 12px'}},filters),h('div',{class:'body flush'},body)));
   },
 };

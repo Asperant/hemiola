@@ -24,7 +24,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .rail .brand{display:flex;align-items:center;gap:var(--s-4);height:var(--top-h);padding:0 var(--s-5);border-bottom:var(--bw) solid var(--border);font-weight:600;white-space:nowrap}
 .brand .mark{width:20px;height:20px;flex:none;color:var(--accent)}
 .rail nav{flex:1;overflow:auto;padding:var(--s-4) var(--s-3)}
-.rail .grp{margin:var(--s-5) 0 var(--s-2);padding:0 var(--s-4);font-size:var(--fs-xs);letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);white-space:nowrap}
+.rail .grp{margin:var(--s-5) 0 var(--s-2);padding:0 var(--s-4);font-size:var(--fs-xs);font-weight:500;color:var(--text-3);white-space:nowrap}
 .rail a.nav{display:flex;align-items:center;gap:var(--s-4);height:30px;padding:0 var(--s-4);border-radius:var(--r-2);color:var(--text-2);white-space:nowrap;text-decoration:none}
 .rail a.nav:hover{background:var(--surface-3);color:var(--text)}
 .rail a.nav[aria-current="page"]{background:var(--accent-bg);color:var(--accent);font-weight:600;box-shadow:inset 2px 0 0 var(--accent)}

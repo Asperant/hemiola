@@ -131,6 +131,14 @@ test('retry safety is rendered and enforced: budget exhaustion is closed with th
  await go(page,f.base,'#/tasks/'+f.seeded.ids.refused);assert.match(await text(page,'.band'),/Güvenlik politikası çağrıyı reddetti/);assert.match(await text(page,'.band'),/hiç çalıştırılmadı/);
 });
 
+test('task list keeps routine protection evidence out of the primary columns while security failures remain visible',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed','refused']},{hash:'#/tasks'});
+ const headers=await page.$$eval('#view thead th',(xs:any[])=>xs.map(x=>x.textContent.trim()));
+ assert.ok(headers.length>0);assert.ok(!headers.includes('Güvenlik'));
+ assert.match(await text(page),/Güvenlik politikası çağrıyı reddetti/,'a real security refusal remains visible through its outcome');
+ assert.ok(await page.$('.badge.bad, .badge.danger, .tone-bad'),'the refused task retains an alert state');
+});
+
 test('cancel of a running task is a structured dialog that requires the task id; a stale screen is refused by the server and explained',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['parallel']},{hash:'#/tasks'});
  const id=f.seeded.ids.parallel!;await go(page,f.base,'#/tasks/'+id);
@@ -145,7 +153,7 @@ test('cancel of a running task is a structured dialog that requires the task id;
 test('phone (390×844): monitoring first — bottom navigation, no New task / cancel / retry / settings writes, only the safe pause',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['parallel','cleanup','budget']},{w:390,h:844});
  assert.equal(await page.isVisible('.bottom-nav'),true);assert.ok(await page.$eval('.rail',(e:any)=>e.getBoundingClientRect().right<=0),'the rail is off-canvas until the menu is opened');
- assert.deepEqual(await page.$$eval('.bottom-nav a',(a:any[])=>a.map(x=>x.textContent.trim().split(' ')[0])),['Overview','Tasks','Providers','Alerts']);
+ assert.deepEqual(await page.$$eval('.bottom-nav a',(a:any[])=>a.map(x=>x.textContent.trim().split(' ')[0])),['Görevler','Projeler','Ayarlar','Uyarılar']);
  assert.equal(await page.isVisible('button[data-act="new-task"]'),false,'New task is desktop only');
  await go(page,f.base,'#/tasks/'+f.seeded.ids.parallel);assert.ok(await page.$('button[data-arg$=":pause"]'));assert.equal(await page.$('button[data-arg$=":cancel"]'),null);
  await go(page,f.base,'#/tasks/'+f.seeded.ids.cleanup);assert.equal(await page.$('button[data-arg$=":retry"]'),null);assert.equal(await page.$('button[data-arg$=":cancel"]'),null);assert.equal(await page.$('button[data-act="clone"]:visible'),null);
@@ -418,7 +426,7 @@ test('worker/panel connection loss is shown and recovered; the persisted session
 test('accessibility basics: landmarks, names, focus order, dialog semantics and focus trap, tab semantics, aria-current, live regions',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['completed','cleanup']},{hash:'#/tasks'});
  assert.deepEqual(await page.evaluate(()=>({header:!!document.querySelector('header.top'),nav:[...document.querySelectorAll('nav[aria-label]')].length>=2,main:!!document.querySelector('main#main'),aside:!!document.querySelector('aside[aria-label]'),h1:document.querySelectorAll('#view h1').length===1,live:!!document.querySelector('[aria-live="polite"]')})),{header:true,nav:true,main:true,aside:true,h1:true,live:true});
- assert.equal(await page.$eval('.rail a[aria-current="page"]',(a:any)=>a.textContent.trim()),'Tasks');
+ assert.equal(await page.$eval('.rail a[aria-current="page"]',(a:any)=>a.textContent.trim()),'Görevler');
  for(const h of ['#/overview','#/tasks/'+f.seeded.ids.completed,'#/tasks/'+f.seeded.ids.completed+'/runs','#/security','#/providers/claude','#/system','#/events','#/settings']){
   await go(page,f.base,h);
   const bad=await page.evaluate(()=>[...document.querySelectorAll('button,a[href],select,input:not([type=hidden]),textarea,[role=button],[role=link][tabindex]')].filter(e=>{const el=e as HTMLElement;if(el.offsetParent===null&&getComputedStyle(el).position!=='fixed')return false;const name=(el.getAttribute('aria-label')||el.textContent||el.getAttribute('title')||(el as any).placeholder||'').trim();const labelled=(el as any).labels&&(el as any).labels.length;return !name&&!labelled&&!el.closest('label');}).map(e=>(e as HTMLElement).outerHTML.slice(0,90)));
