@@ -1,7 +1,6 @@
 import type {Store} from '../queue/task-store.js';
 import type {Config} from '../../config/schema.js';
 import {antigravityModelEligible,type Capability} from '../claw/capability-check.js';
-import {describeModel} from '../selection.js';
 import type {QuotaPolicy} from '../quota/quota-guard.js';
 import type {Provider} from '../quota/cclimits-adapter.js';
 import {effectiveConfigView} from '../telemetry.js';
@@ -80,12 +79,12 @@ export function createConsoleApi(d:ConsoleDeps){
   const saved=new Map(d.store.modelPreferences().map(m=>[`${m.provider}:${m.model}`,m]));
   const rows=caps.flatMap(c=>c.models.map(model=>{
    const pref=saved.get(`${c.provider}:${model}`)!;const supported=c.provider!=='antigravity'||antigravityModelEligible(model);
-   const described=describeModel(c,model,d.config().modelCapabilities);const suffix=/-(low|medium|high|xhigh|max)$/.exec(model)?.[1];const exactEfforts=c.metadata?.[model]?.efforts??(suffix?[suffix]:[]);
+   const suffix=/-(low|medium|high|xhigh|max)$/.exec(model)?.[1];const exactEfforts=c.metadata?.[model]?.efforts??(suffix?[suffix]:[]);
    const selectableEfforts=supported&&c.provider!=='antigravity'?exactEfforts.filter(e=>['low','medium','high','xhigh','max'].includes(e)):[];
-   return {provider:c.provider,model,label:c.metadata?.[model]?.description??null,discovered:true,supported,enabled:!!pref?.enabled,efforts:supported?exactEfforts:[],effortOptions:selectableEfforts,selectedEffort:pref?.effort??null,effortControl:supported?(exactEfforts.length?'model-specific':'provider-default'):'none',effortSource:supported?(selectableEfforts.length?'installed CLI per-model reasoning metadata':suffix?'effort level encoded in model id':`per-model options unavailable; router uses ${described.efforts.source}`):'adapter does not support this model'};
+   return {provider:c.provider,model,label:c.metadata?.[model]?.description??null,discovered:true,supported,enabled:!!pref?.enabled,efforts:supported?exactEfforts:[],effortOptions:selectableEfforts,selectedEffort:pref?.effort??null,effortControl:supported?(exactEfforts.length?'model-specific':'provider-default'):'none',effortSource:supported?(selectableEfforts.length?'Bu modelin çaba seçenekleri kurulu CLI kataloğundan alındı.':suffix?'Çaba düzeyi model adında belirtiliyor.':'Bu model için ayrı çaba seçeneği yok; sağlayıcının varsayılanı kullanılır.'):'Bu model bu sağlayıcı üzerinden çalıştırılamıyor.'};
   }));
   const current=new Set(rows.map(m=>`${m.provider}:${m.model}`));
-  for(const m of d.store.modelPreferences())if(!current.has(`${m.provider}:${m.model}`))rows.push({provider:m.provider as Provider,model:m.model,label:null,discovered:false,supported:false,enabled:false,efforts:[],effortOptions:[],selectedEffort:null,effortControl:'none',effortSource:'not currently listed by the installed CLI'});
+  for(const m of d.store.modelPreferences())if(!current.has(`${m.provider}:${m.model}`))rows.push({provider:m.provider as Provider,model:m.model,label:null,discovered:false,supported:false,enabled:false,efforts:[],effortOptions:[],selectedEffort:null,effortControl:'none',effortSource:'Kurulu sağlayıcı aracı bu modeli şu anda bildirmiyor.'});
   return {checkedAt:d.now(),revision:d.store.settingsRevision(),source:'installed CLI discovery',providers:caps.map(c=>({provider:c.provider,version:c.version,available:c.available,health:c.health})),models:rows,rolePreferences:d.store.roleModelPreferences(),routingMode:d.store.routingPreference()};
  }
 

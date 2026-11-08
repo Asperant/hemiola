@@ -40,6 +40,14 @@ test('DAG source provides separate readable attempt lines and a text-only legend
  assert.doesNotMatch(dag,/W: yazıcı|┄ R:|✓ doğrulama düğümü|\+ dinamik eklendi/);
 });
 
+test('provider and model settings copy is Turkish and avoids CLI/effort internals',()=>{
+ const providers=readFileSync(join(JS,'views/providers.js'),'utf8');const settings=readFileSync(join(JS,'views/settings.js'),'utf8');const api=readFileSync(join(SOURCE,'src/panel/console-api.ts'),'utf8');
+ assert.match(providers,/title:\(\)=>'Sağlayıcılar'/);assert.doesNotMatch(providers,/title:\(\)=>'Providers'|'Cooldown'|'Effort'|Salt okunur görünüm — sağlayıcıyı açıp kapatmak yapılandırma dosyasından/);
+ assert.doesNotMatch(settings,/Effort tercihi|adapter desteği yok|şu an keşfedilmedi|eforu/);
+ assert.match(settings,/Çaba düzeyi/);assert.match(settings,/Çok yüksek/);assert.match(settings,/En yüksek/);
+ assert.doesNotMatch(api,/installed CLI per-model reasoning metadata|effort level encoded in model id|adapter does not support this model|not currently listed by the installed CLI/);
+});
+
 test('Turkish dictionaries are complete: every StopCode, every emitted event type, every config key',async()=>{
  const i18n=await load('core/i18n.js');const cat=await load('core/settings-catalog.js');
  const errors=readFileSync(join(SOURCE,'src/errors.ts'),'utf8');const union=errors.slice(errors.indexOf('export type StopCode='),errors.indexOf('export type StopFacts'));
