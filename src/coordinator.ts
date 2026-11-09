@@ -229,7 +229,7 @@ export class Coordinator {
    incompatible:(p,m)=>this.compatBlock(p as Provider,m),effortRequired:(p,m)=>this.compat(p as Provider,m)?.kind==='effort-required',
    active:p=>(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0),success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;},...extra};
  }
- async invokeChat(i:{conversationId:string;turnId:string;cwd:string;prompt:string;pref?:{provider:string;model:string;effort?:string|null}|null;sessionId?:string;scratchDir?:string;signal?:AbortSignal}):Promise<ChatReply>{
+ async invokeChat(i:{conversationId:string;turnId:string;cwd:string;prompt:string;pref?:{provider:string;model:string;effort?:string|null}|null;sessionId?:string;sessionProvider?:string;scratchDir?:string;signal?:AbortSignal}):Promise<ChatReply>{
   if(this.stopping)throw new ChatDeferred('worker stopping');
   if(this.config.sandboxMode==='off')throw new ChatUnavailable('sandbox_required','Read-only chat requires an enforced sandbox.');
   if(i.signal?.aborted)throw new ProviderAborted(true,null,0,null);
@@ -264,7 +264,7 @@ export class Coordinator {
    try{
     if(this.stopping||i.signal?.aborted)throw new ProviderAborted(true,null,0,null);
     dispatched=true;
-    const result=await this.executor({id:callId,provider:p,cwd:i.cwd,prompt:i.prompt,model:choice.model,effort:choice.effort,sessionId:i.sessionId,scratchDir:i.scratchDir,signal:ac.signal,readOnly:true,timeout:timeoutMs,inactivityMs:this.config.providerInactivityMs[p]??0,hooks:{onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
+    const result=await this.executor({id:callId,provider:p,cwd:i.cwd,prompt:i.prompt,model:choice.model,effort:choice.effort,sessionId:!i.sessionProvider||i.sessionProvider===p?i.sessionId:undefined,scratchDir:i.scratchDir,signal:ac.signal,readOnly:true,timeout:timeoutMs,inactivityMs:this.config.providerInactivityMs[p]??0,hooks:{onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
     const records=usageRecords(callId,p,i.prompt.length,result.text.length,result.usage);recordUsage(this.store.db,taskId,records);this.guard.finish(reservation.id,Date.now(),'completed');completed=true;
     if(this.adaptive)this.pcap.onSuccess(p);
     this.store.setProvider(p,{...this.state(p),healthy:true,blockedUntil:0,failures:0,successes:(this.state(p).successes||0)+1,total:(this.state(p).total||0)+1});

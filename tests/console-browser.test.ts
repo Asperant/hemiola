@@ -8,6 +8,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {startFixture,loginUrl,type FixtureOpts} from './console-fixture-server.js';
+import {ChatStore} from '../src/chat/store.js';
 
 const PW=process.env.PLAYWRIGHT_CORE||join(homedir(),'.local/share/ai-orchestrator/tools/playwright/node_modules/playwright-core');
 const CHROME=process.env.CHROME_BIN||['/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser'].find(existsSync);
@@ -40,12 +41,24 @@ test('safe smoke: local console fixture starts and renders the main landmark',{s
  assert.ok(await page.$('main#main'),'main landmark rendered');assert.deepEqual(errors,[]);
 });
 
+test('chat home and conversation: searchable route, safe Markdown text, composer controls and 390 px layout',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{empty:true},{w:390,h:844});
+ assert.equal(await page.evaluate(()=>location.hash),'#/chat');assert.ok(await page.$('.chat-list'));assert.ok(await page.$('button[data-act="new-chat"]'));
+ const chat=new ChatStore(f.store.db),conversation=chat.createConversation({title:'Safe preview'});const sent=chat.sendMessage(conversation.id,'Question',Date.now(),'44444444-4444-4444-8444-444444444444')!;
+ f.store.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,?,'assistant','text',?,'{}',?)").run(conversation.id,sent.turnId,'**Safe** <img src=x onerror=alert(1)> [bad](javascript:alert(1))',Date.now());
+ await go(page,f.base,'#/chat/'+conversation.id);assert.match(await text(page),/Safe preview/);assert.ok(await page.$('.chat-input'));assert.ok(await page.$('button[data-act="send-chat"]'));
+ assert.equal(await page.$eval('.chat-markdown img',()=>true).catch(()=>false),false,'hostile HTML stays text');assert.match(await text(page,'.chat-markdown'),/onerror=alert/);
+ const dims=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,layout:document.querySelector('.chat-layout')?.getBoundingClientRect().width}));assert.equal(dims.scroll,dims.width,'no horizontal page overflow at 390 px');assert.ok((dims.layout||0)<=dims.width);
+ assert.equal(await page.isVisible('.bottom-nav'),false,'conversation uses the full phone viewport');assert.ok(await page.$('a.chat-back'));
+ assert.deepEqual(errors,[],errors.join('\n'));
+});
+
 test('every route renders without console errors, CSP violations or failed requests (light and dark)',{skip:SKIP},async t=>{
  for(const scheme of ['dark','light'] as const){
   const {f,page,errors,close}=await open(t,{tasks:['completed','parallel','budget','refused','withheld','cleanup','hostile'],sandboxProbe:true},{scheme});
   const ids=f.seeded.ids;
   const routes=['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.completed+'/files','#/tasks/'+ids.completed+'/verification','#/tasks/'+ids.completed+'/security','#/tasks/'+ids.completed+'/usage','#/tasks/'+ids.completed+'/events','#/tasks/'+ids.completed+'/result',
-  '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory','#/settings','#/settings/models','#/settings/scheduler','#/settings/providers','#/settings/quota','#/settings/safety','#/settings/tasks','#/settings/taskPolicy','#/settings/updates','#/settings/diagnostics','#/settings/about'];
+  '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory','#/settings','#/settings/chat','#/settings/models','#/settings/scheduler','#/settings/providers','#/settings/quota','#/settings/safety','#/settings/tasks','#/settings/taskPolicy','#/settings/updates','#/settings/diagnostics','#/settings/about'];
   for(const h of routes){await go(page,f.base,h);const body=await text(page);assert.ok(body.trim().length>40,`${scheme} ${h}: empty page`);assert.ok(!/Bu bölüm yüklenemedi|Görünüm çizilemedi/.test(body),`${scheme} ${h}: error box on a healthy fixture`);assert.ok(!/\[object |undefined|NaN/.test(body),`${scheme} ${h}: leaked JS value in the page text`);}
   assert.deepEqual(errors,[],scheme+': '+errors.join('\n'));
   await close();
@@ -162,7 +175,7 @@ test('cancel of a running task is a structured dialog that requires the task id;
 test('phone (390×844): monitoring first — bottom navigation, no New task / cancel / retry / settings writes, only the safe pause',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['parallel','cleanup','budget']},{w:390,h:844});
  assert.equal(await page.isVisible('.bottom-nav'),true);assert.ok(await page.$eval('.rail',(e:any)=>e.getBoundingClientRect().right<=0),'the rail is off-canvas until the menu is opened');
- assert.deepEqual(await page.$$eval('.bottom-nav a',(a:any[])=>a.map(x=>x.textContent.trim().split(' ')[0])),['Görevler','Projeler','Ayarlar','Uyarılar']);
+ assert.deepEqual(await page.$$eval('.bottom-nav a',(a:any[])=>a.map(x=>x.textContent.trim().split(' ')[0])),['Sohbet','Görevler','Projeler','Ayarlar']);
  assert.equal(await page.isVisible('button[data-act="new-task"]'),false,'New task is desktop only');
  await go(page,f.base,'#/tasks/'+f.seeded.ids.parallel);assert.ok(await page.$('button[data-arg$=":pause"]'));assert.equal(await page.$('button[data-arg$=":cancel"]'),null);
  await go(page,f.base,'#/tasks/'+f.seeded.ids.cleanup);assert.equal(await page.$('button[data-arg$=":retry"]'),null);assert.equal(await page.$('button[data-arg$=":cancel"]'),null);assert.equal(await page.$('button[data-act="clone"]:visible'),null);

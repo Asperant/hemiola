@@ -13,7 +13,7 @@ export class ChatStore{
   this.db.prepare('INSERT INTO conversations(id,project_root,title,model_pref,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(id,input.projectRoot??null,title,input.modelPref?JSON.stringify(input.modelPref):null,now,now);
   return this.conversation(id)!;
  }
- conversation(id:string){return this.db.prepare('SELECT * FROM conversations WHERE id=?').get(id) as Conversation|undefined;}
+ conversation(id:string){return this.db.prepare('SELECT id,project_root,title,model_pref,summary,summary_upto,archived,created_at,updated_at FROM conversations WHERE id=?').get(id) as Conversation|undefined;}
  list(input:{projectRoot?:string|null;query?:string;archived?:boolean;before?:number;limit?:number}={}){
   const limit=Math.max(1,Math.min(100,Math.trunc(input.limit??50))),before=input.before;
   const clauses:string[]=[],params:unknown[]=[];
@@ -26,7 +26,7 @@ export class ChatStore{
    params.push('%'+query.replace(/[%_\\]/g,m=>'\\'+m)+'%');if(terms)params.push(terms);
   }
   params.push(limit);
-  return this.db.prepare(`SELECT c.*, (SELECT m.content FROM messages m WHERE m.conversation_id=c.id AND m.role='user' AND m.kind='text' ORDER BY m.id DESC LIMIT 1) last_message FROM conversations c WHERE ${clauses.join(' AND ')} ORDER BY c.updated_at DESC,c.id DESC LIMIT ?`).all(...params);
+  return this.db.prepare(`SELECT c.id,c.project_root,c.title,c.model_pref,c.summary,c.summary_upto,c.archived,c.created_at,c.updated_at,(SELECT m.content FROM messages m WHERE m.conversation_id=c.id AND m.role='user' AND m.kind='text' ORDER BY m.id DESC LIMIT 1) last_message FROM conversations c WHERE ${clauses.join(' AND ')} ORDER BY c.updated_at DESC,c.id DESC LIMIT ?`).all(...params);
  }
  detail(id:string,before?:number,limit=50){
   const conversation=this.conversation(id);if(!conversation)return null;
@@ -43,7 +43,7 @@ export class ChatStore{
    if(prior)return prior.conversation_id===conversationId?{turnId:id,messageId:prior.user_message_id,status:prior.status,duplicate:true}:{conflict:true};
    const message=this.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,?,'user','text',?,'{}',?)").run(conversationId,id,content,now);
    this.db.prepare("INSERT INTO chat_turns(id,conversation_id,user_message_id,status,created_at) VALUES(?,?,?,'READY',?)").run(id,conversationId,Number(message.lastInsertRowid),now);
-   this.db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now,conversationId);
+   this.db.prepare('UPDATE conversations SET updated_at=MAX(?,updated_at+1) WHERE id=?').run(now,conversationId);
    return {turnId:id,messageId:Number(message.lastInsertRowid),status:'READY',duplicate:false};
   }).immediate();
  }
@@ -68,6 +68,15 @@ export class ChatStore{
  requestCancel(turnId:string,now=Date.now()){
   return this.db.prepare("UPDATE chat_turns SET cancel_requested=1,status=CASE WHEN status='READY' THEN 'CANCELLED' ELSE status END,finished_at=CASE WHEN status='READY' THEN ? ELSE finished_at END WHERE id=? AND status IN ('READY','RUNNING')").run(now,turnId).changes===1;
  }
+ retryTurn(turnId:string,model:ChatModel|null|undefined,expectedStatus:'FAILED'|'INTERRUPTED',now=Date.now()){
+  return this.db.transaction(()=>{
+   const turn=this.db.prepare("SELECT conversation_id,status FROM chat_turns WHERE id=? AND status=?").get(turnId,expectedStatus) as any;
+   if(!turn)return false;
+   if(this.db.prepare("SELECT 1 FROM chat_turns WHERE conversation_id=? AND status='RUNNING' LIMIT 1").get(turn.conversation_id))return false;
+   if(model!==undefined)this.db.prepare('UPDATE conversations SET model_pref=?,updated_at=MAX(?,updated_at+1) WHERE id=?').run(model?JSON.stringify(model):null,now,turn.conversation_id);
+   return this.db.prepare("UPDATE chat_turns SET status='READY',attempt=attempt+1,cancel_requested=0,instance=NULL,call_id=NULL,provider=NULL,model=NULL,effort=NULL,error_code=NULL,error=NULL,progress=NULL,started_at=NULL,finished_at=NULL WHERE id=? AND status IN ('FAILED','INTERRUPTED')").run(turnId).changes===1;
+  }).immediate();
+ }
  finishTurn(turnId:string,result:{status:'DONE'|'FAILED'|'CANCELLED'|'INTERRUPTED';content?:string;meta?:Record<string,unknown>;errorCode?:string;error?:string;provider?:string;model?:string|null;effort?:string|null;callId?:string|null},now=Date.now()){
   return this.db.transaction(()=>{
    const turn=this.db.prepare('SELECT conversation_id,status,cancel_requested FROM chat_turns WHERE id=?').get(turnId) as any;
@@ -77,18 +86,22 @@ export class ChatStore{
    if(!canceled&&result.content!==undefined){const inserted=this.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,?,'assistant','text',?,?,?)").run(turn.conversation_id,turnId,result.content,JSON.stringify(result.meta??{}),now);replyMessageId=Number(inserted.lastInsertRowid);}
    const status=canceled?'CANCELLED':result.status,errorCode=canceled?'cancelled':result.errorCode,error=canceled?'Reply cancelled.':result.error;
    this.db.prepare('UPDATE chat_turns SET status=?,reply_message_id=?,error_code=?,error=?,provider=?,model=?,effort=?,call_id=?,finished_at=? WHERE id=? AND status=\'RUNNING\'').run(status,replyMessageId,errorCode??null,error??null,result.provider??null,result.model??null,result.effort??null,result.callId??null,now,turnId);
-   this.db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now,turn.conversation_id);
+   this.db.prepare('UPDATE conversations SET updated_at=MAX(?,updated_at+1) WHERE id=?').run(now,turn.conversation_id);
    return true;
   }).immediate();
  }
- updateConversation(id:string,patch:{title?:string;modelPref?:ChatModel|null;archived?:boolean},now=Date.now()){
-  const conversation=this.conversation(id);if(!conversation)return null;
-  const title=patch.title===undefined?conversation.title:patch.title.trim();
-  const model=patch.modelPref===undefined?conversation.model_pref:(patch.modelPref?JSON.stringify(patch.modelPref):null);
-  const archived=patch.archived===undefined?conversation.archived:(patch.archived?1:0);
-  this.db.prepare('UPDATE conversations SET title=?,model_pref=?,archived=?,updated_at=? WHERE id=?').run(title,model,archived,now,id);
-  return this.conversation(id)!;
+ updateConversation(id:string,patch:{title?:string;modelPref?:ChatModel|null;archived?:boolean},now=Date.now(),expectedRevision?:number){
+  return this.db.transaction(()=>{
+   const conversation=this.conversation(id);if(!conversation||expectedRevision!==undefined&&conversation.updated_at!==expectedRevision)return null;
+   const title=patch.title===undefined?conversation.title:patch.title.trim();
+   const model=patch.modelPref===undefined?conversation.model_pref:(patch.modelPref?JSON.stringify(patch.modelPref):null);
+   const archived=patch.archived===undefined?conversation.archived:(patch.archived?1:0);
+   this.db.prepare('UPDATE conversations SET title=?,model_pref=?,archived=?,updated_at=MAX(?,updated_at+1) WHERE id=?').run(title,model,archived,now,id);
+   return this.conversation(id)!;
+  }).immediate();
  }
+ providerSession(id:string):{provider:string;sessionId:string}|null{const row=this.db.prepare('SELECT provider_session FROM conversations WHERE id=?').get(id) as {provider_session:string|null}|undefined;const value=json(row?.provider_session);return value&&typeof value.provider==='string'&&typeof value.sessionId==='string'?value:null;}
+ setProviderSession(id:string,session:{provider:string;sessionId:string}|null,now=Date.now()){this.db.prepare('UPDATE conversations SET provider_session=?,updated_at=MAX(?,updated_at+1) WHERE id=?').run(session?JSON.stringify(session):null,now,id);}
  deleteConversation(id:string){return this.db.prepare('DELETE FROM conversations WHERE id=?').run(id).changes===1;}
  preferences(){const r=this.db.prepare('SELECT payload,updated_at FROM chat_preferences WHERE id=1').get() as {payload:string;updated_at:number}|undefined;return r?{values:json(r.payload)??{},updatedAt:r.updated_at,revision:r.updated_at}: {values:{},updatedAt:0,revision:0};}
  savePreferences(values:Record<string,unknown>,revision:number,now=Date.now()){
@@ -96,6 +109,7 @@ export class ChatStore{
    const current=this.preferences();if(current.revision!==revision)return null;
    const next=Math.max(now,revision+1);
    this.db.prepare('INSERT INTO chat_preferences(id,payload,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at').run(JSON.stringify(values),next);
+   if(values.sessionReuse===false)this.db.prepare('UPDATE conversations SET provider_session=NULL,updated_at=MAX(?,updated_at+1) WHERE provider_session IS NOT NULL').run(next);
    return {values,updatedAt:next,revision:next};
   }).immediate();
  }

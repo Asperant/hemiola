@@ -38,6 +38,14 @@ test('chat runner invokes only in the enforced read-only path and persists reply
  assert.equal((f.store.db.prepare('SELECT status FROM quota_reservations ORDER BY id DESC LIMIT 1').get() as any).status,'completed');
 });
 
+test('session reuse stays within one conversation and one provider',async t=>{
+ const invocations:Invocation[]=[];const executor:Executor=async input=>{invocations.push(input);return {text:'ok',sessionId:'session-1'};};
+ const f=rig(t,{executor}),pref=f.chat.preferences();f.chat.savePreferences({graceSeconds:0,sessionReuse:true},pref.revision);await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');f.chat.sendMessage(f.conversation.id,'follow up',Date.now(),'33333333-3333-4333-8333-333333333333');await wait(()=>f.chat.detail(f.conversation.id)?.turns.length===2&&f.chat.detail(f.conversation.id)?.turns[1]?.status==='DONE');}
+ finally{await runner.stop();}
+ assert.equal(invocations[0]?.sessionId,undefined);assert.equal(invocations[1]?.sessionId,'session-1');
+});
+
 test('sandbox off never claims the READY turn or calls the executor',async t=>{
  let calls=0;const f=rig(t,{sandboxMode:'off',executor:async()=>{calls++;return {text:'unsafe'};}});const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
  await new Promise(r=>setTimeout(r,40));await runner.stop();
@@ -87,6 +95,12 @@ test('an unavailable explicit model falls back to an enabled automatic model',as
  const inputs:Invocation[]=[];const executor:Executor=async input=>{inputs.push(input);return {text:'automatic reply'};};
  const f=rig(t,{executor});await f.coordinator.refreshQuota();const reply=await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello',pref:{provider:'claude',model:'closed',effort:'low'}});
  assert.equal(reply.automaticFallback,true);assert.equal(reply.routed.provider,'codex');assert.equal(inputs.length,1);assert.ok(!['xhigh','max'].includes(inputs[0]!.effort||''));
+});
+
+test('a provider session is never passed to a different provider during automatic fallback',async t=>{
+ let input:Invocation|undefined;const f=rig(t,{executor:async x=>{input=x;return {text:'ok'};}});await f.coordinator.refreshQuota();
+ await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello',sessionId:'claude-session',sessionProvider:'claude'});
+ assert.equal(input?.provider,'codex');assert.equal(input?.sessionId,undefined);
 });
 
 test('chat has an independent slot while task capacity is full but respects the combined provider ceiling',async t=>{

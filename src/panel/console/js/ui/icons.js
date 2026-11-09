@@ -3,7 +3,7 @@ import {s} from '../core/dom.js';
 const C='M8 1.5a6.5 6.5 0 100 13 6.5 6.5 0 000-13z';
 const SHIELD='M8 1.8l5 1.8v4c0 3-2.2 5-5 6.4C5.2 12.6 3 10.6 3 7.6v-4z';
 const P={
- check:'M3 8.5l3 3 7-7',x:'M4 4l8 8M12 4l-8 8',alert:'M8 2l6.5 11.5h-13zM8 6.5v3.2M8 11.6v.1',info:C+'M8 7v4M8 5v.1',help:C+'M6.2 6.4a1.9 1.9 0 113 1.4c-.8.6-1.2.9-1.2 1.8M8 11.7v.1',
+ check:'M3 8.5l3 3 7-7',x:'M4 4l8 8M12 4l-8 8',alert:'M8 2l6.5 11.5h-13zM8 6.5v3.2M8 11.6v.1',info:C+'M8 7v4M8 5v.1',help:C+'M6.2 6.4a1.9 1.9 0 113 1.4c-.8.6-1.2.9-1.2 1.8M8 11.7v.1',chat:'M2 3h12v8H7l-4 3V3zM4.5 6h7M4.5 8.5h5',
  play:'M5 3.5v9l7-4.5z',pause:'M5.5 3.5v9M10.5 3.5v9',clock:C+'M8 4.5V8l2.5 1.5',block:C+'M4.5 4.5l7 7',
  'shield-check':SHIELD+'M5.8 8l1.6 1.6 2.9-3','shield-half':SHIELD+'M8 2v12','shield-x':SHIELD+'M6.2 6.2l3.6 3.6M9.8 6.2l-3.6 3.6',
  home:'M2 7.5L8 2.5l6 5M3.5 6.8V13.5h9V6.8',list:'M3 4h10M3 8h10M3 12h10',run:'M1.5 8h3l2-5 3 10 2-5h3',cube:'M8 1.8l5.5 3v6.4L8 14.2l-5.5-3V4.8zM2.5 4.8L8 8l5.5-3.2M8 8v6',

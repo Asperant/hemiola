@@ -24,8 +24,9 @@ import security from './views/security.js';
 import events from './views/events.js';
 import {projectsList,projectDetail} from './views/projects.js';
 import settings from './views/settings.js';
+import chat from './views/chat.js';
 
-const PAGES={overview:{list:overview},tasks:{list:tasksList,detail:taskDetail},runs:{list:runs},providers:{list:providersList,detail:providerDetail},system:{list:system},security:{list:security},events:{list:events},projects:{list:projectsList,detail:projectDetail},settings:{list:settings}};
+const PAGES={chat:{list:chat,detail:chat},overview:{list:overview},tasks:{list:tasksList,detail:taskDetail},runs:{list:runs},providers:{list:providersList,detail:providerDetail},system:{list:system},security:{list:security},events:{list:events},projects:{list:projectsList,detail:projectDetail},settings:{list:settings}};
 const pick=r=>{const p=PAGES[r.route]||PAGES.overview;return r.id&&p.detail?p.detail:p.list;};
 const pageKey=r=>r.route+'|'+(pick(r)===(PAGES[r.route]||{}).detail?r.id:'');
 
@@ -39,7 +40,8 @@ function paintShell(){
   const crumbs=page.view&&page.view.crumbs?page.view.crumbs(r,page.model):[{label:ROUTE_TITLE[r.route]||'Overview'}];
   patch($('#rail-nav'),renderRail(r,state.prefs));patch($('#rail-foot'),frag(renderRailFoot(state,build)));
   patch($('#top'),frag(renderTop(crumbs,state)));patch($('#bottom'),frag(renderBottom(r,state)));
-  app.setAttribute('data-rail',state.prefs.rail);
+  app.setAttribute('data-rail',r.route==='chat'?'collapsed':state.prefs.rail);
+  app.setAttribute('data-chat-thread',r.route==='chat'&&r.id?'true':'false');
 }
 function paint(){
   if(!page.view)return;
@@ -51,9 +53,9 @@ function paint(){
   paintShell();
 }
 async function load(soft){
-  const seq=++page.seq;const route=page.route;const view=page.view;
-  try{const model=await view.load(route,soft?page.model:null,ctx());if(seq!==page.seq)return;page.model=model;}
-  catch(e){if(seq!==page.seq)return;if(e&&e.code==='auth')return;page.model=null;patch(viewEl,h('div',{'data-k':'page'},h('div',{class:'sec'},h('div',{class:'body'},errBox(e&&e.message||String(e))))));return;}
+  const seq=++page.seq;const route=page.route;const view=page.view;page.loading=true;
+  try{const model=await view.load(route,soft?page.model:null,ctx());if(seq!==page.seq)return;page.loading=false;page.model=model;}
+  catch(e){if(seq!==page.seq)return;page.loading=false;if(e&&e.code==='auth')return;page.model=null;patch(viewEl,h('div',{'data-k':'page'},h('div',{class:'sec'},h('div',{class:'body'},errBox(e&&e.message||String(e))))));return;}
   paint();syncDrawer(true);
 }
 export function refresh(){if(page.view)load(true);}
@@ -156,6 +158,7 @@ function onChange(e){const el=e.target.closest&&e.target.closest('[data-bind]');
 function ticker(){
   const now=serverNow();
   for(const el of document.querySelectorAll('[data-tick]')){const t=tickText(el.dataset.tick,el.dataset.ts,now);if(el.textContent!==t)el.textContent=t;}
+  const composer=document.querySelector('.chat-input');if(page.route?.route==='chat'&&!page.loading&&!composer?.value&&now-(page.chatPollAt||0)>1500){page.chatPollAt=now;refresh();}
 }
 function showLogin(){
   clear(document.body);document.body.append(h('main',{style:{maxWidth:'560px',margin:'12vh auto',padding:'0 16px'}},h('h1',null,'Oturum gerekli'),h('p',{class:'muted',style:{margin:'8px 0 12px'}},'Bu panel yalnızca yerel oturumla açılır. Terminalde aşağıdaki komutu çalıştırıp çıkan bağlantıyı bu bilgisayarda açın:'),h('pre',{class:'raw'},'orchestrator panel')));
@@ -163,6 +166,7 @@ function showLogin(){
 
 // ---------- boot ----------
 async function boot(){
+  if(!location.hash)history.replaceState(null,'','#/chat');
   loadPrefs();
   api.onAuthLost(showLogin);
   try{await api.init();}catch(e){if(e.code==='auth'){showLogin();return;}document.body.append(h('main',{style:{margin:'12vh auto',maxWidth:'560px'}},errBox(e.message,false)));return;}

@@ -54,6 +54,11 @@ test('model Settings exposes routing balance, role-level soft preferences and au
  assert.ok(settings.includes('/api/role-models'));assert.ok(settings.includes('/api/routing-preferences'));assert.match(settings,/uygun başka bir model seçilir/);
 });
 
+test('chat is the first navigation route and its view/composer keep safe DOM rendering and mobile layout hooks',()=>{
+ const shell=readFileSync(join(CONSOLE,'js/ui/shell.js'),'utf8'),main=readFileSync(join(CONSOLE,'js/main.js'),'utf8'),chat=readFileSync(join(CONSOLE,'js/views/chat.js'),'utf8'),composer=readFileSync(join(CONSOLE,'js/ui/composer.js'),'utf8'),css=readFileSync(join(CONSOLE,'css/views.css'),'utf8');
+ assert.match(shell,/items:\[\['chat','Sohbet'/);assert.match(main,/if\(!location\.hash\)history\.replaceState\(null,'','#\/chat'\)/);assert.match(chat,/role:'log'/);assert.match(chat,/rel:'noopener noreferrer'/);assert.match(composer,/e\.key==='Enter'&&!e\.shiftKey/);assert.match(css,/\.chat-layout\.has-thread \.chat-list\{display:none\}/);assert.match(css,/min-width:0/);
+});
+
 test('XSS / CSP guarantees of the console sources: no HTML sinks, no eval, no inline style or script, no external origins',()=>{
  const all=files(CONSOLE);assert.ok(all.length>20);
  for(const p of all){const rel=p.slice(SOURCE.length+1);const src=readFileSync(p,'utf8');const ext=extname(p);

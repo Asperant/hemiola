@@ -6,10 +6,10 @@ import {visibleAttention} from '../core/logic.js';
 import {link} from '../core/router.js';
 
 export const NAV=[
-  {group:'',items:[['tasks','Görevler','list','Görevleri görüntüle ve yönet'],['projects','Projeler','folder','Proje çalışma alanları'],['settings','Ayarlar','gear','Uygulama tercihleri']]},
+  {group:'',items:[['chat','Sohbet','chat','Sohbet başlat ve konuşmaları görüntüle'],['tasks','Görevler','list','Görevleri görüntüle ve yönet'],['projects','Projeler','folder','Proje çalışma alanları'],['settings','Ayarlar','gear','Uygulama tercihleri']]},
   {group:'Gelişmiş',items:[['overview','Sistem durumu','home','Canlı çalışma ve sistem özeti'],['runs','Çalıştırmalar','run','Ajan ve model çağrıları'],['providers','Sağlayıcılar','cube','Sağlayıcı bağlantısı ve kota'],['system','Sistem','cpu','Zamanlayıcı ve kaynaklar'],['security','Güvenlik','lock','Güvenlik durumu ve ayrıntıları'],['events','Olaylar','activity','Sistem olayları']]},
 ];
-export const ROUTE_TITLE={overview:'Sistem durumu',tasks:'Görevler',runs:'Çalıştırmalar',providers:'Sağlayıcılar',system:'Sistem',security:'Güvenlik',events:'Olaylar',projects:'Projeler',settings:'Ayarlar'};
+export const ROUTE_TITLE={chat:'Sohbet',overview:'Sistem durumu',tasks:'Görevler',runs:'Çalıştırmalar',providers:'Sağlayıcılar',system:'Sistem',security:'Güvenlik',events:'Olaylar',projects:'Projeler',settings:'Ayarlar'};
 const WORKER={healthy:['ok','Worker sağlıklı','check'],busy:['info','Worker meşgul','play'],stopping:['warn','Worker kapanıyor','alert'],offline:['bad','Worker çevrimdışı','x'],stale:['bad','Worker nabzı eski','alert'],recovering:['warn','Worker toparlanıyor','clock']};
 export const workerBadge=(w,sse)=>{
   if(sse==='lost')return h('a',{class:'badge unk',href:'#/system',title:'Panel ile canlı bağlantı koptu; yeniden deneniyor.'},icon('help'),'Bağlantı koptu');
@@ -58,6 +58,5 @@ export function renderTop(crumbs,st){
 export function renderBottom(route,st){
   const items=visibleAttention(st.attention.items,dismissed());
   const a=(r,l,ic)=>h('a',{href:'#/'+r,'aria-current':route.route===r?'page':null},icon(ic),l);
-  return [a('tasks','Görevler','list'),a('projects','Projeler','folder'),a('settings','Ayarlar','gear'),
-    h('a',{href:link({route:route.route,id:route.id,tab:route.tab,query:{...route.query,drawer:'attention:all'}}),'aria-label':'Uyarılar'+(items.shown.length?` (${items.shown.length})`:'')},icon('bell'),'Uyarılar'+(items.shown.length?` ${items.shown.length}`:''))];
+  return [a('chat','Sohbet','chat'),a('tasks','Görevler','list'),a('projects','Projeler','folder'),a('settings','Ayarlar','gear')];
 }

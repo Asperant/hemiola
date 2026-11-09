@@ -46,7 +46,10 @@ export class ChatRunner{
    },200);
    const context=chatContext(this.coordinator.store.db,{conversationId:turn.conversation_id,cwd:chatCwd,userMessage:turn.content});
    const nonce=randomBytes(16).toString('hex');
-   const reply=await this.coordinator.invokeChat({conversationId:turn.conversation_id,turnId:turn.id,cwd:chatCwd,prompt:chatPrompt(context,nonce),pref:preference,signal:controller.signal,scratchDir});
+   const priorSession=prefs.sessionReuse===false?null:this.data.providerSession(turn.conversation_id);
+   const reply=await this.coordinator.invokeChat({conversationId:turn.conversation_id,turnId:turn.id,cwd:chatCwd,prompt:chatPrompt(context,nonce),pref:preference,signal:controller.signal,scratchDir,...(priorSession?{sessionId:priorSession.sessionId,sessionProvider:priorSession.provider}:{})});
+   if(prefs.sessionReuse===false)this.data.setProviderSession(turn.conversation_id,null);
+   else if(reply.sessionId)this.data.setProviderSession(turn.conversation_id,{provider:reply.routed.provider,sessionId:reply.sessionId});
    const parsed=parseChatAction(reply.text,nonce);
    if(parsed.state!=='none')this.coordinator.store.event(`chat:${turn.conversation_id}`,'chat_action_parsed',{state:parsed.state,action:parsed.action,ignored:parsed.ignored,note:'C2 parses actions only; no task or action is started.'});
    const fallbackNote=reply.automaticFallback?`\n\n_(Seçili model şu an kullanılamadığı için yanıt ${reply.routed.provider} · ${reply.routed.model||'varsayılan model'} ile verildi.)_`:'';

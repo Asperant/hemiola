@@ -4,6 +4,7 @@ import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Store} from '../src/queue/task-store.js';
+import {ChatStore} from '../src/chat/store.js';
 import {createChatApi} from '../src/panel/chat-api.js';
 
 async function setup(t:any){
@@ -39,11 +40,29 @@ test('conversation API validates project roots, persists messages idempotently a
 });
 
 test('chat preferences are revisioned, bounded, and reject stale writes',async t=>{
- const {api}=await setup(t),initial=await call(api,'GET','/api/chat/preferences');
+ const {api,store}=await setup(t),initial=await call(api,'GET','/api/chat/preferences');
  assert.equal((initial.body as any).revision,0);
  const saved=await call(api,'POST','/api/chat/preferences',{revision:0,values:{autoStart:true,graceSeconds:5,chatConcurrency:1,timeoutMs:60_000,attachmentMaxBytes:2_000_000}});
  assert.equal(saved.status,200);assert.equal((saved.body as any).revision,1000);
  assert.equal((await call(api,'POST','/api/chat/preferences',{revision:0,values:{autoStart:false}})).status,409);
  assert.equal((await call(api,'POST','/api/chat/preferences',{revision:1000,values:{chatConcurrency:4}})).status,400);
  assert.equal((await call(api,'POST','/api/chat/preferences',{revision:1000,values:{secret:'bad'}})).status,400);
+ const conversation=new ChatStore(store.db).createConversation({}),chat=new ChatStore(store.db);chat.setProviderSession(conversation.id,{provider:'codex',sessionId:'private-session-id'},1000);
+ const cleared=await call(api,'POST','/api/chat/preferences',{revision:1000,values:{sessionReuse:false}});assert.equal(cleared.status,200);assert.equal(chat.providerSession(conversation.id),null,'disabling reuse clears persisted provider session IDs immediately');
+});
+
+test('chat retry is limited to failed/interrupted turns, increments attempts and rejects stale state',async t=>{
+ const {api,store}=await setup(t);const created=await call(api,'POST','/api/conversations',{}),id=(created.body as any).conversation.id;
+ const sent=await call(api,'POST',`/api/conversations/${id}/messages`,{content:'retry this'}),turn=(sent.body as any).turnId;
+ store.db.prepare("UPDATE chat_turns SET status='FAILED',error_code='provider_error',finished_at=900 WHERE id=?").run(turn);
+ assert.equal((await call(api,'POST',`/api/chat/turns/${turn}/retry`,{expectStatus:'FAILED',model:{provider:'codex',model:'gpt-test'}})).status,202);
+ const row=store.db.prepare('SELECT status,attempt FROM chat_turns WHERE id=?').get(turn) as any;assert.deepEqual(row,{status:'READY',attempt:2});
+ assert.equal((await call(api,'POST',`/api/chat/turns/${turn}/retry`,{expectStatus:'FAILED'})).status,409,'a stale retry never changes the new turn state');
+ const c=store.db.prepare('SELECT updated_at FROM conversations WHERE id=?').get(id) as any;
+ const changed=await call(api,'POST',`/api/conversations/${id}`,{modelPref:null,revision:c.updated_at});assert.equal(changed.status,200);
+ assert.ok((changed.body as any).conversation.updated_at>c.updated_at,'conversation revision advances even when multiple writes share one millisecond');
+ assert.equal((await call(api,'POST',`/api/conversations/${id}`,{modelPref:null,revision:c.updated_at})).status,409,'the prior revision is rejected after a same-millisecond write');
+ store.db.prepare('UPDATE conversations SET provider_session=? WHERE id=?').run(JSON.stringify({provider:'codex',sessionId:'private-session-id'}),id);
+ assert.equal('provider_session'in((await call(api,'GET',`/api/conversations/${id}`)).body as any).conversation,false);
+ assert.equal('provider_session'in((await call(api,'GET','/api/conversations')).body as any).items[0],false);
 });

@@ -35,6 +35,7 @@ export default {
   async load(route){
     const g=route.id||'general';
     const jobs=[settle(get('/api/settings'))];
+    if(g==='chat')jobs.push(settle(get('/api/chat/preferences')),settle(get('/api/models')));
     if(g==='models')jobs.push(settle(get('/api/models')));
     if(g==='providers')jobs.push(settle(get('/api/providers')));
     if(g==='tasks')jobs.push(settle(get('/api/task-defaults')));
@@ -42,9 +43,10 @@ export default {
     if(g==='updates'||g==='diagnostics')jobs.push(settle(get('/api/updates')));
     if(g==='about')jobs.push(settle(get('/api/config')));
     const r=await Promise.all(jobs);
-    return {settings:r[0],models:g==='models'?r[1]:null,providers:g==='providers'?r[1]:null,taskDefaults:g==='tasks'?r[1]:null,system:(g==='diagnostics'||g==='about'||g==='updates')?r[1]:null,updates:(g==='updates'||g==='diagnostics')?r[g==='models'?3:2]:null,config:g==='about'?r[2]:null};
+    return {settings:r[0],models:g==='models'?r[1]:g==='chat'?r[2]:null,chatPreferences:g==='chat'?r[1]:null,providers:g==='providers'?r[1]:null,taskDefaults:g==='tasks'?r[1]:null,system:(g==='diagnostics'||g==='about'||g==='updates')?r[1]:null,updates:(g==='updates'||g==='diagnostics')?r[g==='models'?3:2]:null,config:g==='about'?r[2]:null};
   },
   acts:{
+    async 'chat-preferences-save'(arg,el,ctx){const form=el.closest('[data-chat-preferences]');if(!form)return;const raw=form.querySelector('[name="defaultModel"]')?.value||'';let defaultModel=null;try{defaultModel=raw?JSON.parse(raw):null;}catch{return;}const current=ctx.model.chatPreferences?.ok?ctx.model.chatPreferences.data.values||{}:{};const values={...current,defaultModel,sessionReuse:form.querySelector('[name="sessionReuse"]')?.checked===true};el.disabled=true;try{await post('/api/chat/preferences',{revision:Number(form.dataset.revision),values});toast('Sohbet tercihleri kaydedildi.');ctx.refresh();}catch(e){toast(e.status===409?'Tercihler başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Sohbet tercihleri kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
     theme(arg,el,ctx){savePrefs({theme:arg});ctx.repaint();},
     density(arg,el,ctx){savePrefs({density:arg});ctx.repaint();},
     'restore-dismissed'(arg,el,ctx){restoreDismissed();ctx.repaint();},
@@ -85,6 +87,7 @@ export default {
     const nav=tabs(shown.map(([id,l])=>({id,label:l,href:link({route:'settings',id:id==='general'?null:id})})),g,'Ayar grupları');
     let body;
     if(g==='general')body=general(ctx);
+    else if(g==='chat')body=chatPreferences(m.chatPreferences,m.models);
     else if(g==='models')body=modelSettings(m.models,m.settings);
     else if(g==='providers')body=h('div',{class:'stack',style:{gap:'var(--gap)'}},providerPreferences(m.providers,m.settings),providerInactivitySettings(m.settings),settingsGroup(g,m,now));
     else if(g==='diagnostics')body=diagnostics(m,now);
@@ -95,6 +98,23 @@ export default {
   return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Ayarlar'),h('div',{class:'sub'},'Görünümü ve yeni görevlerin çalışma tercihlerini yönetin.'))),primary,nav,body);
   },
 };
+function chatPreferences(preferences,modelsResult){
+ if(!preferences?.ok)return section('Sohbet',errBox(preferences?.error||'Sohbet tercihleri alınamadı.'));
+ const values=preferences.data.values||{},models=modelsResult?.ok?(modelsResult.data.models||[]).filter(m=>m.enabled&&m.supported):[];
+ const options=[h('option',{value:'',selected:!values.defaultModel},'Otomatik yönlendirme'),...models.flatMap(m=>(m.effortOptions?.length?m.effortOptions:[null]).map(e=>{
+  const value=JSON.stringify({provider:m.provider,model:m.model,effort:e});
+  const selected=!!values.defaultModel&&m.provider===values.defaultModel.provider&&m.model===values.defaultModel.model&&(e||null)===(values.defaultModel.effort||null);
+  return h('option',{value,selected},`${providerName(m.provider)} · ${m.label||m.model}${e?' · '+effortLabel(e):''}`);
+ }))];
+ return section('Sohbet tercihleri',h('div',{class:'stack','data-chat-preferences':'','data-revision':String(preferences.data.revision)},
+  h('p',{class:'muted'},'Varsayılan model yeni sohbetlerde kullanılır. Kapalı veya desteklenmeyen modeller listelenmez.'),
+  h('label',{class:'field'},h('b',null,'Varsayılan model'),h('select',{class:'input',name:'defaultModel','aria-label':'Varsayılan sohbet modeli'},options)),
+  h('label',{class:'check'},h('input',{type:'checkbox',name:'sessionReuse',checked:values.sessionReuse!==false}), ' Aynı sohbet içinde sağlayıcı oturumunu yeniden kullan'),
+  h('p',{class:'faint'},'Oturum kimlikleri yerel veritabanında tutulur; sağlayıcılar arasında paylaşılmaz.'),btn('Tercihleri kaydet',{act:'chat-preferences-save',cls:'primary'})
+ ),{id:'chat-preferences',sub:models.length?`${models.length} açık model`:'Açık model yok; sağlayıcı ve model ayarlarını kontrol edin.'});
+}
+function effortLabel(e){return ({low:'düşük',medium:'orta',high:'yüksek',xhigh:'çok yüksek',max:'en yüksek'})[e]||e;}
+
 function providerPreferences(result,settingsResult){
   if(!result||!result.ok)return section('Sağlayıcı kullanımı',errBox(result?.error||'Sağlayıcı durumu alınamadı.'));
   const rows=result.data.items||[];

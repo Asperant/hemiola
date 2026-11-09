@@ -1,10 +1,10 @@
 // Hash router. Deep links carry the route, the id, the tab and (query) the open drawer and filters:
 //   #/tasks/<id>/dag?drawer=node:build   #/runs/<callId>   #/providers/claude   #/events?category=security&severity=error
-export const ROUTES=['overview','tasks','runs','providers','system','security','events','projects','settings'];
+export const ROUTES=['chat','overview','tasks','runs','providers','system','security','events','projects','settings'];
 export function parseHash(hash=location.hash){
   const raw=String(hash).replace(/^#\/?/,'');const q=raw.indexOf('?');const path=q<0?raw:raw.slice(0,q);const query=new URLSearchParams(q<0?'':raw.slice(q+1));
   const segs=path.split('/').filter(Boolean).map(s=>{try{return decodeURIComponent(s);}catch{return s;}});
-  const route=ROUTES.includes(segs[0])?segs[0]:'overview';
+  const route=ROUTES.includes(segs[0])?segs[0]:'chat';
   return {route,id:segs[1]??null,tab:segs[2]??null,query:Object.fromEntries(query),raw};
 }
 export function buildHash({route,id,tab,query}){

@@ -61,17 +61,20 @@ export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(m
     const result=data.detail(id,before,bounded(sp.get('limit'),50,100));if(!result)throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:result};
    }
    if(method==='POST'){
-    const b=await readBody();if(!object(b)||!strict(b,['title','modelPref','archived'])||!Object.keys(b).length)throw new ControlError('Sohbet güncellemesi geçersiz.',400);
+    const b=await readBody();if(!object(b)||!strict(b,['title','modelPref','archived','revision'])||!Object.keys(b).length)throw new ControlError('Sohbet güncellemesi geçersiz.',400);
+    const current=data.conversation(id);if(!current)throw new ControlError('Sohbet bulunamadı.',404);if(b.revision!==undefined&&(!Number.isSafeInteger(b.revision)||b.revision!==current.updated_at))throw new ControlError('Sohbet başka bir ekranda değişti; yenileyip tekrar deneyin.',409,'conversation_conflict');
     if(b.title!==undefined&&(typeof b.title!=='string'||b.title.trim().length<1||b.title.trim().length>120))throw new ControlError('Sohbet başlığı 1–120 karakter olmalıdır.',400);
     if(b.archived!==undefined&&typeof b.archived!=='boolean')throw new ControlError('Arşiv durumu geçersiz.',400);
     const patch:any={...b};if('modelPref'in b)patch.modelPref=checkModel(b.modelPref);
-    const result=data.updateConversation(id,patch,now());if(!result)throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:{conversation:result}};
+    const result=data.updateConversation(id,patch,now(),b.revision);if(!result){if(!data.conversation(id))throw new ControlError('Sohbet bulunamadı.',404);throw new ControlError('Sohbet başka bir ekranda değişti; yenileyip tekrar deneyin.',409,'conversation_conflict');}return {status:200,body:{conversation:result}};
    }
   }
   const deleteMatch=/^\/api\/conversations\/([^/]+)\/delete$/.exec(path);
   if(method==='POST'&&deleteMatch){const id=decodeId(deleteMatch[1]!);if(!data.deleteConversation(id))throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:{deleted:true}};}
   const cancelMatch=/^\/api\/chat\/turns\/([^/]+)\/cancel$/.exec(path);
   if(method==='POST'&&cancelMatch){const id=decodeId(cancelMatch[1]!);if(!data.requestCancel(id))throw new ControlError('Etkin sohbet turu bulunamadı.',404);return {status:202,body:{cancelRequested:true}};}
+  const retryMatch=/^\/api\/chat\/turns\/([^/]+)\/retry$/.exec(path);
+  if(method==='POST'&&retryMatch){const id=decodeId(retryMatch[1]!),b=await readBody();if(!object(b)||!strict(b,['model','expectStatus'])||!['FAILED','INTERRUPTED'].includes(b.expectStatus))throw new ControlError('Yeniden deneme isteği geçersiz.',400);const model=b.model===undefined?undefined:checkModel(b.model);const current=deps.store.db.prepare('SELECT status FROM chat_turns WHERE id=?').get(id) as any;if(!current)throw new ControlError('Sohbet turu bulunamadı.',404);if(current.status!==b.expectStatus)throw new ControlError('Sohbet turu değişti; yenileyip tekrar deneyin.',409,'turn_conflict');if(!data.retryTurn(id,model,b.expectStatus,now()))throw new ControlError('Sohbet turu artık yeniden denenemiyor.',409,'turn_conflict');return {status:202,body:{turnId:id,status:'READY'}};}
   const messageMatch=/^\/api\/conversations\/([^/]+)\/messages$/.exec(path);
   if(method==='POST'&&messageMatch){const id=decodeId(messageMatch[1]!),b=await readBody();
    if(!object(b)||!strict(b,['content','turnId','attachmentIds'])||typeof b.content!=='string'||b.content.trim().length<1||b.content.length>20_000)throw new ControlError('Mesaj 1–20.000 karakter olmalıdır.',400);

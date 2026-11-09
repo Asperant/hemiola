@@ -101,15 +101,24 @@ test('design tokens meet WCAG AA contrast in light and dark themes',()=>{
  }
 });
 
-test('router: deep links round-trip (route, id, tab, query incl. drawer); unknown routes fall back to overview',async()=>{
+test('router: deep links round-trip (route, id, tab, query incl. drawer); unknown routes fall back to chat home',async()=>{
  const r=await load('core/router.js');
  const p=r.parseHash('#/tasks/abc-123/dag?drawer=node%3Abuild&view=table');assert.deepEqual([p.route,p.id,p.tab,p.query.drawer,p.query.view],['tasks','abc-123','dag','node:build','table']);
  assert.equal(r.buildHash(p),'#/tasks/abc-123/dag?drawer=node%3Abuild&view=table');
  const run=r.parseHash('#/runs/'+encodeURIComponent('t:node:u-1'));assert.equal(run.id,'t:node:u-1');assert.equal(r.buildHash({route:'runs',id:'t:node:u-1'}),'#/runs/t%3Anode%3Au-1');
- assert.equal(r.parseHash('#/providers/claude').id,'claude');assert.equal(r.parseHash('#/nowhere').route,'overview');assert.equal(r.parseHash('').route,'overview');
+ assert.equal(r.parseHash('#/providers/claude').id,'claude');assert.equal(r.parseHash('#/nowhere').route,'chat');assert.equal(r.parseHash('').route,'chat');
  assert.deepEqual(r.drawerOf(r.parseHash('#/security?drawer=event:42')),{kind:'event',key:'42'});assert.equal(r.drawerOf(r.parseHash('#/security')),null);
  const proj=r.parseHash('#/projects/'+encodeURIComponent('/home/u/my proj'));assert.equal(proj.id,'/home/u/my proj');
  assert.equal(r.parseHash(r.buildHash({route:'events',query:{category:'security,git',severity:'error'}})).query.category,'security,git');
+});
+
+test('chat model selection includes only enabled supported catalog entries and Markdown links reject executable protocols',async()=>{
+ const chat=await load('views/chat.js');
+ const models=chat.enabledChatModels([{provider:'codex',model:'open',enabled:true,supported:true},{provider:'claude',model:'closed',enabled:false,supported:true},{provider:'antigravity',model:'unknown',enabled:true,supported:false}]);
+ assert.deepEqual(models.map((m:any)=>m.model),['open']);
+ const tokens=chat.parseInline('**safe** [site](https://example.test) [bad](javascript:alert(1)) <img src=x onerror=alert(1)>');
+ assert.deepEqual(tokens.filter((t:any)=>typeof t==='object').map((t:any)=>t.type),['strong','link']);
+ assert.match(String(tokens.at(-1)),/<img src=x onerror=alert\(1\)>/);assert.equal(tokens.find((t:any)=>t.type==='link').href,'https://example.test');
 });
 
 test('decision band: BLOCKED/FAILED never read as retryable by default; each hazard is stated; success is not overstated',async()=>{
