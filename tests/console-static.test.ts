@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,writeFileSync,symlinkSync,readFileSync,readdirSync,statSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve,extname} from 'node:path';
@@ -69,6 +70,11 @@ test('XSS / CSP guarantees of the console sources: no HTML sinks, no eval, no in
  }
  // the module graph is flat enough for the strict static server: every file name is [a-z0-9._-] and depth <= 4 below the console dir
  for(const p of all){const rel=p.slice(CONSOLE.length+1).split('/');assert.ok(rel.length<=4,p);assert.ok(rel.every(s=>/^[a-z0-9][a-z0-9._-]*$/i.test(s)),p);}
+});
+
+test('all console JavaScript modules parse before they are served',()=>{
+ const modules=files(join(CONSOLE,'js')).filter(p=>extname(p)==='.js');assert.ok(modules.length>0);
+ for(const file of modules){const result=spawnSync(process.execPath,['--check',file],{encoding:'utf8'});assert.equal(result.status,0,`${file}: ${result.stderr||result.stdout}`);}
 });
 
 test('the legacy panel is untouched except relative asset paths and the ready-probe fix (parity until cutover)',()=>{

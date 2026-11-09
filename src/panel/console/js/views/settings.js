@@ -109,7 +109,15 @@ function providerPreferences(result,settingsResult){
 }
 function providerInactivitySettings(settingsResult){
  if(!settingsResult?.ok)return null;const file=settingsResult.data.file;const enabled=file.processContainment==='pidns-required';const values=file.providerInactivityMs||{};
- return section('Sessizlik sınırı',h('div',{class:'stack'},h('p',{class:'muted'},enabled?'İlerleme üretmeyen sağlayıcı çağrısı belirtilen sürede sonlandırılabilir. 0 bu denetimi kapatır.':'Bu ayar yalnızca doğrulanmış süreç kapsaması etkin olduğunda kullanılabilir; güvenlik sınırı bu ekrandan değiştirilemez.'),...['claude','codex','antigravity'].map(provider=>h('div',{class:'srow','data-provider-inactivity':'','data-revision':String(settingsResult.data.revision)},h('div',{class:'grow'},h('b',null,providerName(provider)),h('div',{class:'muted'},'Süre (ms) · 0 kapalı')),h('input',{class:'input sm',type:'number',min:0,max:3600000,step:1000,value:values[provider]??0,'aria-label':`${providerName(provider)} sessizlik süresi`,disabled:!enabled}),btn('Süreyi kaydet',{act:'provider-inactivity-save',arg:provider,cls:'sm',disabled:!enabled}))))),{id:'provider-inactivity',sub:'En az 10 saniye · en çok 60 dakika'});
+ const rows=['claude','codex','antigravity'].map(provider=>h('div',{class:'srow','data-provider-inactivity':'','data-revision':String(settingsResult.data.revision)},
+  h('div',{class:'grow'},h('b',null,providerName(provider)),h('div',{class:'muted'},'Süre (ms) · 0 kapalı')),
+  h('input',{class:'input sm',type:'number',min:0,max:3600000,step:1000,value:values[provider]??0,'aria-label':`${providerName(provider)} sessizlik süresi`,disabled:!enabled}),
+  btn('Süreyi kaydet',{act:'provider-inactivity-save',arg:provider,cls:'sm',disabled:!enabled})
+ ));
+ return section('Sessizlik sınırı',h('div',{class:'stack'},
+  h('p',{class:'muted'},enabled?'İlerleme üretmeyen sağlayıcı çağrısı belirtilen sürede sonlandırılabilir. 0 bu denetimi kapatır.':'Bu ayar yalnızca doğrulanmış süreç kapsaması etkin olduğunda kullanılabilir; güvenlik sınırı bu ekrandan değiştirilemez.'),
+  ...rows
+ ),{id:'provider-inactivity',sub:'En az 10 saniye · en çok 60 dakika'});
 }
 function modelSettings(result,settingsResult){
   if(!result||!result.ok)return section('Modeller',errBox(result?.error||'Model listesi alınamadı.'));
@@ -121,7 +129,7 @@ function modelSettings(result,settingsResult){
   const roleSection=section('Model tercihleri',h('div',{class:'stack'},h('p',{class:'muted'},'Tercih edilen model kullanılamazsa uygun başka bir model seçilir. Test ve doğrulama komutları bu tercihten etkilenmez.'),...Object.entries(roleLabels).map(([role,label])=>{const pref=rolePreferences[role];const selected=pref?`${pref.provider}\n${pref.model}\n${pref.effort||''}`:'';const options=[h('option',{value:''},'Otomatik'),...roleOptions.map(o=>h('option',{value:o.value,selected:o.value===selected},o.label))];if(pref&&!roleOptions.some(o=>o.value===selected))options.push(h('option',{value:selected,selected:true},`${providerName(pref.provider)} · ${pref.model} · şu an kullanılamıyor`));return h('div',{class:'srow','data-role-model-form':'','data-revision':String(data.revision)},h('div',{class:'grow'},h('b',null,label),h('select',{class:'input','aria-label':`Tercih edilen model · ${label}`},...options)),btn('Kaydet',{act:'role-model-save',arg:role,cls:'sm'}));})),{id:'role-models',sub:'Yeni görevlerde uygulanır'});
   const routingLabels={economy:'Ekonomik',balanced:'Dengeli',quality:'En iyi kalite'};const routingSection=section('Kalite/maliyet dengesi',h('div',{class:'srow','data-quality-balance-form':'','data-revision':String(data.revision)},h('div',{class:'grow'},h('p',{class:'muted'},'Ekonomik uygun seçenekleri öne alır; Dengeli mevcut yönlendirme dengesini korur; En iyi kalite görev gereksinimlerini karşılayan daha güçlü modelleri öne alabilir ve daha fazla kota kullanabilir. Bütçe, kota, açık modeller ve sistem tercihleri her durumda uygulanır.'),h('select',{class:'input','aria-label':'Kalite/maliyet dengesi'},...Object.entries(routingLabels).map(([mode,label])=>h('option',{value:mode,selected:data.routingMode===mode},label)))),btn('Kaydet',{act:'quality-balance-save',cls:'sm'})),{id:'quality-balance',sub:'Yeni sağlayıcı çağrıları · anında geçerlidir'});
   const defaults=defaultModelSettings(rows,settingsResult,data.revision);
-  const capabilityConfig=settingsResult?.ok?settingsResult.data.file.modelCapabilities||{}:{};const tierConfig=settingsResult?.ok?settingsResult.data.file.modelTiers||:{}:{};
+  const capabilityConfig=settingsResult?.ok?settingsResult.data.file.modelCapabilities||{}:{};const tierConfig=settingsResult?.ok?settingsResult.data.file.modelTiers||{}:{};
   const listedModels=new Set(rows.map(m=>m.model));const providerRows=[...byProvider].map(([provider,models])=>h('div',{class:'stack',style:{gap:'0'},'data-provider':provider},
     h('h3',null,providerName(provider)),renderModelGroups(provider,models,data),...models.filter(m=>m.discovered&&m.supported).map(m=>modelCapabilityEditor(m,capabilityConfig[m.model]||{},tierConfig[m.model],data.revision))));
   const extraCapabilityRows=Object.keys(capabilityConfig).filter(model=>!rows.some(m=>m.model===model&&m.discovered&&m.supported)).map(model=>modelCapabilityEditor({model,discovered:false},capabilityConfig[model],tierConfig[model],data.revision));
@@ -134,12 +142,23 @@ function modelSettings(result,settingsResult){
 }
 function defaultModelSettings(rows,settingsResult,revision){
  const file=settingsResult?.ok?settingsResult.data.file:{};const providers=['claude','codex','antigravity'];
- return section('Sağlayıcı varsayılan modelleri',h('div',{class:'stack'},h('p',{class:'muted'},'Varsayılan model yeni yönlendirmelerde öncelik alır. Kapalı veya uygun olmayan seçim kullanılmaz; sistem yine uygun bir modele geçebilir.'),...providers.map(provider=>{
-  const candidates=rows.filter(m=>m.provider===provider&&m.discovered&&m.supported&&m.enabled);const current=file.models?.[provider]||'';const enabled=(file.providers||[]).includes(provider)&&file.providerPolicy?.[provider]?.enabled!==false;
-  const options=[h('option',{value:'',selected:!current},'Otomatik')];if(current&&!candidates.some(m=>m.model===current))options.push(h('option',{value:current,selected:true},`${current} · şu an kullanılamıyor`));
+ const providerRows=providers.map(provider=>{
+  const candidates=rows.filter(m=>m.provider===provider&&m.discovered&&m.supported&&m.enabled);
+  const current=file.models?.[provider]||'';
+  const enabled=(file.providers||[]).includes(provider)&&file.providerPolicy?.[provider]?.enabled!==false;
+  const options=[h('option',{value:'',selected:!current},'Otomatik')];
+  if(current&&!candidates.some(m=>m.model===current))options.push(h('option',{value:current,selected:true},`${current} · şu an kullanılamıyor`));
   options.push(...candidates.map(m=>h('option',{value:m.model,selected:m.model===current},m.model)));
-  return h('div',{class:'srow','data-default-model':'','data-revision':String(revision)},h('div',{class:'grow'},h('b',null,providerName(provider)),h('div',{class:'muted'},enabled?'Yeni çağrılarda tercih edilir.':'Sağlayıcı kullanılamıyor; önce Sağlayıcılar bölümünden açın.')),h('select',{class:'input','aria-label':`${providerName(provider)} varsayılan modeli`,disabled:!enabled},...options),btn('Varsayılanı kaydet',{act:'default-model-save',arg:provider,cls:'sm',disabled:!enabled}));
- }))),{id:'default-models',sub:'Otomatik seçeneği sistemin uyumlu modeli seçmesine izin verir'});
+  return h('div',{class:'srow','data-default-model':'','data-revision':String(revision)},
+   h('div',{class:'grow'},h('b',null,providerName(provider)),h('div',{class:'muted'},enabled?'Yeni çağrılarda tercih edilir.':'Sağlayıcı kullanılamıyor; önce Sağlayıcılar bölümünden açın.')),
+   h('select',{class:'input','aria-label':`${providerName(provider)} varsayılan modeli`,disabled:!enabled},...options),
+   btn('Varsayılanı kaydet',{act:'default-model-save',arg:provider,cls:'sm',disabled:!enabled})
+  );
+ });
+ return section('Sağlayıcı varsayılan modelleri',h('div',{class:'stack'},
+  h('p',{class:'muted'},'Varsayılan model yeni yönlendirmelerde öncelik alır. Kapalı veya uygun olmayan seçim kullanılmaz; sistem yine uygun bir modele geçebilir.'),
+  ...providerRows
+ ),{id:'default-models',sub:'Otomatik seçeneği sistemin uyumlu modeli seçmesine izin verir'});
 }
 function renderModelGroups(provider,models,data){
  const groups=[];const antigravity=new Map();
