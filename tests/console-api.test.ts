@@ -11,6 +11,7 @@ import {gitHead,sanitizeSchedulerState} from '../src/panel/system-api.js';
 import {listProjects,projectOf} from '../src/panel/projects-api.js';
 import {recordUsage,usageRecords} from '../src/quota/usage-ledger.js';
 import {buildCapacityFactors} from '../src/adaptive/capacity-report.js';
+import {SCHEMA_VERSION} from '../src/queue/task-store.js';
 
 async function login(base:string){const r=await fetch(base+'/login?key='+TOKEN,{redirect:'manual'});const cookie=(r.headers.get('set-cookie')||'').split(';')[0]!;const s=await (await fetch(base+'/api/session',{headers:{cookie}})).json() as any;return {cookie,csrf:s.csrf as string};}
 const get=async(base:string,s:{cookie:string},path:string)=>{const r=await fetch(base+path,{headers:{cookie:s.cookie}});return {status:r.status,body:await r.json() as any};};
@@ -150,7 +151,7 @@ test('system: worker/panel/build/db/maintenance/queue; the heartbeat probe value
  const f=await startFixture({tasks:['completed','parallel']});t.after(()=>f.close());const s=await login(f.base);
  const sys=(await get(f.base,s,'/api/system')).body;
  assert.equal(sys.scheduler.worker.capacity.factors.counters.ready,null);assert.equal(sys.scheduler.worker.capacity.factors.counters.readyAssumed,64);
- assert.equal(sys.worker.health.state,'busy');assert.equal(sys.panel.rootUi,'console');assert.ok(sys.build.version);assert.ok(sys.build.node.startsWith('v'));assert.equal(sys.db.integrity,'ok');assert.equal(sys.db.schemaVersion,11);
+ assert.equal(sys.worker.health.state,'busy');assert.equal(sys.panel.rootUi,'console');assert.ok(sys.build.version);assert.ok(sys.build.node.startsWith('v'));assert.equal(sys.db.integrity,'ok');assert.equal(sys.db.schemaVersion,SCHEMA_VERSION);
  assert.equal(sys.maintenance.active,false);assert.ok(sys.resources.history.length>=1);assert.equal(sys.resources.ceilings.cpuRatio,0.85);
  assert.equal(sys.queue.tasks.running,1);assert.equal(sys.queue.nodes.ready,2);assert.equal(sys.queue.nodes.waitingByReason.files,1);
  // a worker that already reports the real value is passed through untouched

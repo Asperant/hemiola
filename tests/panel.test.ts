@@ -63,6 +63,25 @@ test('panel rejects foreign Host headers, missing Origin/CSRF, bad content type 
  assert.equal(f.store.tasks().length,0);
 });
 
+test('chat API remains behind session, Origin and CSRF checks and accepts only registered projects',async t=>{
+ const f=await setup(t);
+ assert.equal((await fetch(f.base+'/api/conversations')).status,401);
+ const s=await login(f.base);
+ assert.equal((await fetch(f.base+'/api/conversations',{method:'POST',headers:{cookie:s.cookie,'content-type':'application/json',origin:f.base},body:'{}'})).status,403);
+ assert.equal((await post(f.base,'/api/conversations',s,{projectRoot:f.cwd},{origin:'http://evil.example'})).status,403);
+ assert.equal((await post(f.base,'/api/conversations',s,{projectRoot:f.cwd},{'x-csrf-token':'invalid'})).status,403);
+ assert.equal((await post(f.base,'/api/conversations',s,{projectRoot:f.cwd})).status,400,'unregistered project roots are rejected');
+ await post(f.base,'/api/projects',s,{root:f.cwd});
+ const created=await post(f.base,'/api/conversations',s,{projectRoot:f.cwd,title:'Panel chat'});assert.equal(created.status,201);const id=(await created.json() as any).conversation.id;
+ const turn='33333333-3333-4333-8333-333333333333';
+ assert.equal((await post(f.base,`/api/conversations/${id}/messages`,s,{content:'How does this work?',turnId:turn})).status,202);
+ assert.equal((await post(f.base,`/api/conversations/${id}/messages`,s,{content:'How does this work?',turnId:turn})).status,200,'request retries do not duplicate the turn');
+ assert.equal((await fetch(f.base+`/api/conversations/${id}`,{headers:{cookie:s.cookie}})).status,200);
+ assert.equal((await post(f.base,`/api/conversations/${id}`,s,{title:'Renamed'})).status,200);
+ assert.equal((await post(f.base,`/api/conversations/${id}/delete`,s,{})).status,200);
+ assert.equal((await fetch(f.base+`/api/conversations/${id}`,{headers:{cookie:s.cookie}})).status,404);
+});
+
 test('model settings require the local CSRF session and persist enabled state; unsupported adapter models stay locked',async t=>{
  const listed=caps.map(c=>c.provider==='antigravity'?{...c,models:['gemini-3.8-flash-low','claude-sonnet-4-6'],metadata:{'claude-sonnet-4-6':{routing:'disabled' as const}}}:c.provider==='codex'?{...c,metadata:{supported:{efforts:['low','high','xhigh','max']}}}:c);
  const f=await setup(t,{capabilities:async()=>listed});const s=await login(f.base);
@@ -156,6 +175,16 @@ test('panel creates tasks through the existing queue and validates project direc
  assert.equal(f.store.tasks().length,1);
 });
 
+test('task submissions preserve defaults and accept optional parent, origin and scheduling metadata',async t=>{
+ const f=await setup(t),parent=f.store.submit('Parent work',f.cwd),s=await login(f.base),nextAt=Date.now()+5000;
+ const response=await post(f.base,'/api/tasks',s,{prompt:'Follow up on parent work',cwd:f.cwd,parentTask:parent,origin:'chat',nextAt});assert.equal(response.status,201);
+ const id=(await response.json() as any).id,task=f.store.get(id)!;
+ assert.equal(task.parent_task,parent);assert.equal(task.next_at,nextAt);assert.equal(JSON.parse(task.payload).origin,'chat');
+ assert.ok(f.store.events(id).some((e:any)=>e.type==='submitted_via_panel'&&JSON.parse(e.payload).origin==='chat'));
+ assert.equal((await post(f.base,'/api/tasks',s,{prompt:'Bad source',cwd:f.cwd,origin:'system'})).status,400);
+ assert.equal((await post(f.base,'/api/tasks',s,{prompt:'Bad parent',cwd:f.cwd,parentTask:'missing'})).status,400);
+});
+
 test('panel registers a real local project directory and exposes its empty state before the first task',async t=>{
  const f=await setup(t);mkdirSync(join(f.cwd,'.git'));const s=await login(f.base);
  assert.equal((await post(f.base,'/api/projects',s,{root:'/'})).status,400,'filesystem root is not a project');
@@ -239,12 +268,14 @@ test('panel lists quota-waiting tasks from the real queue and the 5% stop wordin
 
 test('SSE announces database changes live and a restarted panel reconnects with the persisted session',async t=>{
  const f=await setup(t);const s=await login(f.base);
- const events:string[]=[];const ctl=new AbortController();
+ const events:string[]=[],chatEvents:string[]=[];const ctl=new AbortController();
  const res=await fetch(f.base+'/api/stream',{headers:{cookie:s.cookie},signal:ctl.signal});assert.equal(res.headers.get('content-type')?.startsWith('text/event-stream'),true);
  const reader=res.body!.getReader();const dec=new TextDecoder();
- const waitFor=async(n:number)=>{const end=Date.now()+8000;while(events.length<n&&Date.now()<end){const {value}=await reader.read();if(value)for(const m of dec.decode(value).split('\n\n'))if(m.includes('event: rev'))events.push(m);}};
- await waitFor(1);assert.equal(events.length,1);
+ const waitFor=async(n:number,kind:'rev'|'chat'='rev')=>{const end=Date.now()+8000;while((kind==='rev'?events:chatEvents).length<n&&Date.now()<end){const {value}=await reader.read();if(value)for(const m of dec.decode(value).split('\n\n')){if(m.includes('event: rev'))events.push(m);if(m.includes('event: chat'))chatEvents.push(m);}}};
+ await waitFor(1);assert.equal(events.length,1);assert.equal(chatEvents.length,1,'chat revision is sent on connect');
  f.store.submit('Live task',f.cwd);await waitFor(2);assert.equal(events.length,2);assert.notEqual(events[0],events[1]);
+ f.store.addWorkspace(f.cwd,true);const conversation=await (await post(f.base,'/api/conversations',s,{projectRoot:f.cwd})).json() as any;
+ await post(f.base,`/api/conversations/${conversation.conversation.id}/messages`,s,{content:'SSE message'});await waitFor(2,'chat');assert.equal(chatEvents.length,2,'chat mutations publish a content-free chat revision');
  ctl.abort();
  // "service restart": new panel instance on the same database + session file keeps the browser logged in
  const port=f.port;await f.panel.close();await new Promise(r=>setTimeout(r,150));// let the HTTP client observe the closed keep-alive sockets

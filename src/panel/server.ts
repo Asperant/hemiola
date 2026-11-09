@@ -22,6 +22,7 @@ import {liveCallsOf} from './runs.js';
 import {schema} from '../../config/schema.js';
 import {parseTaskPolicy} from '../policy.js';
 import {projectOf} from './projects-api.js';
+import {createChatApi} from './chat-api.js';
 
 export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:number;token:string;config:Config;resources:()=>unknown;sessionFile?:string;capabilities:()=>Promise<Capability[]>;now?:()=>number;/** scheduler management; production uses systemctl --user + the maintenance lock, tests inject fakes */isAlive?:(pid:number)=>boolean;scheduler?:Partial<Pick<AdminDeps,'configPath'|'restartWorker'|'lock'|'sleep'|'verifyTimeoutMs'>>;
  /** which UI `/` serves: the legacy panel (default) or the operations console. The other one stays reachable at `/legacy/` resp. `/next/`. */rootUi?:'legacy'|'console';
@@ -58,6 +59,7 @@ export function createPanel(opts:PanelOptions){
  const workerH=()=>L.workerHealth(heartbeat(),now(),opts.isAlive);
  const admin=createSchedulerAdmin({configPath:opts.scheduler?.configPath??configPath,dataDir:opts.dataDir,store,quotaRows:()=>q.quotaStatus(store,policy(),now()) as any,now,...opts.scheduler});
  const consoleApi=createConsoleApi({store,dataDir:opts.dataDir,sourceDir:opts.sourceDir,now,heartbeat,workerH,config:()=>fresh().value,configError:()=>fresh().error,policy,caps,admin,resources:opts.resources,resourceHistory:()=>resHistory,panel:()=>({pid:process.pid,startedAt,port,sessions:sessions.size,rootUi})});
+ const chatApi=createChatApi({store,now,modelEnabled:model=>{const row=store.db.prepare('SELECT enabled,supported FROM model_preferences WHERE provider=? AND model=?').get(model.provider,model.model) as {enabled:number;supported:number}|undefined;return !!row&&row.enabled===1&&row.supported===1;}});
 
  const headers={'Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'};
  const send=(res:ServerResponse,status:number,body:unknown,type='application/json; charset=utf-8',extra:Record<string,string>={})=>{res.writeHead(status,{...headers,'Content-Type':type,...extra});res.end(typeof body==='string'||Buffer.isBuffer(body)?body:redact(JSON.stringify(body)));};
@@ -71,6 +73,7 @@ export function createPanel(opts:PanelOptions){
 
  async function api(req:IncomingMessage,res:ServerResponse,url:URL,s:{csrf:string}){
   const path=url.pathname;const method=req.method||'GET';
+  const chat=await chatApi(method,path,url,()=>body(req));if(chat)return send(res,chat.status,chat.body);
   if(method==='GET'){
    if(path==='/api/session')return send(res,200,{csrf:s.csrf,port});
    if(path==='/api/overview'){const ov:any=q.overview(store,heartbeat(),opts.resources(),now(),policy());ov.service.worker=workerH();return send(res,200,ov);}
@@ -194,13 +197,15 @@ export function createPanel(opts:PanelOptions){
   return fail(res,404,'Bulunamadı.');
  }
 
- const streams=new Set<ServerResponse>();let lastRev='';
+ const streams=new Set<ServerResponse>();let lastRev='',lastChatRev='';
+ const chatRevision=()=>{const row=store.db.prepare('SELECT COALESCE(MAX(updated_at),0) updated,COALESCE((SELECT MAX(id) FROM messages),0) message FROM conversations').get() as {updated:number;message:number};return `${row.updated}.${row.message}`;};
  function stream(req:IncomingMessage,res:ServerResponse){
   res.writeHead(200,{...headers,'Content-Type':'text/event-stream; charset=utf-8',Connection:'keep-alive'});res.write('retry: 3000\n\n');
-  streams.add(res);res.write(`event: rev\ndata: ${JSON.stringify({rev:revision()})}\n\n`);req.on('close',()=>streams.delete(res));
+  streams.add(res);res.write(`event: rev\ndata: ${JSON.stringify({rev:revision()})}\n\n`);res.write(`event: chat\ndata: ${JSON.stringify({conversationId:null,rev:chatRevision()})}\n\n`);req.on('close',()=>streams.delete(res));
  }
  let tick=0;
  const timer=setInterval(()=>{if(!streams.size)return;tick++;try{const rev=revision();if(rev!==lastRev){lastRev=rev;for(const r of streams)r.write(`event: rev\ndata: ${JSON.stringify({rev})}\n\n`);}
+  const chatRev=chatRevision();if(chatRev!==lastChatRev){lastChatRev=chatRev;for(const r of streams)r.write(`event: chat\ndata: ${JSON.stringify({conversationId:null,rev:chatRev})}\n\n`);}
   if(tick%2===0){const w=workerH();const hb=heartbeat();const live=w.canProgress||w.state==='stopping'?liveCallsOf(hb).map(c=>({callId:c.callId,taskId:c.taskId,node:c.node,role:c.role,provider:c.provider,model:c.model,effort:c.effort,startedAt:c.startedAt,deadlineAt:c.deadlineAt,stop:c.stop??null})):[];const sc=hb?.scheduler&&!hb.scheduler.error?hb.scheduler:null;const data=JSON.stringify({resources:opts.resources(),heartbeat:hb?.at??null,now:now(),worker:{state:w.state,label:w.label,detail:w.detail,activeCalls:w.activeCalls,canProgress:w.canProgress},calls:live,sched:sc?{mode:sc.mode,operatorCap:sc.operatorCap??null,newSlots:sc.capacity?.newSlots??null,totalAgents:sc.capacity?.totalAgents??null,limiting:sc.capacity?.limiting??null}:null});for(const r of streams)r.write(`event: res\ndata: ${data}\n\n`);}else for(const r of streams)r.write(': keepalive\n\n');}catch{}},1500);
  timer.unref();
 

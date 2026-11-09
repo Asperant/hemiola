@@ -2,7 +2,7 @@
  * Canonical classification of the append-only event log for the operations console. The log itself carries only `type` + JSON; category and severity are
  * assigned HERE (one place, server side) so that filtering, paging and the UI agree. Unknown types are never hidden: they land in `system`/`info`, flagged `mapped:false`.
  */
-export const CATEGORIES=['scheduler','provider','quota','security','task','planning','verification','recovery','git','system'] as const;
+export const CATEGORIES=['scheduler','provider','quota','security','task','planning','verification','recovery','git','system','chat'] as const;
 export type Category=typeof CATEGORIES[number];
 export const SEVERITIES=['info','warning','error'] as const;
 export type Severity=typeof SEVERITIES[number];
@@ -51,6 +51,9 @@ add('recovery','warning','result_contract_invalid','node_repair_refused','checkp
 add('planning','info','planner_changed_project','final_reporter_changed_project');
 add('security','error','security_refused','scope_violation');
 add('system','info','tool_check');
+add('chat','info','chat_turn_started','chat_turn_finished','chat_action_decided','chat_action_confirmed','chat_action_dismissed','chat_summary_written','chat_session_reset');
+add('chat','warning','chat_turn_interrupted','chat_action_malformed');
+add('chat','error','chat_turn_failed','chat_turn_cancelled');
 
 export type Classified={category:Category;severity:Severity;mapped:boolean};
 export function classify(type:string,payload?:any):Classified{

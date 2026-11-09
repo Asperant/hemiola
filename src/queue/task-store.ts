@@ -4,8 +4,8 @@ import {applyTaskDefaults,parseTaskPolicy} from '../policy.js';
 import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {redact} from '../security.js';
-export type Task={id:string;prompt:string;cwd:string;status:string;priority:number;payload:string;next_at:number;created_at:number;updated_at:number};
-export const SCHEMA_VERSION=11;
+export type Task={id:string;prompt:string;cwd:string;status:string;priority:number;parent_task:string|null;payload:string;next_at:number;created_at:number;updated_at:number};
+export const SCHEMA_VERSION=12;
 export class Store {
  db:Database.Database;
  constructor(file:string){mkdirSync(dirname(file),{recursive:true,mode:0o700});this.db=new Database(file);chmodSync(file,0o600);this.db.pragma('journal_mode = WAL');this.db.pragma('busy_timeout = 5000');this.db.pragma('foreign_keys = ON');
@@ -75,6 +75,47 @@ export class Store {
    record.run(9,'provider_preferences',Date.now());
    record.run(10,'role_model_preferences',Date.now());
    record.run(11,'routing_preferences',Date.now());
+   this.db.exec(`CREATE TABLE IF NOT EXISTS conversations(
+    id TEXT PRIMARY KEY,project_root TEXT,title TEXT NOT NULL,model_pref TEXT,summary TEXT,summary_upto INTEGER,provider_session TEXT,
+    archived INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS conversations_recent ON conversations(archived,updated_at DESC);
+    CREATE INDEX IF NOT EXISTS conversations_project ON conversations(project_root,updated_at DESC);
+    CREATE TABLE IF NOT EXISTS messages(
+    id INTEGER PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,turn_id TEXT,
+    role TEXT NOT NULL CHECK(role IN ('user','assistant','event')),
+    kind TEXT NOT NULL CHECK(kind IN ('text','task_card','action_card','error','summary_marker','task_result')),
+    content TEXT NOT NULL,meta TEXT NOT NULL DEFAULT '{}',task_id TEXT,action_id INTEGER,dedupe TEXT,created_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS messages_conv ON messages(conversation_id,id);
+    CREATE UNIQUE INDEX IF NOT EXISTS messages_dedupe ON messages(conversation_id,dedupe) WHERE dedupe IS NOT NULL;
+    CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(content,content='messages',content_rowid='id');
+    CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages
+    WHEN NEW.role IN ('user','assistant') AND NEW.kind='text' BEGIN
+     INSERT INTO messages_fts(rowid,content) VALUES(NEW.id,NEW.content);
+    END;
+    CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages
+    WHEN OLD.role IN ('user','assistant') AND OLD.kind='text' BEGIN
+     INSERT INTO messages_fts(messages_fts,rowid,content) VALUES('delete',OLD.id,OLD.content);
+    END;
+    CREATE TABLE IF NOT EXISTS chat_turns(
+    id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    user_message_id INTEGER NOT NULL,reply_message_id INTEGER,status TEXT NOT NULL CHECK(status IN ('READY','RUNNING','DONE','FAILED','CANCELLED','INTERRUPTED')),
+    attempt INTEGER NOT NULL DEFAULT 1,cancel_requested INTEGER NOT NULL DEFAULT 0,instance TEXT,call_id TEXT,provider TEXT,model TEXT,effort TEXT,
+    error_code TEXT,error TEXT,progress TEXT,created_at INTEGER NOT NULL,started_at INTEGER,finished_at INTEGER);
+    CREATE INDEX IF NOT EXISTS chat_turns_queue ON chat_turns(status,created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS chat_turns_one_running ON chat_turns(conversation_id) WHERE status='RUNNING';
+    CREATE TABLE IF NOT EXISTS chat_actions(
+    id INTEGER PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,turn_id TEXT UNIQUE,
+    kind TEXT NOT NULL CHECK(kind IN ('start_task','clarify','suggest_revert')),
+    status TEXT NOT NULL CHECK(status IN ('starting','queued','needs_confirmation','started','rejected','dismissed','superseded')),
+    reason TEXT,payload TEXT NOT NULL,task_id TEXT,parent_task TEXT,after_task TEXT,created_at INTEGER NOT NULL,decided_at INTEGER);
+    CREATE INDEX IF NOT EXISTS chat_actions_task ON chat_actions(task_id);
+    CREATE INDEX IF NOT EXISTS chat_actions_queue ON chat_actions(status,after_task);
+    CREATE TABLE IF NOT EXISTS attachments(
+    id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,message_id INTEGER,
+    name TEXT NOT NULL,mime TEXT NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('text','image','binary')),
+    secret_flag INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS chat_preferences(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL,updated_at INTEGER NOT NULL);`);
+   record.run(12,'chat',Date.now());
    const cur=Number(this.db.pragma('user_version',{simple:true}));if(cur<SCHEMA_VERSION)this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
   }).immediate();// serialised: the worker and the panel may open (and migrate) the same database at the same moment
  }
@@ -176,7 +217,7 @@ export class Store {
   this.event('settings','routing_preference_changed',{mode,revision:next,source:'local-panel'});return {status:'ok' as const,revision:next};
  }).immediate();}
  /** `policy` is validated and restricted by the same persisted defaults for every submission path (panel, CLI, and future callers). */
- submit(prompt:string,cwd:string,priority=0,policy?:unknown,settingsSnapshot?:unknown){
+ submit(prompt:string,cwd:string,priority=0,policy?:unknown,settingsSnapshot?:unknown,options:{parentTask?:string|null;origin?:string;nextAt?:number}={}){
   const snapshot=settingsSnapshot??{...this.settingsSnapshot(),capturedAt:Date.now()};
   const defaults=(snapshot as any)?.taskDefaults??{};
   const hasDefaults=!!defaults&&typeof defaults==='object'&&!Array.isArray(defaults)&&Object.keys(defaults).length>0;
@@ -187,7 +228,8 @@ export class Store {
   }
   const id=randomUUID();const now=Date.now();
   const payload={...(effectivePolicy===undefined?{}:{policy:effectivePolicy}),...(settingsSnapshot!==undefined||hasDefaults?{settingsSnapshot:snapshot}: {})};
-  this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,JSON.stringify(payload),now,now);
+  const taskPayload={...payload,...(options.origin?{origin:options.origin}:{})};
+  this.db.prepare('INSERT INTO tasks(id,prompt,cwd,status,priority,parent_task,payload,next_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(id,redact(prompt),cwd,'READY',priority,options.parentTask??null,JSON.stringify(taskPayload),options.nextAt??0,now,now);
   const revision=settingsSnapshot!==undefined||hasDefaults?(snapshot as any)?.revision:undefined;
   this.event(id,'submitted',effectivePolicy===undefined?{cwd,...(revision===undefined?{}:{settingsRevision:revision})}:{cwd,policy:true,...(revision===undefined?{}:{settingsRevision:revision})});return id;
  }

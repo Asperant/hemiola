@@ -12,7 +12,7 @@ const NOT_EXECUTING=['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'];
 const EXECUTING=['RUNNING','RECOVERING'];
 
 /** Creates a task through the existing queue; the orchestrator service picks it up. No second scheduler. */
-export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;priority?:unknown;policy?:unknown}){
+export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;priority?:unknown;policy?:unknown;parentTask?:unknown;origin?:unknown;nextAt?:unknown}){
  const prompt=typeof input.prompt==='string'?input.prompt.trim():'';
  if(prompt.length<3||prompt.length>20000)throw new ControlError('Görev açıklaması 3–20000 karakter olmalıdır.',400);
  if(typeof input.cwd!=='string'||!isAbsolute(input.cwd))throw new ControlError('Proje dizini mutlak bir yol olmalıdır.',400);
@@ -40,7 +40,10 @@ export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;prior
   const merged=parseTaskPolicy(requested);
   if(!merged.ok)throw new ControlError('Görev varsayılanları geçersiz: '+merged.errors.join('; '),409);policy=merged.policy;
  }else if(input.policy!==undefined&&input.policy!==null){const r=parseTaskPolicy(input.policy);if(!r.ok)throw new ControlError('Geçersiz görev politikası: '+r.errors.join('; '),400);policy=r.policy;}
- const id=store.submit(prompt,cwd,priority,policy,{revision:settingsSnapshot.revision,capturedAt:Date.now(),taskDefaults:savedDefaults});store.event(id,'submitted_via_panel',{settingsRevision:settingsSnapshot.revision});return {id,status:'READY',cwd,settingsRevision:settingsSnapshot.revision,...(policy?{policy}:{}),...(budgetAdviceFor(policy)?{budgetAdvice:budgetAdviceFor(policy)}:{})};
+ let parentTask:string|null=null;if(input.parentTask!==undefined&&input.parentTask!==null){if(typeof input.parentTask!=='string'||!store.get(input.parentTask))throw new ControlError('Önceki görev bulunamadı.',400);parentTask=input.parentTask;}
+ const origin=input.origin===undefined?'panel':input.origin;if(typeof origin!=='string'||!['panel','cli','chat'].includes(origin))throw new ControlError('Görev kaynağı geçersiz.',400);
+ const nextAt=input.nextAt===undefined?0:input.nextAt;if(typeof nextAt!=='number'||!Number.isSafeInteger(nextAt)||nextAt<0)throw new ControlError('Görev başlangıç zamanı geçersiz.',400);
+ const id=store.submit(prompt,cwd,priority,policy,{revision:settingsSnapshot.revision,capturedAt:Date.now(),taskDefaults:savedDefaults},{parentTask,origin,nextAt:Number(nextAt)});store.event(id,'submitted_via_panel',{settingsRevision:settingsSnapshot.revision,origin,...(parentTask?{parentTask}:{})});return {id,status:'READY',cwd,settingsRevision:settingsSnapshot.revision,...(policy?{policy}:{}),...(budgetAdviceFor(policy)?{budgetAdvice:budgetAdviceFor(policy)}:{})};
 }
 
 /** Pause/cancel of a running task is only a request: the coordinator applies it after the in-flight model call. */

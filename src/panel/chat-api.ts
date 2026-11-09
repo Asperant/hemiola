@@ -1,0 +1,84 @@
+import {realpathSync,statSync} from 'node:fs';
+import {isAbsolute} from 'node:path';
+import type {Store} from '../queue/task-store.js';
+import {ChatStore,type ChatModel} from '../chat/store.js';
+import {ControlError} from './control.js';
+
+const ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const object=(v:any):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const strict=(v:Record<string,any>,allowed:string[])=>Object.keys(v).every(k=>allowed.includes(k));
+
+export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(model:ChatModel)=>boolean}){
+ const data=new ChatStore(deps.store.db),now=deps.now??Date.now;
+ const checkModel=(value:any):ChatModel|null=>{
+  if(value===null)return null;
+  if(!object(value)||!strict(value,['provider','model','effort'])||typeof value.provider!=='string'||!['claude','codex','antigravity'].includes(value.provider)||typeof value.model!=='string'||!value.model||value.model.length>160||(value.effort!==undefined&&value.effort!==null&&(typeof value.effort!=='string'||!['low','medium','high','xhigh','max','ultra'].includes(value.effort))))throw new ControlError('Sohbet modeli geçersiz.',400);
+  const model={provider:value.provider,model:value.model,effort:value.effort??null};
+  if(!deps.modelEnabled?.(model))throw new ControlError('Bu model kapalı veya desteklenmiyor.',409,'model_unavailable');
+  return model;
+ };
+ const project=(value:unknown)=>{
+  if(value===undefined||value===null)return null;
+  if(typeof value!=='string'||!isAbsolute(value)||value.length>4096)throw new ControlError('Proje yolu geçersiz.',400);
+  let root:string;try{root=realpathSync(value);if(!statSync(root).isDirectory())throw new Error();}catch{throw new ControlError('Proje klasörü bulunamadı.',400);}
+  if(!deps.store.workspaces().some(w=>w.root===root))throw new ControlError('Bu proje kayıtlı değil; önce Projeler bölümünden ekleyin.',400,'project_not_registered');
+  return root;
+ };
+ return async function handle(method:string,path:string,url:URL,readBody:()=>Promise<any>):Promise<{status:number;body:unknown}|undefined>{
+  const sp=url.searchParams;
+  if(method==='GET'&&path==='/api/conversations'){
+   const archived=sp.has('archived')?sp.get('archived')==='1':false;
+   const root=sp.has('project')?project(sp.get('project')):undefined;
+   const before=sp.has('before')?Number(sp.get('before')):undefined;
+   if(before!==undefined&&(!Number.isSafeInteger(before)||before<1))throw new ControlError('Sayfalama imleci geçersiz.',400);
+   return {status:200,body:{items:data.list({projectRoot:root,query:sp.get('q')||'',archived,before,limit:bounded(sp.get('limit'),50,100)})}};
+  }
+  if(method==='GET'&&path==='/api/chat/preferences')return {status:200,body:data.preferences()};
+  if(method==='POST'&&path==='/api/conversations'){
+   const b=await readBody();if(!object(b)||!strict(b,['projectRoot','title','modelPref']))throw new ControlError('Sohbet isteği geçersiz.',400);
+   if(b.title!==undefined&&(typeof b.title!=='string'||b.title.trim().length<1||b.title.trim().length>120))throw new ControlError('Sohbet başlığı 1–120 karakter olmalıdır.',400);
+   const root=project(b.projectRoot),model=b.modelPref===undefined?null:checkModel(b.modelPref);
+   return {status:201,body:{conversation:data.createConversation({projectRoot:root,title:b.title,modelPref:model},now())}};
+  }
+  if(method==='POST'&&path==='/api/chat/preferences'){
+   const b=await readBody();if(!object(b)||!strict(b,['revision','values'])||!Number.isSafeInteger(b.revision)||b.revision<0||!object(b.values))throw new ControlError('Sohbet tercihleri geçersiz.',400);
+   if(!strict(b.values,['defaultModel','autoStart','graceSeconds','sessionReuse','chatConcurrency','timeoutMs','attachmentMaxBytes']))throw new ControlError('Bilinmeyen sohbet tercihi.',400);
+   const values={...b.values};
+   if('defaultModel'in values)values.defaultModel=checkModel(values.defaultModel);
+   if('autoStart'in values&&typeof values.autoStart!=='boolean'||'sessionReuse'in values&&typeof values.sessionReuse!=='boolean')throw new ControlError('Sohbet tercihi türü geçersiz.',400);
+   if('graceSeconds'in values&&(!Number.isInteger(values.graceSeconds)||values.graceSeconds<1||values.graceSeconds>30))throw new ControlError('Vazgeçme süresi 1–30 saniye olmalıdır.',400);
+   if('chatConcurrency'in values&&(!Number.isInteger(values.chatConcurrency)||values.chatConcurrency<1||values.chatConcurrency>2))throw new ControlError('Sohbet eşzamanlılığı 1–2 olmalıdır.',400);
+   if('timeoutMs'in values&&(!Number.isInteger(values.timeoutMs)||values.timeoutMs<10_000||values.timeoutMs>300_000))throw new ControlError('Sohbet zaman aşımı 10–300 saniye olmalıdır.',400);
+   if('attachmentMaxBytes'in values&&(!Number.isInteger(values.attachmentMaxBytes)||values.attachmentMaxBytes<1_000||values.attachmentMaxBytes>10_000_000))throw new ControlError('Ek boyutu sınırı geçersiz.',400);
+   const saved=data.savePreferences(values,b.revision,now());if(!saved)throw new ControlError('Sohbet tercihleri başka bir ekranda değişti; yenileyip tekrar deneyin.',409,'settings_conflict');
+   return {status:200,body:saved};
+  }
+  const pathMatch=/^\/api\/conversations\/([^/]+)$/.exec(path);
+  if(pathMatch){const id=decodeId(pathMatch[1]!);
+   if(method==='GET'){
+    const before=sp.has('before')?Number(sp.get('before')):undefined;
+    if(before!==undefined&&(!Number.isSafeInteger(before)||before<1))throw new ControlError('Sayfalama imleci geçersiz.',400);
+    const result=data.detail(id,before,bounded(sp.get('limit'),50,100));if(!result)throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:result};
+   }
+   if(method==='POST'){
+    const b=await readBody();if(!object(b)||!strict(b,['title','modelPref','archived'])||!Object.keys(b).length)throw new ControlError('Sohbet güncellemesi geçersiz.',400);
+    if(b.title!==undefined&&(typeof b.title!=='string'||b.title.trim().length<1||b.title.trim().length>120))throw new ControlError('Sohbet başlığı 1–120 karakter olmalıdır.',400);
+    if(b.archived!==undefined&&typeof b.archived!=='boolean')throw new ControlError('Arşiv durumu geçersiz.',400);
+    const patch:any={...b};if('modelPref'in b)patch.modelPref=checkModel(b.modelPref);
+    const result=data.updateConversation(id,patch,now());if(!result)throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:{conversation:result}};
+   }
+  }
+  const deleteMatch=/^\/api\/conversations\/([^/]+)\/delete$/.exec(path);
+  if(method==='POST'&&deleteMatch){const id=decodeId(deleteMatch[1]!);if(!data.deleteConversation(id))throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:{deleted:true}};}
+  const messageMatch=/^\/api\/conversations\/([^/]+)\/messages$/.exec(path);
+  if(method==='POST'&&messageMatch){const id=decodeId(messageMatch[1]!),b=await readBody();
+   if(!object(b)||!strict(b,['content','turnId','attachmentIds'])||typeof b.content!=='string'||b.content.trim().length<1||b.content.length>20_000)throw new ControlError('Mesaj 1–20.000 karakter olmalıdır.',400);
+   if(b.attachmentIds!==undefined&&(!Array.isArray(b.attachmentIds)||b.attachmentIds.length>8||b.attachmentIds.length))throw new ControlError('Dosya ekleri bu sürümde henüz kullanılamıyor.',400);
+   if(b.turnId!==undefined&&!ID.test(b.turnId))throw new ControlError('Mesaj kimliği geçersiz.',400);
+   const result=data.sendMessage(id,b.content.trim(),now(),b.turnId);if(!result)throw new ControlError('Sohbet bulunamadı.',404);if('conflict'in result)throw new ControlError('Bu mesaj kimliği başka bir sohbette kullanılmış.',409,'idempotency_conflict');return {status:result.duplicate?200:202,body:result};
+  }
+  return undefined;
+ };
+}
+function decodeId(value:string){let id:string;try{id=decodeURIComponent(value);}catch{throw new ControlError('Sohbet kimliği geçersiz.',400);}if(!ID.test(id))throw new ControlError('Sohbet kimliği geçersiz.',400);return id;}
+function bounded(value:string|null,fallback:number,max:number){if(value===null)return fallback;const n=Number(value);if(!Number.isSafeInteger(n)||n<1)throw new ControlError('Sayfa boyutu geçersiz.',400);return Math.min(n,max);}

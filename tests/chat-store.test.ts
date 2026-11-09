@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import Database from 'better-sqlite3';
+import {Store,SCHEMA_VERSION} from '../src/queue/task-store.js';
+import {ChatStore} from '../src/chat/store.js';
+
+function fixture(t: any){const dir=mkdtempSync(join(tmpdir(),'orchestrator-chat-store-'));const store=new Store(join(dir,'state.sqlite3'));t.after(()=>{try{store.close();}catch{}rmSync(dir,{recursive:true,force:true});});return {dir,store,chat:new ChatStore(store.db)};}
+
+test('v11 databases migrate additively and repeated opens preserve tasks, events and integrity',t=>{
+ const f=fixture(t),task=f.store.submit('Existing work','/tmp/project');f.store.event(task,'legacy_event',{kept:true});f.store.close();
+ const raw=new Database(join(f.dir,'state.sqlite3'));
+ raw.exec(`DROP TABLE chat_preferences; DROP TABLE attachments; DROP TABLE chat_actions; DROP TABLE chat_turns; DROP TABLE messages_fts; DROP TABLE messages; DROP TABLE conversations;
+ DELETE FROM schema_migrations WHERE version=12; PRAGMA user_version=11;`);raw.close();
+ const migrated=new Store(join(f.dir,'state.sqlite3'));
+ assert.equal(migrated.db.pragma('user_version',{simple:true}),SCHEMA_VERSION);
+ assert.equal(migrated.get(task)?.prompt,'Existing work');assert.equal(migrated.events(task).length,2,'legacy event history is retained');
+ assert.equal((migrated.db.prepare('SELECT name FROM schema_migrations WHERE version=12').get() as any).name,'chat');
+ assert.equal(migrated.db.pragma('foreign_keys',{simple:true}),1);
+ migrated.close();const repeated=new Store(join(f.dir,'state.sqlite3'));
+ assert.equal((repeated.db.prepare('SELECT COUNT(*) n FROM schema_migrations WHERE version=12').get() as any).n,1);
+ assert.equal(repeated.get(task)?.prompt,'Existing work');assert.equal((repeated.db.prepare('PRAGMA integrity_check').get() as any).integrity_check,'ok');
+ repeated.close();
+});
+
+test('conversation deletion cascades chat records and FTS rows but preserves linked task history',t=>{
+ const {store,chat}=fixture(t),task=store.submit('Independent task remains','/tmp/project');
+ const c=chat.createConversation({projectRoot:'/tmp/project',title:'Searchable topic'}),first=chat.sendMessage(c.id,'needle migration discussion',1,'11111111-1111-4111-8111-111111111111')!;
+ assert.equal(first.status,'READY');assert.equal(first.duplicate,false);
+ const duplicate=chat.sendMessage(c.id,'needle migration discussion',2,'11111111-1111-4111-8111-111111111111')!;
+ assert.equal(duplicate.duplicate,true);assert.equal(duplicate.messageId,first.messageId);
+ store.db.prepare("INSERT INTO chat_actions(conversation_id,kind,status,payload,task_id,created_at) VALUES(?,'start_task','started','{}',?,?)").run(c.id,task,3);
+ store.db.prepare("INSERT INTO attachments(id,conversation_id,name,mime,bytes,sha256,kind,created_at) VALUES('attachment',?,'notes.txt','text/plain',5,'hash','text',3)").run(c.id);
+ assert.equal(chat.search('needle').length,1);
+ assert.equal(chat.deleteConversation(c.id),true);
+ assert.equal(chat.detail(c.id),null);assert.equal(chat.search('needle').length,0);
+ assert.equal((store.db.prepare('SELECT COUNT(*) n FROM attachments').get() as any).n,0);
+ assert.equal((store.db.prepare('SELECT COUNT(*) n FROM chat_actions').get() as any).n,0);
+ assert.ok(store.get(task),'conversation cascade does not delete task records');assert.ok(store.events(task).length>0,'append-only task events remain');
+});
+
+test('message pagination and FTS only expose searchable conversation text',t=>{
+ const {chat}=fixture(t),c=chat.createConversation({title:'Page'});
+ for(let i=1;i<=60;i++)chat.sendMessage(c.id,`message number ${i}`,i);
+ const newest=chat.detail(c.id);assert.equal(newest?.messages.length,50);assert.equal(newest?.messages[0]?.content,'message number 11');assert.equal(newest?.messages.at(-1)?.content,'message number 60');
+ const older=chat.detail(c.id,newest!.nextBefore!,50);assert.equal(older?.messages.length,10);assert.equal(older?.messages[0]?.content,'message number 1');
+ assert.equal(chat.search('" OR *').length,0,'FTS operators in user input are treated as data');
+ assert.equal(chat.search('number 60').length,1);
+});
