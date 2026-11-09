@@ -133,15 +133,15 @@ test('all config schema fields have a panel save path and complex/security value
   if(typeof current==='string')return enumChoices[key]||[];
   return [];
  };
- const keys=Object.keys(schema.shape).filter(k=>!['schedulerMode','adaptiveMaxAgents'].includes(k));
+ const keys=Object.keys(schema.shape).filter(k=>!['schedulerMode','adaptiveMaxAgents'].includes(k));const expected:Record<string,unknown>={};
  keys.sort((a,b)=>a==='processContainment'?-1:b==='processContainment'?1:a==='providerInactivityMs'?1:b==='providerInactivityMs'?-1:0);
  for(const key of keys){let value:any;let valid=false;for(const candidate of candidates(key,(schema.shape as any)[key])){const parsed=(schema.shape as any)[key].safeParse(candidate);if(!parsed.success)continue;const whole=schema.safeParse({...defaults,...f.cfg(),[key]:candidate});if(!whole.success)continue;value=candidate;valid=true;break;}assert.ok(valid,`test value exists for ${key}`);
-  const r=await f.post('/api/settings/config',{key,value,revision});const body=await r.json() as any;assert.equal(r.status,200,`${key}: ${JSON.stringify(body)}`);revision=body.revision;
+  const r=await f.post('/api/settings/config',{key,value,revision});const body=await r.json() as any;assert.equal(r.status,200,`${key}: ${JSON.stringify(body)}`);revision=body.revision;expected[key]=value;
   assert.deepEqual(f.cfg()[key]??null,value??null,`${key} is persisted`);
   const effective=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8')).effective;if(Object.hasOwn(effective,key))assert.deepEqual(effective[key]??null,value??null,`${key} is applied to the worker`);else assert.equal(effective.effectiveHashes[key],createHash('sha256').update(JSON.stringify(value??null)).digest('hex'),`${key} is applied without copying sensitive details into the heartbeat`);
  }
- const scheduler=await f.post('/api/scheduler',{mode:'adaptive',adaptiveMaxAgents:4});assert.equal(scheduler.status,200,await scheduler.text());
- const reads=await f.get('/api/settings');const snapshot=await reads.json() as any;assert.equal(snapshot.configError,null);assert.equal(Object.keys(schema.shape).length,76);assert.equal(snapshot.editable.keys.length,74);
+ const scheduler=await f.post('/api/scheduler',{mode:'adaptive',adaptiveMaxAgents:4});assert.equal(scheduler.status,200,await scheduler.text());expected.schedulerMode='adaptive';expected.adaptiveMaxAgents=4;
+ const reads=await f.get('/api/settings');const snapshot=await reads.json() as any;assert.equal(snapshot.configError,null);for(const [key,value] of Object.entries(expected))assert.deepEqual(snapshot.file[key]??null,value??null,`${key} reads back through the Settings API`);assert.equal(Object.keys(schema.shape).length,76);assert.equal(snapshot.editable.keys.length,74);
 });
 
 test('safety settings can only be strengthened and invalid paths/commands are rejected before restart',async t=>{
