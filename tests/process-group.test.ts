@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 const script=(name:string)=>pathToFileURL(resolve(process.cwd(),'scripts',name)).href;
 const {runProcessGroup}=await import(script('process-group.mjs'));
-const {browserCapacityDecision}=await import(script('browser-preflight.mjs'));
+const {browserCapacityDecision,browserProcess}=await import(script('browser-preflight.mjs'));
 const {acquireWorkspaceTestLock,workspaceTestLockPath}=await import(script('test-lock.mjs'));
 
 const gib=1024*1024*1024;
@@ -17,6 +17,14 @@ test('browser preflight requires free memory, swap, low load, low pressure and n
  const denied=browserCapacityDecision({...enough,availableMemoryBytes:3*gib,freeSwapBytes:0.5*gib,load1:8,memoryPressureFullAvg10:2,existingBrowserProcesses:['Firefox Web Content']});
  assert.equal(denied.safe,false);
  assert.equal(denied.reasons.length,5);
+});
+
+test('browser preflight ignores embedded Chromium crash handlers but detects browser processes',()=>{
+ assert.equal(browserProcess.test('chrome_crashpad'),false,'VS Code crash handler is not a browser session');
+ assert.equal(browserProcess.test('chrome'),true);
+ assert.equal(browserProcess.test('chromium'),true);
+ assert.equal(browserProcess.test('Firefox'),true);
+ assert.equal(browserProcess.test('Web Content'),true);
 });
 
 test('test runners share a lock and normal tests exclude browser files',()=>{

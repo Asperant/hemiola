@@ -2,7 +2,9 @@ import {readdirSync,readFileSync} from 'node:fs';
 import {availableParallelism,loadavg} from 'node:os';
 
 const mib=1024*1024,gib=1024*mib;
-const browserProcess=/^(.*chrome.*|chromium|firefox.*|msedge.*|microsoft-edge.*|playwright.*|webkit.*|Web Content|Isolated Web Co)$/i;
+// Match actual browser processes, not embedded Chromium crash-report helpers
+// used by desktop apps such as VS Code. Helpers alone cannot render a page.
+export const browserProcess=/^(chrome|chromium|chromium-browser|firefox|msedge|microsoft-edge|playwright|webkit|Web Content|Isolated Web Co)$/i;
 
 export function browserCapacityDecision({availableMemoryBytes,freeSwapBytes,load1,cpuCount,existingBrowserProcesses,memoryPressureFullAvg10=0}){
  const reasons=[];
