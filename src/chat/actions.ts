@@ -11,11 +11,17 @@ export type ParsedChatAction={text:string;action:ChatAction|null;state:'none'|'v
 
 /** Accept a single final-line action only when it carries this turn's unpredictable nonce. */
 export function parseChatAction(value:string,nonce:string):ParsedChatAction{
- const lines=value.split(/\r?\n/),candidates=lines.map((line,index)=>({line,index,match:/^ORCHESTRATOR_CHAT\s+(\S+)\s+(.+)$/.exec(line.trim())})).filter(x=>x.line.trim().startsWith('ORCHESTRATOR_CHAT'));
+ const lines=value.split(/\r?\n/);let fence:string|null=null;
+ const candidates=lines.map((line,index)=>{
+  const trimmed=line.trim(),wasFenced=!!fence;
+  const marker=/^(```+|~~~+)/.exec(trimmed);
+  if(marker){if(!fence)fence=marker[1]![0];else if(marker[1]![0]===fence[0])fence=null;}
+  return {line,index,wasFenced:wasFenced||!!fence,match:/^ORCHESTRATOR_CHAT\s+(\S+)\s+(.+)$/.exec(trimmed)};
+ }).filter(x=>x.line.trim().startsWith('ORCHESTRATOR_CHAT'));
  if(!candidates.length)return {text:value,action:null,state:'none',ignored:0};
  const content=lines.filter((_,i)=>!candidates.some(x=>x.index===i)).join('\n').trimEnd();
  if(candidates.length!==1||!candidates[0]!.match)return {text:content,action:null,state:'malformed',ignored:candidates.filter(x=>x.match&&x.match[1]!==nonce).length};
- const entry=candidates[0]!;if(entry.match![1]!==nonce)return {text:content,action:null,state:'ignored',ignored:1};
+ const entry=candidates[0]!;if(entry.wasFenced)return {text:content,action:null,state:'malformed',ignored:0};if(entry.match![1]!==nonce)return {text:content,action:null,state:'ignored',ignored:1};
  const last=lines.findLastIndex(line=>line.trim().length>0);
  if(entry.index!==last)return {text:content,action:null,state:'malformed',ignored:0};
  try{return {text:content,action:Action.parse(JSON.parse(entry.match![2]!)),state:'valid',ignored:0};}

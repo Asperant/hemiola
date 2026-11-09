@@ -7,6 +7,7 @@ import {ChatStore} from './store.js';
 import {chatContext} from './context.js';
 import {chatPrompt} from './prompts.js';
 import {parseChatAction} from './actions.js';
+import {recordAssistantAction,processQueuedChatActions} from './action-service.js';
 import {ChatDeferred,ChatUnavailable,Coordinator} from '../coordinator.js';
 import {ProviderAborted} from '../claw/claw-client.js';
 
@@ -21,11 +22,11 @@ export class ChatRunner{
  async stop(){this.stopping=true;for(const c of this.active.values())c.abort();await Promise.allSettled([...this.jobs]);}
  private async loop(){
   while(!this.stopping){
+   try{processQueuedChatActions(this.coordinator.store,{sandboxReady:this.coordinator.chatTaskActionsEnabled,workerReady:!this.coordinator.isStopping});}catch{/* fail closed; the next poll retries */}
    if(this.coordinator.chatEnabled){
-    const prefs=this.data.preferences().values as any;if(prefs.autoStart===false){await new Promise(r=>setTimeout(r,this.pollMs));continue;}const max=Math.max(1,Math.min(this.coordinator.chatConcurrency,Number(prefs.chatConcurrency)||this.coordinator.chatConcurrency));
+    const prefs=this.data.preferences().values as any;const max=Math.max(1,Math.min(this.coordinator.chatConcurrency,Number(prefs.chatConcurrency)||this.coordinator.chatConcurrency));
     while(!this.stopping&&this.active.size<max){
-     const grace=Math.max(0,Math.min(30000,Number(prefs.graceSeconds??5)*1000));
-     const turn=this.data.claimNext(this.coordinator.instance,Date.now(),grace);if(!turn)break;
+     const turn=this.data.claimNext(this.coordinator.instance,Date.now(),0);if(!turn)break;
      const job=this.handle(turn).finally(()=>{this.active.delete(turn.id);this.jobs.delete(job);});this.jobs.add(job);
     }
    }
@@ -51,9 +52,13 @@ export class ChatRunner{
    if(prefs.sessionReuse===false)this.data.setProviderSession(turn.conversation_id,null);
    else if(reply.sessionId)this.data.setProviderSession(turn.conversation_id,{provider:reply.routed.provider,sessionId:reply.sessionId});
    const parsed=parseChatAction(reply.text,nonce);
-   if(parsed.state!=='none')this.coordinator.store.event(`chat:${turn.conversation_id}`,'chat_action_parsed',{state:parsed.state,action:parsed.action,ignored:parsed.ignored,note:'C2 parses actions only; no task or action is started.'});
+   if(parsed.state==='malformed')this.coordinator.store.event(`chat:${turn.conversation_id}`,'chat_action_malformed',{turnId:turn.id,ignored:parsed.ignored});
    const fallbackNote=reply.automaticFallback?`\n\n_(Seçili model şu an kullanılamadığı için yanıt ${reply.routed.provider} · ${reply.routed.model||'varsayılan model'} ile verildi.)_`:'';
-   this.data.finishTurn(turn.id,{status:'DONE',content:parsed.text+fallbackNote,provider:reply.routed.provider,model:reply.routed.model,effort:reply.routed.effort,callId:reply.callId,meta:{provider:reply.routed.provider,model:reply.routed.model,effort:reply.routed.effort,durationMs:reply.durationMs,usage:reply.usage??null,automaticFallback:reply.automaticFallback,action:parsed.action,state:parsed.state}});
+   this.coordinator.store.db.transaction(()=>{
+    const current=this.coordinator.store.db.prepare('SELECT status,cancel_requested FROM chat_turns WHERE id=?').get(turn.id) as {status:string;cancel_requested:number}|undefined;
+    if(current?.status==='RUNNING'&&!current.cancel_requested&&parsed.state==='valid'&&parsed.action)recordAssistantAction(this.coordinator.store,{conversationId:turn.conversation_id,turnId:turn.id,attempt:turn.attempt,action:parsed.action,userRequest:turn.content,sandboxReady:this.coordinator.chatTaskActionsEnabled,workerReady:!this.coordinator.isStopping});
+    this.data.finishTurn(turn.id,{status:'DONE',content:parsed.text+fallbackNote,provider:reply.routed.provider,model:reply.routed.model,effort:reply.routed.effort,callId:reply.callId,meta:{provider:reply.routed.provider,model:reply.routed.model,effort:reply.routed.effort,durationMs:reply.durationMs,usage:reply.usage??null,automaticFallback:reply.automaticFallback,action:parsed.action,state:parsed.state}});
+   }).immediate();
   }catch(error:any){
    const row=this.coordinator.store.db.prepare('SELECT cancel_requested FROM chat_turns WHERE id=?').get(turn.id) as any;
    const canceled=!!row?.cancel_requested||controller.signal.aborted;

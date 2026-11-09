@@ -399,6 +399,7 @@ export class Coordinator {
  get adaptive(){return this.config.schedulerMode==='adaptive';}
  get chatConcurrency(){const pref=this.store.db.prepare('SELECT payload FROM chat_preferences WHERE id=1').get() as {payload:string}|undefined;try{const value=JSON.parse(pref?.payload||'{}').chatConcurrency;return Number.isInteger(value)&&value>=1&&value<=2?value:this.config.chatConcurrency;}catch{return this.config.chatConcurrency;}}
  get chatEnabled(){return !this.stopping&&this.config.sandboxMode!=='off';}
+ get chatTaskActionsEnabled(){return !this.stopping&&this.config.sandboxMode==='enforce-agents';}
  /** Calls in flight (cancellation + heartbeat); the stop watcher runs only while this is non-empty. */
  private calls=new Map<string,ActiveCall>();private stopTimer:NodeJS.Timeout|null=null;private stopping=false;
  /** Published in the heartbeat: what this worker is doing now. No secrets, no prompt/session content. */

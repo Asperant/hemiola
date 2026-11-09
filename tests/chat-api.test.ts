@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {Store} from '../src/queue/task-store.js';
 import {ChatStore} from '../src/chat/store.js';
 import {createChatApi} from '../src/panel/chat-api.js';
+import {recordAssistantAction} from '../src/chat/action-service.js';
 
 async function setup(t:any){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-chat-api-')),root=join(dir,'project');mkdirSync(root);
@@ -65,4 +66,34 @@ test('chat retry is limited to failed/interrupted turns, increments attempts and
  store.db.prepare('UPDATE conversations SET provider_session=? WHERE id=?').run(JSON.stringify({provider:'codex',sessionId:'private-session-id'}),id);
  assert.equal('provider_session'in((await call(api,'GET',`/api/conversations/${id}`)).body as any).conversation,false);
  assert.equal('provider_session'in((await call(api,'GET','/api/conversations')).body as any).items[0],false);
+});
+
+test('chat task confirmation uses the stored user request, rejects client authority fields, and is single-use',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'orchestrator-chat-action-')),root=join(dir,'project');mkdirSync(root);
+ const store=new Store(join(dir,'state.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});store.addWorkspace(root,true);const chat=new ChatStore(store.db),conversation=chat.createConversation({projectRoot:root});
+ const turn=chat.sendMessage(conversation.id,'Could you explain and then update the routing helper?',1000,'55555555-5555-4555-8555-555555555555')!;
+ const recorded=recordAssistantAction(store,{conversationId:conversation.id,turnId:turn.turnId!,attempt:1,userRequest:'Could you explain and then update the routing helper?',action:{action:'start_task',title:'Display only',goal:'MODEL_ONLY_GOAL',acceptance:['MODEL_ONLY_ACCEPTANCE'],paths:['MODEL_ONLY_PATH'],follows:null},sandboxReady:true,workerReady:true,now:1000});
+ assert.ok('actionId'in recorded);const actionId=recorded.actionId;
+ assert.equal(recorded.status,'needs_confirmation','a question never auto-starts');
+ const api=createChatApi({store,now:()=>2000,sandboxReady:()=>true,workerReady:()=>true});
+ const invalid=await call(api,'POST',`/api/chat/actions/${actionId}/confirm`,{expectStatus:'needs_confirmation',cwd:'/tmp',prompt:'attacker'});assert.equal(invalid.status,400);
+ const confirmed=await call(api,'POST',`/api/chat/actions/${actionId}/confirm`,{expectStatus:'needs_confirmation'});assert.equal(confirmed.status,200);
+ const task=store.get((confirmed.body as any).taskId)!;
+ assert.equal(task.prompt.includes('Could you explain and then update the routing helper?'),true);assert.equal(task.prompt.includes('MODEL_ONLY_GOAL'),false);assert.equal(task.prompt.includes('MODEL_ONLY_ACCEPTANCE'),false);assert.equal(task.prompt.includes('MODEL_ONLY_PATH'),false);
+ const stale=await call(api,'POST',`/api/chat/actions/${actionId}/confirm`,{expectStatus:'needs_confirmation'});assert.equal(stale.status,409);
+});
+
+test('English user denial prevents a valid assistant action from creating a task',async t=>{
+ const {store,root}=await setup(t),chat=new ChatStore(store.db),conversation=chat.createConversation({projectRoot:root});
+ const denied=["Do not add files.","I don’t want you to update this.",'The update process failed.'];
+ for(let index=0;index<denied.length;index++){
+  const userRequest=denied[index]!,turn=chat.sendMessage(conversation.id,userRequest,1000+index,`66666666-6666-4666-8666-${String(index+1).padStart(12,'0')}`)!;
+  const result=recordAssistantAction(store,{conversationId:conversation.id,turnId:turn.turnId!,attempt:1,userRequest,action:{action:'start_task',title:'Model proposed task',goal:'Create a new file',acceptance:[],paths:[],follows:null},sandboxReady:true,workerReady:true,now:1000+index});
+  assert.equal('taskId'in result?result.taskId:result.task_id,null,userRequest);
+  assert.notEqual(result.status,'starting',userRequest);
+ }
+ const rows=store.db.prepare('SELECT status,task_id FROM chat_actions ORDER BY id').all() as Array<{status:string;task_id:string|null}>;
+ assert.equal(rows[0]?.status,'rejected');assert.equal(rows[1]?.status,'rejected');assert.notEqual(rows[2]?.status,'starting');
+ assert.ok(rows.every((row)=>row.task_id===null));
+ assert.equal((store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as {n:number}).n,0);
 });

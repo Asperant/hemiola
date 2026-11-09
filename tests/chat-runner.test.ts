@@ -38,6 +38,28 @@ test('chat runner invokes only in the enforced read-only path and persists reply
  assert.equal((f.store.db.prepare('SELECT status FROM quota_reservations ORDER BY id DESC LIMIT 1').get() as any).status,'completed');
 });
 
+test('autoStart=false keeps normal chat replies enabled and does not create tasks without enforced agent sandbox',async t=>{
+ const executor:Executor=async()=>({text:'Read-only answer'});const f=rig(t,{executor});const pref=f.chat.preferences();f.chat.savePreferences({autoStart:false,graceSeconds:0},pref.revision);await f.coordinator.refreshQuota();
+ const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');}finally{await runner.stop();}
+ assert.equal(f.chat.detail(f.conversation.id)?.messages.at(-1)?.content,'Read-only answer');assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as any).n,0);
+});
+
+test('task grace preferences never delay an ordinary chat reply',async t=>{
+ const f=rig(t,{executor:async()=>({text:'prompt reply'})}),pref=f.chat.preferences();f.chat.savePreferences({graceSeconds:30,graceMs:30_000},pref.revision);await f.coordinator.refreshQuota();
+ const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');}finally{await runner.stop();}
+ assert.equal(f.chat.detail(f.conversation.id)?.messages.at(-1)?.content,'prompt reply');
+});
+
+test('a valid model action is recorded, but a chat cancellation racing with reply cannot create its task',async t=>{
+ let started=()=>{},finish:(value:any)=>void=()=>{},nonce='';const onStart=new Promise<void>(r=>started=r);
+ const executor:Executor=input=>new Promise(resolve=>{started();nonce=/ORCHESTRATOR_CHAT ([a-f0-9]{32})/.exec(input.prompt)?.[1]||'';assert.ok(nonce);finish=resolve;});
+ const f=rig(t,{executor});await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ try{await onStart;assert.equal(f.chat.requestCancel(f.turn.turnId!),true);
+  finish({text:`answer\nORCHESTRATOR_CHAT ${nonce} {"action":"start_task","title":"Do work","goal":"change files"}`});await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='CANCELLED');
+ }finally{await runner.stop();}
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM chat_actions').get() as any).n,0);assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as any).n,0);
+});
+
 test('session reuse stays within one conversation and one provider',async t=>{
  const invocations:Invocation[]=[];const executor:Executor=async input=>{invocations.push(input);return {text:'ok',sessionId:'session-1'};};
  const f=rig(t,{executor}),pref=f.chat.preferences();f.chat.savePreferences({graceSeconds:0,sessionReuse:true},pref.revision);await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();

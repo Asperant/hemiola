@@ -33,7 +33,7 @@ export class ChatStore{
   const pageSize=Math.max(1,Math.min(100,Math.trunc(limit)||50));
   const messages=this.db.prepare(`SELECT * FROM (SELECT * FROM messages WHERE conversation_id=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?) ORDER BY id ASC`).all(id,before??null,before??null,pageSize) as any[];
   const turns=this.db.prepare('SELECT * FROM chat_turns WHERE conversation_id=? ORDER BY created_at,id').all(id) as any[];
-  const actions=this.db.prepare('SELECT * FROM chat_actions WHERE conversation_id=? ORDER BY created_at,id').all(id) as any[];
+  const actions=this.db.prepare('SELECT a.*,t.status task_status,t.next_at task_next_at FROM chat_actions a LEFT JOIN tasks t ON t.id=a.task_id WHERE a.conversation_id=? ORDER BY a.created_at,a.id').all(id) as any[];
   return {conversation,messages:messages.map(m=>({...m,meta:json(m.meta)})),nextBefore:messages.length===pageSize?messages[0]?.id??null:null,turns,actions:actions.map(a=>({...a,payload:json(a.payload)}))};
  }
  sendMessage(conversationId:string,content:string,now=Date.now(),id=randomUUID()){
@@ -49,7 +49,7 @@ export class ChatStore{
  }
  claimNext(instance:string,now=Date.now(),graceMs=0){
   return this.db.transaction(()=>{
-   const row=this.db.prepare(`SELECT t.id,t.conversation_id,t.user_message_id,t.created_at,c.project_root,c.model_pref,m.content
+   const row=this.db.prepare(`SELECT t.id,t.conversation_id,t.user_message_id,t.created_at,t.attempt,c.project_root,c.model_pref,m.content
     FROM chat_turns t JOIN conversations c ON c.id=t.conversation_id JOIN messages m ON m.id=t.user_message_id
     WHERE t.status='READY' AND t.cancel_requested=0 AND t.created_at<=? AND NOT EXISTS(SELECT 1 FROM chat_turns r WHERE r.conversation_id=t.conversation_id AND r.status='RUNNING')
     ORDER BY t.created_at,t.id LIMIT 1`).get(now-Math.max(0,graceMs)) as any;

@@ -2,13 +2,14 @@ import {realpathSync,statSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import type {Store} from '../queue/task-store.js';
 import {ChatStore,type ChatModel} from '../chat/store.js';
+import {cancelChatAction,confirmChatAction,dismissChatAction} from '../chat/action-service.js';
 import {ControlError} from './control.js';
 
 const ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const object=(v:any):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const strict=(v:Record<string,any>,allowed:string[])=>Object.keys(v).every(k=>allowed.includes(k));
 
-export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(model:ChatModel)=>boolean}){
+export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(model:ChatModel)=>boolean;sandboxReady?:()=>boolean;workerReady?:()=>boolean}){
  const data=new ChatStore(deps.store.db),now=deps.now??Date.now;
  const checkModel=(value:any):ChatModel|null=>{
   if(value===null)return null;
@@ -42,11 +43,12 @@ export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(m
   }
   if(method==='POST'&&path==='/api/chat/preferences'){
    const b=await readBody();if(!object(b)||!strict(b,['revision','values'])||!Number.isSafeInteger(b.revision)||b.revision<0||!object(b.values))throw new ControlError('Sohbet tercihleri geçersiz.',400);
-   if(!strict(b.values,['defaultModel','autoStart','graceSeconds','sessionReuse','chatConcurrency','timeoutMs','attachmentMaxBytes']))throw new ControlError('Bilinmeyen sohbet tercihi.',400);
+   if(!strict(b.values,['defaultModel','autoStart','graceSeconds','graceMs','sessionReuse','chatConcurrency','timeoutMs','attachmentMaxBytes']))throw new ControlError('Bilinmeyen sohbet tercihi.',400);
    const values={...b.values};
    if('defaultModel'in values)values.defaultModel=checkModel(values.defaultModel);
    if('autoStart'in values&&typeof values.autoStart!=='boolean'||'sessionReuse'in values&&typeof values.sessionReuse!=='boolean')throw new ControlError('Sohbet tercihi türü geçersiz.',400);
    if('graceSeconds'in values&&(!Number.isInteger(values.graceSeconds)||values.graceSeconds<1||values.graceSeconds>30))throw new ControlError('Vazgeçme süresi 1–30 saniye olmalıdır.',400);
+   if('graceMs'in values&&(!Number.isInteger(values.graceMs)||values.graceMs<0||values.graceMs>30_000))throw new ControlError('Görev vazgeçme süresi 0–30 saniye olmalıdır.',400);
    if('chatConcurrency'in values&&(!Number.isInteger(values.chatConcurrency)||values.chatConcurrency<1||values.chatConcurrency>2))throw new ControlError('Sohbet eşzamanlılığı 1–2 olmalıdır.',400);
    if('timeoutMs'in values&&(!Number.isInteger(values.timeoutMs)||values.timeoutMs<10_000||values.timeoutMs>300_000))throw new ControlError('Sohbet zaman aşımı 10–300 saniye olmalıdır.',400);
    if('attachmentMaxBytes'in values&&(!Number.isInteger(values.attachmentMaxBytes)||values.attachmentMaxBytes<1_000||values.attachmentMaxBytes>10_000_000))throw new ControlError('Ek boyutu sınırı geçersiz.',400);
@@ -75,6 +77,8 @@ export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(m
   if(method==='POST'&&cancelMatch){const id=decodeId(cancelMatch[1]!);if(!data.requestCancel(id))throw new ControlError('Etkin sohbet turu bulunamadı.',404);return {status:202,body:{cancelRequested:true}};}
   const retryMatch=/^\/api\/chat\/turns\/([^/]+)\/retry$/.exec(path);
   if(method==='POST'&&retryMatch){const id=decodeId(retryMatch[1]!),b=await readBody();if(!object(b)||!strict(b,['model','expectStatus'])||!['FAILED','INTERRUPTED'].includes(b.expectStatus))throw new ControlError('Yeniden deneme isteği geçersiz.',400);const model=b.model===undefined?undefined:checkModel(b.model);const current=deps.store.db.prepare('SELECT status FROM chat_turns WHERE id=?').get(id) as any;if(!current)throw new ControlError('Sohbet turu bulunamadı.',404);if(current.status!==b.expectStatus)throw new ControlError('Sohbet turu değişti; yenileyip tekrar deneyin.',409,'turn_conflict');if(!data.retryTurn(id,model,b.expectStatus,now()))throw new ControlError('Sohbet turu artık yeniden denenemiyor.',409,'turn_conflict');return {status:202,body:{turnId:id,status:'READY'}};}
+  const actionMatch=/^\/api\/chat\/actions\/(\d+)\/(confirm|dismiss|cancel)$/.exec(path);
+  if(method==='POST'&&actionMatch){const actionId=Number(actionMatch[1]),operation=actionMatch[2]!,b=await readBody();if(!Number.isSafeInteger(actionId)||actionId<1||!object(b)||!strict(b,['expectStatus'])||typeof b.expectStatus!=='string')throw new ControlError('Sohbet eylemi isteği geçersiz.',400);const result=operation==='confirm'?confirmChatAction(deps.store,{actionId,expectStatus:b.expectStatus,sandboxReady:deps.sandboxReady?.()??false,workerReady:deps.workerReady?.()??false,now:now()}):operation==='dismiss'?dismissChatAction(deps.store,actionId,b.expectStatus,now()):cancelChatAction(deps.store,actionId,b.expectStatus,now());return {status:200,body:result};}
   const messageMatch=/^\/api\/conversations\/([^/]+)\/messages$/.exec(path);
   if(method==='POST'&&messageMatch){const id=decodeId(messageMatch[1]!),b=await readBody();
    if(!object(b)||!strict(b,['content','turnId','attachmentIds'])||typeof b.content!=='string'||b.content.trim().length<1||b.content.length>20_000)throw new ControlError('Mesaj 1–20.000 karakter olmalıdır.',400);

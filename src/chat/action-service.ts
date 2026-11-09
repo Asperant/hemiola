@@ -1,0 +1,180 @@
+import {realpathSync,statSync} from 'node:fs';
+import type {Store} from '../queue/task-store.js';
+import {createTask,ControlError} from '../panel/control.js';
+import {capturePin,isPinned} from '../execution/git-pin.js';
+import {redact} from '../security.js';
+import {ChatStore,type ChatModel} from './store.js';
+import {composeTaskPrompt} from './task-prompt.js';
+import {decideChatAction,type ChatGateContext,type ChatGateDecision} from './gate.js';
+import {classifyUserIntent,type UserIntent} from './intent.js';
+import {scanChatRisk,type ChatRisk} from './risk.js';
+import type {ChatAction} from './actions.js';
+
+type StoredPayload={action:ChatAction;userRequest:string;intent:UserIntent;risks:ChatRisk[];attempt:number};
+type ActionRow={id:number;conversation_id:string;turn_id:string|null;kind:string;status:string;reason:string|null;payload:string;task_id:string|null;parent_task:string|null;after_task:string|null;created_at:number;decided_at:number|null};
+const TERMINAL=new Set(['COMPLETED','FAILED','BLOCKED','CANCELLED']);
+const ACTIVE=new Set(['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES','RUNNING','RECOVERING','PAUSED']);
+const loadPayload=(value:string):StoredPayload=>JSON.parse(value) as StoredPayload;
+const actionCard=(store:Store,conversationId:string,actionId:number,turnId:string|null,content:string,kind:'action_card'|'task_card',taskId:string|null=null)=>{
+ store.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,task_id,action_id,created_at) VALUES(?,?,'assistant',?,?,'{}',?,?,?)").run(conversationId,turnId,kind,content,taskId,actionId,Date.now());
+};
+const updateActionCard=(store:Store,actionId:number,content:string,kind:'action_card'|'task_card',taskId:string|null=null)=>{
+ store.db.prepare("UPDATE messages SET kind=?,content=?,task_id=? WHERE action_id=? AND kind IN ('action_card','task_card')").run(kind,content,taskId,actionId);
+};
+const actionText=(action:ChatAction,status:string,reason:string|null)=>{
+ if(action.action==='clarify')return `${action.question}${action.options.length?`\n\n${action.options.map((item,i)=>`${i+1}. ${item}`).join('\n')}`:''}`;
+ if(action.action==='suggest_revert')return `Geri alma önerisi: ${action.task}. Bu işlem için görev geçmişinden ayrı onay gerekir.`;
+ return taskMessage(status,reason,action.title);
+};
+const taskMessage=(status:string,reason:string|null,title:string)=>{
+ if(status==='starting')return `Görev hazırlanıyor: ${title}. Başlamadan önce iptal edebilirsiniz.`;
+ if(status==='queued')return `Önceki sohbet görevi bitince sıradaki görev başlatılacak: ${title}.`;
+ if(reason?.startsWith('predecessor_')){const status=reason.slice('predecessor_'.length),label=status==='failed'?'başarısız':status==='blocked'?'engellendi':'iptal edildi';return `Önceki görev ${label}. Sonraki görevi inceleyip onaylayın.`;}
+ if(status==='rejected')return 'İstek, değişiklik yapılmaması yönündeki talebiniz nedeniyle görev olarak başlatılmadı.';
+ if(reason==='project_required')return 'Bu sohbet projeye bağlı değil. Görev başlatmak için projeyi seçerek yeni bir sohbet açın.';
+ if(reason==='git_pin_required')return 'Bu klasör için Git kaydı doğrulanamadı; görev başlamadan önce onay gerekiyor.';
+ if(reason==='sandbox_unavailable')return 'Görev sandbox’ı hazır değil. Güvenlik ayarları doğrulanana kadar görev açılmayacak.';
+ if(reason==='worker_unavailable')return 'Arka plan servisi hazır değil. Servis yeniden açıldığında tekrar deneyin.';
+ if(reason==='risk_detected')return 'Bu istek ek onay gerektiren bir risk içeriyor.';
+ if(reason==='intent_uncertain')return 'Bunu görev olarak başlatmamı onaylayın.';
+ if(reason==='rate_limited')return 'Otomatik görev sınırına ulaşıldı; başlatmayı onaylayabilirsiniz.';
+ if(reason==='auto_start_disabled')return 'Otomatik görev başlatma kapalı; başlatmayı onaylayabilirsiniz.';
+ if(reason==='predecessor_not_completed')return 'Önceki görev tamamlanmadı; yine de başlatmayı onaylayabilirsiniz.';
+ return reason==='revert_requires_confirmation'?'Geri alma işlemi ayrıca incelenip onaylanmalıdır.':'Görev başlatma onay bekliyor.';
+};
+
+function currentContext(store:Store,conversationId:string,attempt:number,sandboxReady:boolean,workerReady:boolean,now:number):{context:ChatGateContext;projectRoot:string|null;previous:{id:string;status:string}|null;active:{id:string;status:string}|null}{
+ const chat=new ChatStore(store.db),conversation=chat.conversation(conversationId);if(!conversation)throw new ControlError('Sohbet bulunamadı.',404);
+ const project=conversation.project_root?store.workspaces().find(w=>w.root===conversation.project_root):undefined;
+ let canonicalProject:string|null=null;try{if(conversation.project_root){canonicalProject=realpathSync(conversation.project_root);if(!statSync(canonicalProject).isDirectory())canonicalProject=null;}}catch{canonicalProject=null;}
+ const gitPinned=!!canonicalProject&&canonicalProject===project?.root&&!!project?.is_git&&isPinned(capturePin(canonicalProject));
+ const linked=store.db.prepare(`SELECT a.task_id,t.status FROM chat_actions a JOIN tasks t ON t.id=a.task_id WHERE a.conversation_id=? ORDER BY a.id DESC`).all(conversationId) as Array<{task_id:string;status:string}>;
+ const previous=linked[0]?{id:linked[0].task_id,status:linked[0].status}:null;
+ const active=linked.find(row=>ACTIVE.has(row.status));
+ const recent=store.db.prepare("SELECT COUNT(*) n FROM chat_actions WHERE conversation_id=? AND kind='start_task' AND status IN ('starting','started','queued') AND created_at>=?").get(conversationId,now-60*60*1000) as {n:number};
+ return {projectRoot:canonicalProject,previous,active:active?{id:active.task_id,status:active.status}:null,context:{projectPresent:!!canonicalProject,gitPinned,autoStart:(new ChatStore(store.db).preferences().values as any).autoStart!==false,rateLimited:recent.n>=6,activeTask:!!active,predecessorStatus:active?.status??previous?.status??null,sandboxReady,workerReady,retryAttempt:attempt}};
+}
+
+/** Records a parsed assistant action and, only after a deterministic gate, creates or queues a task. Caller wraps this in the turn-finalization transaction. */
+export function recordAssistantAction(store:Store,input:{conversationId:string;turnId:string;attempt:number;action:ChatAction;userRequest:string;sandboxReady:boolean;workerReady:boolean;now?:number}){
+ const now=input.now??Date.now();
+ return store.db.transaction(()=>{
+  const existing=store.db.prepare('SELECT id,status,task_id FROM chat_actions WHERE turn_id=?').get(input.turnId) as {id:number;status:string;task_id:string|null}|undefined;
+  if(existing)return existing;
+  const {context,projectRoot,active,previous}=currentContext(store,input.conversationId,input.attempt,input.sandboxReady,input.workerReady,now);
+  const intent=classifyUserIntent(input.userRequest),risks=scanChatRisk({userText:input.userRequest,goal:input.action.action==='start_task'?input.action.goal:'',paths:input.action.action==='start_task'?input.action.paths:[]});
+  const decision=decideChatAction({action:input.action,intent,risks,context});
+  const status=decision.kind==='auto'?'starting':decision.kind==='queued'?'queued':decision.kind==='reject'?'rejected':'needs_confirmation';
+  const reason=decision.reason;
+  const parentTask=input.action.action==='start_task'?followsTask(store,input.conversationId,input.action.follows):null;
+  const payload:StoredPayload={action:input.action,userRequest:input.userRequest,intent,risks,attempt:input.attempt};
+  const result=store.db.prepare('INSERT INTO chat_actions(conversation_id,turn_id,kind,status,reason,payload,parent_task,after_task,created_at,decided_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(input.conversationId,input.turnId,input.action.action,status,reason,redact(JSON.stringify(payload)),parentTask,decision.kind==='queued'?active?.id:null,now,now);
+  const actionId=Number(result.lastInsertRowid);let taskId:string|null=null;
+  if(decision.kind==='auto')taskId=createTaskForAction(store,actionId,input.conversationId,payload,{now,nextAt:now+Math.max(0,Math.min(30_000,Number((new ChatStore(store.db).preferences().values as any).graceMs??5000))),sandboxReady:input.sandboxReady,workerReady:input.workerReady});
+  const messageStatus=decision.kind==='auto'?'starting':decision.kind==='queued'?'queued':status;
+  actionCard(store,input.conversationId,actionId,input.turnId,actionText(input.action,messageStatus,reason),'start_task'===input.action.action&&taskId?'task_card':'action_card',taskId);
+  store.event(`chat:${input.conversationId}`,'chat_action_decided',{actionId,turnId:input.turnId,kind:input.action.action,status:decision.kind,reason,intent,risks:risks.map(r=>r.code),...(taskId?{taskId}:{}),...(decision.kind==='queued'&&active?{afterTask:active.id}:{})});
+  return {actionId,taskId,status,reason,decision,previous};
+ }).immediate();
+}
+
+function followsTask(store:Store,conversationId:string,follows:string|null|undefined){
+ if(!follows)return null;
+ const row=store.db.prepare('SELECT task_id FROM chat_actions WHERE conversation_id=? AND task_id=? AND status IN (\'starting\',\'started\') ORDER BY id DESC LIMIT 1').get(conversationId,follows) as {task_id:string}|undefined;
+ return row?.task_id??null;
+}
+
+function createTaskForAction(store:Store,actionId:number,conversationId:string,payload:StoredPayload,input:{now:number;nextAt:number;sandboxReady:boolean;workerReady:boolean}){
+ if(!input.sandboxReady)throw new ControlError('Görev sandbox’ı hazır değil.',409,'sandbox_unavailable');
+ if(!input.workerReady)throw new ControlError('Arka plan servisi hazır değil.',409,'worker_unavailable');
+ const conversation=new ChatStore(store.db).conversation(conversationId);if(!conversation?.project_root||!store.workspaces().some(w=>w.root===conversation.project_root))throw new ControlError('Görev için kayıtlı bir proje seçilmelidir.',409,'project_required');
+ let canonical:string;try{canonical=realpathSync(conversation.project_root);if(canonical!==conversation.project_root||!statSync(canonical).isDirectory())throw new Error();}catch{throw new ControlError('Proje yolu artık doğrulanamıyor.',409,'project_changed');}
+ const task=payload.action.action==='start_task'?payload.action:null;if(!task)throw new ControlError('Bu eylem bir görev başlatamaz.',409,'action_not_startable');
+ const parentTask=followsTask(store,conversationId,task.follows);
+ const created=createTask(store,{prompt:composeTaskPrompt(payload.userRequest,task.title),cwd:canonical,parentTask,origin:'chat',nextAt:input.nextAt});
+ store.db.prepare("UPDATE chat_actions SET task_id=?,parent_task=?,status='starting',reason=NULL,decided_at=? WHERE id=?").run(created.id,parentTask,input.now,actionId);
+ return created.id as string;
+}
+
+/** Confirms only a stored action; request bodies never provide task prompt, cwd, parent, policy, or origin. */
+export function confirmChatAction(store:Store,input:{actionId:number;expectStatus:string;sandboxReady:boolean;workerReady:boolean;now?:number}){
+ const now=input.now??Date.now();
+ return store.db.transaction(()=>{
+  const row=store.db.prepare('SELECT * FROM chat_actions WHERE id=?').get(input.actionId) as ActionRow|undefined;
+  if(!row)throw new ControlError('Sohbet eylemi bulunamadı.',404);
+  if(row.status!==input.expectStatus||row.status!=='needs_confirmation')throw new ControlError('Sohbet eylemi değişti; ekranı yenileyip tekrar deneyin.',409,'action_conflict');
+  const payload=loadPayload(row.payload);
+  if(payload.action.action!=='start_task')throw new ControlError('Bu eylem görev başlatma onayı değildir.',409,'action_not_startable');
+  if(!input.sandboxReady)throw new ControlError('Görev sandbox’ı hazır değil; güvenlik ayarları doğrulanana kadar görev açılmayacak.',409,'sandbox_unavailable');
+  if(!input.workerReady)throw new ControlError('Arka plan servisi hazır değil.',409,'worker_unavailable');
+  const conversation=new ChatStore(store.db).conversation(row.conversation_id);
+  if(!conversation?.project_root||!store.workspaces().some(w=>w.root===conversation.project_root))throw new ControlError('Görev için kayıtlı bir proje seçilmelidir.',409,'project_required');
+  const other=currentContext(store,row.conversation_id,1,input.sandboxReady,input.workerReady,now).active;
+  if(other){store.db.prepare("UPDATE chat_actions SET status='queued',reason='active_task',after_task=?,decided_at=? WHERE id=? AND status='needs_confirmation'").run(other.id,now,row.id);updateActionCard(store,row.id,taskMessage('queued','active_task',payload.action.title),'action_card');return {actionId:row.id,taskId:null,status:'queued'};}
+  const taskId=createTaskForAction(store,row.id,row.conversation_id,payload,{now,nextAt:now,sandboxReady:input.sandboxReady,workerReady:input.workerReady});
+  store.event(`chat:${row.conversation_id}`,'chat_action_confirmed',{actionId:row.id,taskId,source:'panel'});
+  updateActionCard(store,row.id,taskMessage('starting',null,payload.action.title),'task_card',taskId);
+  return {actionId:row.id,taskId,status:'starting'};
+ }).immediate();
+}
+
+export function dismissChatAction(store:Store,actionId:number,expectStatus:string,now=Date.now()){
+ return store.db.transaction(()=>{
+  const row=store.db.prepare('SELECT conversation_id,status FROM chat_actions WHERE id=?').get(actionId) as {conversation_id:string;status:string}|undefined;
+  if(!row)throw new ControlError('Sohbet eylemi bulunamadı.',404);
+  if(row.status!==expectStatus||row.status!=='needs_confirmation')throw new ControlError('Sohbet eylemi değişti; ekranı yenileyip tekrar deneyin.',409,'action_conflict');
+  store.db.prepare("UPDATE chat_actions SET status='dismissed',decided_at=? WHERE id=? AND status='needs_confirmation'").run(now,actionId);
+  store.event(`chat:${row.conversation_id}`,'chat_action_dismissed',{actionId,source:'panel'});
+  return {actionId,status:'dismissed'};
+ }).immediate();
+}
+
+/** Cancels only a task that is still READY inside its persisted grace window. */
+export function cancelChatAction(store:Store,actionId:number,expectStatus:string,now=Date.now()){
+ return store.db.transaction(()=>{
+  const row=store.db.prepare('SELECT conversation_id,status,task_id FROM chat_actions WHERE id=?').get(actionId) as {conversation_id:string;status:string;task_id:string|null}|undefined;
+  if(!row)throw new ControlError('Sohbet eylemi bulunamadı.',404);
+  if(row.status!==expectStatus||row.status!=='starting'||!row.task_id)throw new ControlError('Görev artık bu aşamada iptal edilemiyor.',409,'action_conflict');
+  const task=store.get(row.task_id);if(!task||task.status!=='READY'||task.next_at<=now||!store.transition(task.id,['READY'],'CANCELLED'))throw new ControlError('Görev başlangıç eşiğini geçti; mevcut görev kontrollerini kullanın.',409,'task_started');
+  store.db.prepare("UPDATE chat_actions SET status='dismissed',reason='cancelled_during_grace',decided_at=? WHERE id=? AND status='starting'").run(now,actionId);
+  updateActionCard(store,actionId,'Görev başlamadan iptal edildi.','task_card',row.task_id);
+  store.event(`chat:${row.conversation_id}`,'chat_action_dismissed',{actionId,taskId:row.task_id,source:'grace_cancel'});
+  return {actionId,taskId:row.task_id,status:'dismissed'};
+ }).immediate();
+}
+
+/** Advances queued requests only after their predecessor has completed; failures always require a person to confirm. */
+export function processQueuedChatActions(store:Store,input:{sandboxReady:boolean;workerReady:boolean;now?:number}){
+ const now=input.now??Date.now();const ids=(store.db.prepare("SELECT id FROM chat_actions WHERE status='queued' ORDER BY created_at,id LIMIT 50").all() as Array<{id:number}>).map(x=>x.id);let changed=0;
+ for(const id of ids){
+  const result=store.db.transaction(()=>{
+   const row=store.db.prepare('SELECT * FROM chat_actions WHERE id=?').get(id) as ActionRow|undefined;if(!row||row.status!=='queued'||!row.after_task)return false;
+   const prior=store.get(row.after_task);if(!prior)return false;
+   if(!TERMINAL.has(prior.status)){const next=currentContext(store,row.conversation_id,1,input.sandboxReady,input.workerReady,now).active;if(next&&next.id!==prior.id)store.db.prepare("UPDATE chat_actions SET after_task=?,decided_at=? WHERE id=? AND status='queued'").run(next.id,now,id);return false;}
+   if(prior.status!=='COMPLETED'){
+    const payload=loadPayload(row.payload);const reason='predecessor_'+prior.status.toLowerCase();
+    store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason=?,decided_at=? WHERE id=? AND status='queued'").run(reason,now,id);
+    if(payload.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation',reason,payload.action.title),'action_card');
+    store.event(`chat:${row.conversation_id}`,'chat_action_decided',{actionId:id,status:'needs_confirmation',reason:'predecessor_'+prior.status.toLowerCase()});return true;
+   }
+   const {context,projectRoot,active}=currentContext(store,row.conversation_id,1,input.sandboxReady,input.workerReady,now);
+   if(!projectRoot||!context.projectPresent||!store.workspaces().some(w=>w.root===projectRoot)){
+    store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason='project_required',decided_at=? WHERE id=? AND status='queued'").run(now,id);const p=loadPayload(row.payload);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','project_required',p.action.title),'action_card');return true;
+   }
+   if(!context.gitPinned){store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason='git_pin_required',decided_at=? WHERE id=? AND status='queued'").run(now,id);const p=loadPayload(row.payload);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','git_pin_required',p.action.title),'action_card');return true;}
+   if(!context.autoStart){store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason='auto_start_disabled',decided_at=? WHERE id=? AND status='queued'").run(now,id);const p=loadPayload(row.payload);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','auto_start_disabled',p.action.title),'action_card');return true;}
+   if(context.rateLimited){store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason='rate_limited',decided_at=? WHERE id=? AND status='queued'").run(now,id);const p=loadPayload(row.payload);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','rate_limited',p.action.title),'action_card');return true;}
+   if(!input.sandboxReady||!input.workerReady){const reason=input.sandboxReady?'worker_unavailable':'sandbox_unavailable';store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason=?,decided_at=? WHERE id=? AND status='queued'").run(reason,now,id);const p=loadPayload(row.payload);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation',reason,p.action.title),'action_card');return true;}
+   const payload=loadPayload(row.payload);if(payload.action.action!=='start_task')return false;
+   if(payload.attempt!==1){store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason='not_first_attempt',decided_at=? WHERE id=? AND status='queued'").run(now,id);updateActionCard(store,id,taskMessage('needs_confirmation','not_first_attempt',payload.action.title),'action_card');return true;}
+   if(active&&active.id!==row.after_task){store.db.prepare("UPDATE chat_actions SET after_task=?,decided_at=? WHERE id=? AND status='queued'").run(active.id,now,id);return false;}
+   const prefs=new ChatStore(store.db).preferences().values as any;
+   const graceMs=Math.max(0,Math.min(30_000,Number(prefs.graceMs??5000)));
+   createTaskForAction(store,id,row.conversation_id,payload,{now,nextAt:now+graceMs,sandboxReady:input.sandboxReady,workerReady:input.workerReady});
+   updateActionCard(store,id,taskMessage('starting',null,payload.action.title),'task_card',(store.db.prepare('SELECT task_id FROM chat_actions WHERE id=?').get(id) as {task_id:string|null}).task_id);
+   const created=store.db.prepare('SELECT task_id FROM chat_actions WHERE id=?').get(id) as {task_id:string|null}|undefined;
+   store.event(`chat:${row.conversation_id}`,'chat_action_confirmed',{actionId:id,taskId:created?.task_id??null,source:'queue'});return true;
+  }).immediate();if(result)changed++;
+ }
+ return changed;
+}
