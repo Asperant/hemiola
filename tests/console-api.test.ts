@@ -284,7 +284,7 @@ test('config freshness: with a live config path the panel re-reads quota policy;
  const q0=(await get(f.base,s,'/api/quota')).body;assert.equal(q0.stopPercent,5);
  writeFileSync(f.cfgPath,JSON.stringify({quotaStopPercent:12,schedulerMode:'adaptive'}));await new Promise(r=>setTimeout(r,2100));
  assert.equal((await get(f.base,s,'/api/quota')).body.stopPercent,12);
- const set=(await get(f.base,s,'/api/settings')).body;assert.equal(set.file.quotaStopPercent,12);assert.equal(set.configError,null);assert.equal(set.editable.schedulerMode,true);assert.equal(set.editable.adaptiveMaxAgents,true);assert.ok(set.editable.keys.includes('maxRetries'));assert.ok(!set.editable.keys.includes('sandboxMode'));
+ const set=(await get(f.base,s,'/api/settings')).body;assert.equal(set.file.quotaStopPercent,12);assert.equal(set.configError,null);assert.equal(set.editable.schedulerMode,true);assert.equal(set.editable.adaptiveMaxAgents,true);assert.ok(set.editable.keys.includes('maxRetries'));assert.ok(set.editable.keys.includes('sandboxMode'));assert.ok(set.editable.keys.includes('verification'));
  writeFileSync(f.cfgPath,'{ not json');await new Promise(r=>setTimeout(r,2100));
  const broken=(await get(f.base,s,'/api/settings')).body;assert.ok(broken.configError);assert.equal(broken.file.quotaStopPercent,5,'start-up copy');
 });

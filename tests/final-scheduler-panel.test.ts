@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
+import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {Store} from '../src/queue/task-store.js';
 import {schema} from '../config/schema.js';
@@ -77,10 +78,10 @@ test('E2 POST /api/scheduler: Origin, CSRF, content-type ve oturum korumaları d
 
 test('web config settings: scalar allowlist, schema validation, revision, CSRF, safe restart and worker verification',async t=>{
  const f=await setup(t);const settings=await (await f.get('/api/settings')).json() as any;
- assert.ok(settings.editable.keys.includes('maxRetries'));assert.ok(!settings.editable.keys.includes('sandboxMode'));
+ assert.ok(settings.editable.keys.includes('maxRetries'));assert.ok(settings.editable.keys.includes('sandboxMode'));assert.ok(settings.editable.keys.includes('modelTiers'));
  for(const k of ['adaptiveMaxPhases','quotaStopPercent','quotaRequireWeekly','quotaWeeklyStopPercent','requireKnownQuota','quotaEstimatePercent','quotaWeeklyEstimatePercent','quotaStaleMs','trustEstimatedCapabilities','processStopGraceMs'])assert.ok(settings.editable.keys.includes(k),k);
  assert.equal((await f.post('/api/settings/config',{key:'maxRetries',value:4,revision:0},{'x-csrf-token':'bad'})).status,403);
- for(const body of [{key:'sandboxMode',value:'off',revision:0},{key:'verification',value:[],revision:0},{key:'madeUp',value:1,revision:0},{key:'maxRetries',value:99,revision:0}])assert.equal((await f.post('/api/settings/config',body)).status,400,JSON.stringify(body));
+ for(const body of [{key:'sandboxMode',value:'unsafe',revision:0},{key:'verification',value:[{cmd:'',args:[]}],revision:0},{key:'madeUp',value:1,revision:0},{key:'maxRetries',value:99,revision:0}])assert.equal((await f.post('/api/settings/config',body)).status,400,JSON.stringify(body));
  const before=f.raw();const result=await f.post('/api/settings/config',{key:'maxRetries',value:4,revision:0});const j=await result.json() as any;
  assert.equal(result.status,200,JSON.stringify(j));assert.equal(j.applied,true);assert.equal(f.cfg().maxRetries,4);assert.equal(f.cfg().providerConcurrency,2);assert.equal(f.worker.pid,1001);assert.equal(f.calls(),1);assert.equal(f.backups().length,1);assert.notEqual(f.raw(),before);
  const hb=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.equal(hb.effective.maxRetries,4);assert.equal(j.revision,1);assert.ok(f.store.db.prepare("SELECT 1 FROM events WHERE task_id='settings' AND type='config_settings_changed'").get());
@@ -98,11 +99,50 @@ test('web settings persist quota, routing and optional phase controls into the w
  const hb2=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.equal(hb2.effective.adaptiveMaxPhases,null);
 });
 
-test('model capability override is typed, revisioned and verified by the restarted worker',async t=>{
+test('model capability override saves tier, effort capabilities and relative cost, then verifies the restarted worker',async t=>{
  const f=await setup(t);const result=await f.post('/api/settings/config',{key:'modelCapabilities',value:{'gpt-test':{tier:'strong',efforts:['low','high'],cost:2.5}},revision:0});const body=await result.json() as any;
- assert.equal(result.status,200,JSON.stringify(body));assert.equal(f.cfg().modelCapabilities['gpt-test'].tier,'strong');assert.equal(f.calls(),1);
+ assert.equal(result.status,200,JSON.stringify(body));assert.equal(f.cfg().modelCapabilities['gpt-test'].tier,'strong');assert.deepEqual(f.cfg().modelCapabilities['gpt-test'].efforts,['low','high']);assert.equal(f.calls(),1);
  const hb=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.deepEqual(hb.effective.modelCapabilities['gpt-test'],{tier:'strong',efforts:['low','high'],cost:2.5});
  for(const value of [[],{'bad/key':{tier:'strong'}},{'x':{tier:'invalid'}}])assert.equal((await f.post('/api/settings/config',{key:'modelCapabilities',value,revision:body.revision})).status,400);
+});
+
+test('all config schema fields have a panel save path and complex/security values validate and apply safely',async t=>{
+ const f=await setup(t,{config:{processContainment:'pidns'}});let revision=0;
+ const defaults=schema.parse({});const special:Record<string,unknown>={
+  providers:['codex'],providerPolicy:{codex:{enabled:false,maxConcurrency:3}},models:{codex:'supported'},
+  modelCapabilities:{supported:{tier:'strong',efforts:['low','high'],cost:2}},modelTiers:{supported:'economy'},providerInactivityMs:{claude:10000},
+  sandboxReadOnlyPaths:['/tmp/readonly'],verificationReadOnlyPaths:['/tmp/checks'],verification:[{cmd:'node',args:['--version']}],sandboxBwrapPath:'/usr/bin/../bin/bwrap',
+  processContainment:'pidns-required',sandboxMode:'enforce-readonly',verificationIsolation:'enforce',providerContract:'warn',resultContract:'on',
+  verificationRepairScope:'project',schedulerMode:'adaptive',adaptiveMaxAgents:4,nodeSizing:'off',adaptiveMaxPhases:6,
+ };
+ const enumChoices:Record<string,string[]>={schedulerMode:['batch','adaptive'],nodeSizing:['on','off'],verificationIsolation:['off','enforce'],verificationRepairScope:['planned','project'],sandboxMode:['off','enforce-readonly','enforce-agents'],processContainment:['off','pidns','pidns-required'],providerContract:['off','warn','enforce'],resultContract:['off','on']};
+ const candidates=(key:string,entry:any)=>{
+  if(Object.hasOwn(special,key))return [special[key]];
+  const current=(defaults as any)[key];if(typeof current==='boolean')return [!current];
+  if(typeof current==='number'){const step=Number.isInteger(current)?1:0.05;return [current+step,current-step,current/2].filter(Number.isFinite);}
+  if(typeof current==='string')return enumChoices[key]||[];
+  return [];
+ };
+ const keys=Object.keys(schema.shape).filter(k=>!['schedulerMode','adaptiveMaxAgents'].includes(k));
+ keys.sort((a,b)=>a==='processContainment'?-1:b==='processContainment'?1:a==='providerInactivityMs'?1:b==='providerInactivityMs'?-1:0);
+ for(const key of keys){let value:any;let valid=false;for(const candidate of candidates(key,(schema.shape as any)[key])){const parsed=(schema.shape as any)[key].safeParse(candidate);if(!parsed.success)continue;const whole=schema.safeParse({...defaults,...f.cfg(),[key]:candidate});if(!whole.success)continue;value=candidate;valid=true;break;}assert.ok(valid,`test value exists for ${key}`);
+  const r=await f.post('/api/settings/config',{key,value,revision});const body=await r.json() as any;assert.equal(r.status,200,`${key}: ${JSON.stringify(body)}`);revision=body.revision;
+  assert.deepEqual(f.cfg()[key]??null,value??null,`${key} is persisted`);
+  const effective=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8')).effective;if(Object.hasOwn(effective,key))assert.deepEqual(effective[key]??null,value??null,`${key} is applied to the worker`);else assert.equal(effective.effectiveHashes[key],createHash('sha256').update(JSON.stringify(value??null)).digest('hex'),`${key} is applied without copying sensitive details into the heartbeat`);
+ }
+ const scheduler=await f.post('/api/scheduler',{mode:'adaptive',adaptiveMaxAgents:4});assert.equal(scheduler.status,200,await scheduler.text());
+ const reads=await f.get('/api/settings');const snapshot=await reads.json() as any;assert.equal(snapshot.configError,null);assert.equal(Object.keys(schema.shape).length,76);assert.equal(snapshot.editable.keys.length,74);
+});
+
+test('safety settings can only be strengthened and invalid paths/commands are rejected before restart',async t=>{
+ const f=await setup(t);let r=await f.post('/api/settings/config',{key:'processContainment',value:'pidns-required',revision:0});assert.equal(r.status,200);
+ r=await f.post('/api/settings/config',{key:'sandboxMode',value:'enforce-agents',revision:1});assert.equal(r.status,200,await r.text());
+ r=await f.post('/api/settings/config',{key:'providerContract',value:'warn',revision:2});assert.equal(r.status,200);
+ r=await f.post('/api/settings/config',{key:'resultContract',value:'on',revision:3});assert.equal(r.status,200);
+ r=await f.post('/api/settings/config',{key:'verificationIsolation',value:'enforce',revision:4});assert.equal(r.status,200);
+ const revision=5;for(const [key,value] of [['processContainment','off'],['sandboxMode','off'],['providerContract','off'],['resultContract','off'],['verificationIsolation','off']] as const){r=await f.post('/api/settings/config',{key,value,revision});assert.equal(r.status,409,key);}
+ const before=f.raw();for(const [key,value] of [['sandboxReadOnlyPaths',['../secret']],['verificationReadOnlyPaths',['/tmp/../secret']],['verification',[{cmd:'node\0',args:[]}]],['sandboxBwrapPath','relative/bwrap']] as const){r=await f.post('/api/settings/config',{key,value,revision});assert.equal(r.status,400,key);assert.equal(f.raw(),before,key);}
+ assert.equal(f.calls(),5,'rejected values do not restart the worker');
 });
 
 test('provider policy controls persist enabled state and concurrency through the web settings route',async t=>{

@@ -1,10 +1,8 @@
-// Human-readable catalogue of every configuration key (71, kept in sync with config/schema.ts by a test).
-// kind: 'sys'    = changeable from the System page (guarded: idle + restart + verify + rollback)
-//       'file'   = read-only here; edit the config file (applies after a worker restart)
-//       'secure' = security-sensitive: NEVER offered for editing in this UI (weakening a protection is not a UI operation)
+// Each config schema field maps to one web control or the guarded scheduler screen.
+// Complex values use purpose-built forms; no raw config editor is exposed.
 // fmt: bool | int | pct | ratio | ms | mb | bytes | list | map | cap | text | enum:<NAME>
 export const GROUPS=[['general','Görünüm','Tema ve panel tercihleri'],['models','Modeller','Açık modeller ve yönlendirme tercihleri'],['scheduler','Çalışma kapasitesi','Eşzamanlı çalışma ve kaynak sınırları'],['providers','Sağlayıcılar','Sağlayıcı erişimi ve çağrı tercihleri'],['quota','Kota','Kota koruması ve tahminler'],['safety','Güvenlik','Koruma sınırları ve doğrulama'],['tasks','Görevler','Yeni görevlerin varsayılanları'],['taskPolicy','Görev sınırları','Planlama, onarım ve devam sınırları'],['updates','Güncellemeler','Otomatik güncelleme tercihleri'],['diagnostics','Tanılama','Servis ve ayar durumu'],['about','Hakkında','Sürüm bilgisi']];
-const E=(key,group,label,desc,effect,kind,fmt,adv='')=>({key,group,label,desc,effect,kind,fmt,adv});
+const E=(key,group,label,desc,effect,kind,fmt,adv='')=>({key,group,label,desc,effect,kind,fmt,adv,access:kind==='sys'?'scheduler':'settings'});
 export const CATALOG=[
  // scheduler & capacity
  E('schedulerMode','scheduler','Çalışma modu','Klasik (batch) veya olay güdümlü (adaptive) zamanlayıcı.','Uygulanınca worker yeniden başlar; çalışan görev olmamalı.','sys','enum:MODE_NAME','schedulerMode: batch | adaptive'),
@@ -52,18 +50,18 @@ export const CATALOG=[
  E('quotaRetries','quota','Kota okuma yeniden denemesi','Başarısız okumada deneme sayısı.','İç ayar.','file','int','quotaRetries'),
  E('quotaPostCallMinMs','quota','Çağrı sonrası en az bekleme','Çağrıdan sonra kota yeniden okunmadan önce.','İç ayar.','file','ms','quotaPostCallMinMs'),
  // safety
- E('sandboxMode','safety','Ajan dosya koruması','Ajanın görebildiği/yazabildiği yerleri sınırlar.','Gevşetmek arayüzden sunulmaz.','secure','enum:SANDBOX_MODE','sandboxMode: off | enforce-readonly | enforce-agents'),
- E('sandboxReadOnlyPaths','safety','Ek salt-okunur yollar','Sandbox’a eklenen salt-okunur yollar.','Güvenlik sınırı: arayüzden düzenlenmez.','secure','list','sandboxReadOnlyPaths'),
- E('sandboxBwrapPath','safety','Sandbox ikilisi','Güvenilir bubblewrap yolu.','Güvenlik sınırı: arayüzden düzenlenmez.','secure','text','sandboxBwrapPath'),
- E('processContainment','safety','Süreç ağacı denetimi','Ajan süreçlerinin kesin kapatılmasını ve doğrulanmasını sağlar.','Gevşetmek arayüzden sunulmaz.','secure','enum:CONTAINMENT_MODE','processContainment: off | pidns | pidns-required'),
+ E('sandboxMode','safety','Ajan dosya koruması','Ajanın görebildiği ve yazabildiği alanı belirler.','Panel bu korumayı yalnızca güçlendirebilir.','file','enum:SANDBOX_MODE','sandboxMode: off | enforce-readonly | enforce-agents'),
+ E('sandboxReadOnlyPaths','safety','Salt okunur yollar','Ajanın değiştiremeyeceği ek yollar.','Ek yolları gerektiğinde kaldırabilirsiniz.','file','list','sandboxReadOnlyPaths'),
+ E('sandboxBwrapPath','safety','Sandbox programı','Yalıtım için kullanılacak programın sistem yolu.','Mutlak yol olarak doğrulanır.','file','text','sandboxBwrapPath'),
+ E('processContainment','safety','Süreç kapatma güvenliği','Durdurulan çağrının alt süreçlerini de doğrulanmış biçimde kapatır.','Panel bu korumayı yalnızca güçlendirebilir.','file','enum:CONTAINMENT_MODE','processContainment: off | pidns | pidns-required'),
  E('processStopGraceMs','safety','Süreç kapatma beklemesi','Zorla kapatmadan önce ajanın normal çıkışı için beklenecek süre.','Süreç ağacı sınırları değişmez.','file','ms','processStopGraceMs'),
- E('verificationIsolation','safety','Testleri izole çalıştır','Orkestratörün doğrulama komutlarını korumalı ortamda çalıştırır.','Gevşetmek arayüzden sunulmaz.','secure','enum:ISOLATION_MODE','verificationIsolation: off | enforce'),
- E('verificationReadOnlyPaths','safety','Doğrulama salt-okunur yolları','Doğrulamada ek salt-okunur yollar.','Güvenlik sınırı: arayüzden düzenlenmez.','secure','list','verificationReadOnlyPaths'),
- E('verification','safety','Doğrulama komutları','Her görev sonunda çalıştırılan komutlar.','Keyfi komut yüzeyi: arayüzden düzenlenmez.','secure','list','verification: [{cmd,args}]'),
+ E('verificationIsolation','safety','Kontrolleri yalıt','Görev kontrollerini bubblewrap korumasında çalıştırır.','Panel yalıtımı yalnızca açabilir.','file','enum:ISOLATION_MODE','verificationIsolation: off | enforce'),
+ E('verificationReadOnlyPaths','safety','Kontrol sırasında salt okunur yollar','Kontrollerin değiştiremeyeceği ek yollar.','Yalnızca yol girdileri kabul edilir.','file','list','verificationReadOnlyPaths'),
+ E('verification','safety','Görev kontrolleri','Görev sonunda çalıştırılacak program ve argümanlar.','Komutlar kabukta değil, argümanları ayrıştırılmış olarak başlatılır.','file','list','verification: [{cmd,args}]'),
  E('verificationRepairScope','safety','Doğrulama onarım kapsamı','Doğrulama başarısızsa onarım yalnız planlanan dosyalarda mı, tüm projede mi yapılsın.','Kapsamı genişletmek riski artırır.','file','enum:REPAIR_SCOPE','verificationRepairScope: planned | project'),
  E('verificationTimeoutMs','safety','Doğrulama zaman aşımı','Doğrulama komutları için süre sınırı.','Aşılırsa “zaman aşımı” sayılır.','file','ms','verificationTimeoutMs'),
- E('providerContract','safety','Sağlayıcı kurallara uymalı','Sağlayıcı CLI’ının etkileşimsiz çalışma sözleşmesi.','Gevşetmek arayüzden sunulmaz.','secure','enum:CONTRACT_MODE','providerContract: off | warn | enforce'),
- E('resultContract','safety','Ajan “sana ihtiyacım var” diyebilir','Ajanın karar/bilgi isteğini açıkça bildirmesi.','Gevşetmek arayüzden sunulmaz.','secure','enum:CONTRACT_MODE','resultContract: off | on'),
+ E('providerContract','safety','Sağlayıcı çalışma kuralı','Sağlayıcının etkileşimsiz çalışma kurallarına uyumunu denetler.','Panel denetimi yalnızca sıkılaştırabilir.','file','enum:CONTRACT_MODE','providerContract: off | warn | enforce'),
+ E('resultContract','safety','Eksik bilgi bildirimi','Ajanın karar veya bilgi gerektiğinde bunu açıkça bildirmesini sağlar.','Panel bu kuralı yalnızca açabilir.','file','enum:CONTRACT_MODE','resultContract: off | on'),
  // task defaults
  E('maxRetries','tasks','Otomatik yeniden deneme','Başarısız görevi otomatik yeniden deneme sayısı.','Her deneme çağrı ve kota harcar.','file','int','maxRetries: 0–5'),
  E('taskMaxProviderCalls','tasks','Görev başına çağrı sınırı (global)','0 = sınır yok; görev politikası bunu yalnız sıkılaştırabilir.','Aşılırsa görev bütçe nedeniyle durur.','file','cap','taskMaxProviderCalls'),

@@ -4,6 +4,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {schema} from '../config/schema.js';
+import {PANEL_EDITABLE_KEYS,SCHEDULER_EDITABLE_KEYS} from '../src/panel/scheduler-admin.js';
 import {KNOWN_TYPES} from '../src/panel/event-catalog.js';
 
 const SOURCE=resolve(fileURLToPath(new URL('../..',import.meta.url)));
@@ -59,18 +60,21 @@ test('Turkish dictionaries are complete: every StopCode, every emitted event typ
  for(const st of ['READY','RUNNING','RECOVERING','PAUSED','COMPLETED','FAILED','CANCELLED','BLOCKED','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'])emitted.add(st);
  assert.ok(emitted.size>70);
  for(const ty of emitted){assert.ok(KNOWN_TYPES.includes(ty),'event type not in the server catalog: '+ty);assert.ok(i18n.EVENT_LABEL[ty],'event type without Turkish label: '+ty);}
- // config catalogue covers exactly the schema keys, each once, each with a label and a valid kind
+ // Every config field has a settings form or the guarded scheduler form; this is the coverage gate for schema growth.
  const keys=Object.keys((schema as any).shape);const cc=cat.CATALOG.map((e:any)=>e.key);
  assert.deepEqual([...cc].sort(),[...keys].sort(),'catalogue and config/schema.ts must list the same keys');assert.equal(new Set(cc).size,cc.length);
- for(const e of cat.CATALOG){assert.ok(e.label&&e.desc&&e.effect,e.key);assert.ok(['sys','file','secure'].includes(e.kind),e.key);assert.ok(cat.GROUPS.some((g:any)=>g[0]===e.group),e.key);}
- // security-sensitive keys are never offered for editing
- for(const k of ['sandboxMode','sandboxReadOnlyPaths','sandboxBwrapPath','processContainment','verificationIsolation','verificationReadOnlyPaths','verification','providerContract','resultContract'])assert.equal(cat.CATALOG.find((e:any)=>e.key===k).kind,'secure',k);
+ for(const e of cat.CATALOG){assert.ok(e.label&&e.desc&&e.effect,e.key);assert.ok(['sys','file'].includes(e.kind),e.key);assert.ok(['settings','scheduler'].includes(e.access),e.key);assert.ok(cat.GROUPS.some((g:any)=>g[0]===e.group),e.key);}
+ assert.deepEqual([...new Set([...PANEL_EDITABLE_KEYS,...SCHEDULER_EDITABLE_KEYS])].sort(),[...keys].sort(),'every schema field is writable through a web settings flow');
+ assert.deepEqual(cat.CATALOG.filter((e:any)=>e.access==='scheduler').map((e:any)=>e.key).sort(),[...SCHEDULER_EDITABLE_KEYS].sort());
+ for(const k of ['sandboxMode','sandboxReadOnlyPaths','sandboxBwrapPath','processContainment','verificationIsolation','verificationReadOnlyPaths','verification','providerContract','resultContract'])assert.ok(PANEL_EDITABLE_KEYS.has(k),`${k} has a validated web editor`);
  assert.deepEqual(cat.CATALOG.filter((e:any)=>e.kind==='sys').map((e:any)=>e.key).sort(),['adaptiveMaxAgents','schedulerMode']);
  const settingsUi=readFileSync(join(SOURCE,'src/panel/console/js/views/settings.js'),'utf8');
  for(const noisy of ['Web paneli','System sayfasından değiştirilebilir','Yapılandırma dosyasından (yeniden başlatma gerekir)','Boş bırakılacak RAM','worker etkin ayarlarını bildiriyor'])assert.ok(!settingsUi.includes(noisy),`Settings UI still contains: ${noisy}`);
  assert.match(settingsUi,/taskPolicy/,'advanced task policies have their own section');
  for(const act of ['provider-access-save','default-model-save','provider-inactivity-save'])assert.ok(settingsUi.includes(act),act);
  assert.match(settingsUi,/Sağlayıcı varsayılan modelleri/);assert.doesNotMatch(settingsUi,/actionsAllowed\(window\.innerWidth\)\.settings/,'settings controls remain available on mobile');
+ for(const k of ['modelTiers','modelCapabilities','providerPolicy','providerInactivityMs','verificationReadOnlyPaths','sandboxReadOnlyPaths','verification'])assert.ok(settingsUi.includes(k),`${k} has a form control`);
+ assert.match(settingsUi,/step:e\.key==='adaptiveAgentCpuCores'\?0\.05/,'fractional CPU estimates are editable');
  for(const key of ['quotaStopPercent','quotaRequireWeekly','requireKnownQuota','trustEstimatedCapabilities','processStopGraceMs','adaptiveMaxPhases'])assert.ok(settingsUi.includes(key)||cat.CATALOG.some((e:any)=>e.key===key),key);
 });
 

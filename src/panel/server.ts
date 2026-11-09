@@ -120,13 +120,14 @@ export function createPanel(opts:PanelOptions){
    if(path==='/api/scheduler'){const b=await body(req);return send(res,200,await admin.apply(b));}
    if(path==='/api/settings/config'){const b=await body(req);const result=await admin.applySetting(b);cfgCache.at=-1e15;return send(res,200,result);}
    if(path==='/api/settings/model-capability'){
-    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['model','tier','cost','revision'].includes(k))||typeof b.model!=='string'||b.model.length<1||b.model.length>120||!Number.isSafeInteger(b.revision)||b.revision<0||('tier'in b&&b.tier!==null&&!['economy','standard','strong'].includes(b.tier))||('cost'in b&&b.cost!==null&&(typeof b.cost!=='number'||!Number.isFinite(b.cost)||b.cost<=0||b.cost>1000)))throw new ControlError('Model seviyesi, göreli maliyet veya ayar revizyonu geçersiz.',400);
-    const catalog=await caps();if(!catalog.some(c=>c.models.includes(b.model)))throw new ControlError('Model kurulu CLI kataloğunda bulunmuyor.',409);
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['model','tier','cost','efforts','revision'].includes(k))||typeof b.model!=='string'||b.model.length<1||b.model.length>120||!Number.isSafeInteger(b.revision)||b.revision<0||('tier'in b&&b.tier!==null&&!['economy','standard','strong'].includes(b.tier))||('cost'in b&&b.cost!==null&&(typeof b.cost!=='number'||!Number.isFinite(b.cost)||b.cost<=0||b.cost>1000))||('efforts'in b&&b.efforts!==null&&(!Array.isArray(b.efforts)||b.efforts.length>5||b.efforts.some((e:unknown)=>!['low','medium','high','xhigh','max'].includes(String(e)))||new Set(b.efforts).size!==b.efforts.length)))throw new ControlError('Model seviyesi, çaba düzeyleri, göreli maliyet veya ayar revizyonu geçersiz.',400);
+    if(!/^[A-Za-z0-9._:-]{1,120}$/.test(b.model))throw new ControlError('Model kimliği geçersiz.',400);
     const current=fresh().value;const map={...current.modelCapabilities};const prev={...(map[b.model]??{})};
     if('tier'in b){if(b.tier===null)prev.tier=null;else prev.tier=b.tier;}
     if('cost'in b){if(b.cost===null)delete prev.cost;else prev.cost=b.cost;}
+    if('efforts'in b){if(b.efforts===null)delete prev.efforts;else prev.efforts=b.efforts;}
     if(Object.keys(prev).length)map[b.model]=prev;else delete map[b.model];
-    const result=await admin.applySetting({key:'modelCapabilities',value:map,revision:b.revision});cfgCache.at=-1e15;return send(res,200,{...result,model:b.model,tier:prev.tier??null,cost:prev.cost??null});
+    const result=await admin.applySetting({key:'modelCapabilities',value:map,revision:b.revision});cfgCache.at=-1e15;return send(res,200,{...result,model:b.model,tier:prev.tier??null,cost:prev.cost??null,efforts:prev.efforts??null});
    }
    if(path==='/api/settings/provider-policy'){
     const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['provider','enabled','maxConcurrency','revision'].includes(k))||!['claude','codex','antigravity'].includes(b.provider)||!Number.isSafeInteger(b.revision)||b.revision<0||('enabled'in b&&typeof b.enabled!=='boolean')||('maxConcurrency'in b&&b.maxConcurrency!==null&&(!Number.isInteger(b.maxConcurrency)||b.maxConcurrency<1||b.maxConcurrency>32))||(!('enabled'in b)&&!('maxConcurrency'in b)))throw new ControlError('Sağlayıcı politikası veya ayar revizyonu geçersiz.',400);

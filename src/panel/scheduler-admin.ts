@@ -1,7 +1,8 @@
-import {readFileSync,writeFileSync,renameSync,openSync,fsyncSync,closeSync,existsSync,mkdirSync,readdirSync,unlinkSync,appendFileSync,chmodSync} from 'node:fs';
-import {dirname,join} from 'node:path';
+import {readFileSync,writeFileSync,renameSync,openSync,fsyncSync,closeSync,existsSync,mkdirSync,readdirSync,unlinkSync,appendFileSync,chmodSync,accessSync,constants,realpathSync,statSync} from 'node:fs';
+import {basename,dirname,join} from 'node:path';
+import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
-import {schema} from '../../config/schema.js';
+import {agentSandboxProblem,schema} from '../../config/schema.js';
 import type {Config} from '../../config/schema.js';
 import type {Store} from '../queue/task-store.js';
 import {withMaintenance} from '../updates/maintenance.js';
@@ -30,10 +31,15 @@ const UNIT='ai-orchestrator.service';
 export const defaultRestart=()=>new Promise<void>((resolve,reject)=>{execFile('systemctl',['--user','restart',UNIT],{timeout:30000},err=>err?reject(new Error('systemctl restart başarısız: '+String(err.message).slice(0,200))):resolve());});
 const ACTIVE=['RUNNING','RECOVERING'];
 const FINISHED=['COMPLETED','FAILED','CANCELLED'];
-const PANEL_EDITABLE_KEYS=new Set([
+export const PANEL_EDITABLE_KEYS=new Set([
  'maxAgents','providerConcurrency','minFreeMemoryMb','agentMemoryMb','maxCpuRatio','adaptiveAgentCpuCores','adaptiveMaxNodes','adaptiveMaxExpansions','adaptiveMaxExpansionNodes','adaptiveStarvationMs','adaptiveOptimizePlan','adaptiveStrictPlan','nodeSizing','nodeFragmentMerge','pollMs','stopPollMs',
- 'adaptiveMaxPhases','providerWaitMs','adaptiveProviderCooldownMs','adaptiveProviderRecoveryMs','planningTimeoutMs','providerTimeoutMs','quotaStopPercent','quotaRequireWeekly','quotaWeeklyStopPercent','requireKnownQuota','quotaEstimatePercent','quotaWeeklyEstimatePercent','quotaStaleMs','quotaTtlMs','quotaMinReadMs','quotaRetries','quotaPostCallMinMs','trustEstimatedCapabilities','processStopGraceMs','modelCapabilities','providerPolicy','providers','models','providerInactivityMs','maxRetries','taskMaxProviderCalls','adaptiveTaskBudgetMs','adaptiveTaskTokenBudget','planningMaxAttempts','planRepairMax','planRefineMax','maxTaskResumes','nodeRepairRounds','repairWaveDepth','taskRepairRounds','maxNodeResumes','autoResumeInterrupted','writerNodeTimeoutMs','nodeTimeoutCeilingMs','nodeProgressQuietMs','planningStagedPromptChars','planningStagedFiles','fingerprintMaxBytes','fingerprintMaxFiles','verificationRepairScope','verificationTimeoutMs','updateIntervalMs','autoUpdate',
+ 'adaptiveMaxPhases','providerWaitMs','adaptiveProviderCooldownMs','adaptiveProviderRecoveryMs','planningTimeoutMs','providerTimeoutMs','quotaStopPercent','quotaRequireWeekly','quotaWeeklyStopPercent','requireKnownQuota','quotaEstimatePercent','quotaWeeklyEstimatePercent','quotaStaleMs','quotaTtlMs','quotaMinReadMs','quotaRetries','quotaPostCallMinMs','trustEstimatedCapabilities','processStopGraceMs','modelCapabilities','providerPolicy','providers','models','modelTiers','providerInactivityMs','maxRetries','taskMaxProviderCalls','adaptiveTaskBudgetMs','adaptiveTaskTokenBudget','planningMaxAttempts','planRepairMax','planRefineMax','maxTaskResumes','nodeRepairRounds','repairWaveDepth','taskRepairRounds','maxNodeResumes','autoResumeInterrupted','writerNodeTimeoutMs','nodeTimeoutCeilingMs','nodeProgressQuietMs','planningStagedPromptChars','planningStagedFiles','fingerprintMaxBytes','fingerprintMaxFiles','verificationRepairScope','verificationTimeoutMs','updateIntervalMs','autoUpdate',
+ 'verificationIsolation','verificationReadOnlyPaths','sandboxMode','sandboxReadOnlyPaths','resultContract','providerContract','providerInactivityMs','processContainment','sandboxBwrapPath','verification',
 ]);
+export const SCHEDULER_EDITABLE_KEYS=new Set(['schedulerMode','adaptiveMaxAgents']);
+const ARRAY_SETTING_KEYS=new Set(['providers','sandboxReadOnlyPaths','verificationReadOnlyPaths','verification']);
+const OBJECT_SETTING_KEYS=new Set(['modelCapabilities','providerPolicy','models','modelTiers','providerInactivityMs']);
+const STRENGTH={sandboxMode:{off:0,'enforce-readonly':1,'enforce-agents':2},processContainment:{off:0,pidns:1,'pidns-required':2},verificationIsolation:{off:0,enforce:1},providerContract:{off:0,warn:1,enforce:2},resultContract:{off:0,on:1}} as const;
 
 function readRaw(path:string):Record<string,unknown>{if(!existsSync(path))return {};const v=JSON.parse(readFileSync(path,'utf8'));if(!v||typeof v!=='object'||Array.isArray(v))throw new Error('config.json bir nesne değil');return v as Record<string,unknown>;}
 const settingsOf=(raw:Record<string,unknown>):SchedulerSettings=>{const c=schema.parse(raw);return {mode:c.schedulerMode,adaptiveMaxAgents:c.adaptiveMaxAgents??null};};
@@ -167,13 +173,23 @@ export function createSchedulerAdmin(deps:AdminDeps){
  async function applySetting(body:unknown){
   if(!body||typeof body!=='object'||Array.isArray(body))throw new ControlError('Geçersiz ayar isteği.',400);
   const b=body as Record<string,unknown>;
-  const mapValue=['modelCapabilities','providerPolicy','models','providerInactivityMs'].includes(String(b.key));const listValue=b.key==='providers';
-  if(Object.keys(b).some(k=>!['key','value','revision'].includes(k))||typeof b.key!=='string'||!PANEL_EDITABLE_KEYS.has(b.key)||!Number.isSafeInteger(b.revision)||Number(b.revision)<0||b.value===undefined||(b.value===null&&b.key!=='adaptiveMaxPhases')||typeof b.value==='object'&&b.value!==null&&(!mapValue&&!listValue||Array.isArray(b.value)&&!listValue)||mapValue&&(typeof b.value!=='object'||b.value===null||Array.isArray(b.value))||listValue&&(!Array.isArray(b.value)||b.value.some((p:unknown)=>!['claude','codex','antigravity'].includes(String(p)))||new Set(b.value).size!==b.value.length))throw new ControlError('Bu ayar web arayüzünden değiştirilemez veya istek biçimi geçersiz.',400);
-  if(mapValue&&(Object.keys(b.value as object).length>(b.key==='providerPolicy'||b.key==='models'||b.key==='providerInactivityMs'?3:2000)||JSON.stringify(b.value).length>128_000||Object.keys(b.value as object).some(k=>!/^[A-Za-z0-9._:-]{1,120}$/.test(k))))throw new ControlError('Ayar listesi sınırı aşıyor veya kimlik geçersiz.',400);
-  const key=b.key;let currentRaw:Record<string,unknown>;let current:Config;
+  const key=typeof b.key==='string'?b.key:'';const objectValue=OBJECT_SETTING_KEYS.has(key);const arrayValue=ARRAY_SETTING_KEYS.has(key);
+  if(Object.keys(b).some(k=>!['key','value','revision'].includes(k))||!PANEL_EDITABLE_KEYS.has(key)||!Number.isSafeInteger(b.revision)||Number(b.revision)<0||b.value===undefined||(b.value===null&&key!=='adaptiveMaxPhases')||typeof b.value==='object'&&b.value!==null&&(!objectValue&&!arrayValue)||objectValue&&(typeof b.value!=='object'||b.value===null||Array.isArray(b.value))||arrayValue&&!Array.isArray(b.value))throw new ControlError('Bu ayar web arayüzünden değiştirilemez veya istek biçimi geçersiz.',400);
+  if(objectValue&&(Object.keys(b.value as object).length>(key==='providerPolicy'||key==='models'||key==='providerInactivityMs'?3:2000)||JSON.stringify(b.value).length>128_000||Object.keys(b.value as object).some(k=>!/^[A-Za-z0-9._:-]{1,120}$/.test(k)))||arrayValue&&((b.value as unknown[]).length>1000||JSON.stringify(b.value).length>128_000))throw new ControlError('Ayar listesi sınırı aşıyor veya kimlik geçersiz.',400);
+  if(key==='providers'&&((b.value as unknown[]).some(p=>!['claude','codex','antigravity'].includes(String(p)))||new Set(b.value as unknown[]).size!==(b.value as unknown[]).length))throw new ControlError('Sağlayıcı listesi geçersiz.',400);
+  if((key==='sandboxReadOnlyPaths'||key==='verificationReadOnlyPaths')&&(b.value as unknown[]).some(p=>typeof p!=='string'||p.length>1024||p.includes('\0')||p.split(/[\\/]/).includes('..')))throw new ControlError('Yollar boş olmayan güvenli yol girdileri olmalıdır; üst dizine çıkış kullanılamaz.',400);
+  if(key==='verification'&&(b.value as unknown[]).some((v:any)=>!v||typeof v!=='object'||Array.isArray(v)||typeof v.cmd!=='string'||!v.cmd.trim()||v.cmd.length>200||/[\u0000-\u001f]/.test(v.cmd)||!Array.isArray(v.args)||v.args.length>100||v.args.some((a:unknown)=>typeof a!=='string'||a.length>2048||/[\u0000]/.test(a))))throw new ControlError('Kontrol komutları geçerli bir komut ve en çok 100 metin argümanı içermelidir.',400);
+  if(key==='sandboxBwrapPath'&&typeof b.value==='string'&&!/^\/[^\u0000-\u001f]{1,500}$/.test(b.value))throw new ControlError('Sandbox programı mutlak bir sistem yolu olmalıdır.',400);
+  let currentRaw:Record<string,unknown>;let current:Config;
   try{currentRaw=readRaw(deps.configPath);current=schema.parse(currentRaw);}catch(e:any){throw new ControlError('Mevcut yapılandırma okunamadı/geçersiz; değişiklik yapılmadı: '+String(e?.message||e).slice(0,200),409);}
   const nextRaw={...currentRaw};if(b.value===null)delete nextRaw[key];else nextRaw[key]=b.value;let next:Config;
   try{next=schema.parse(nextRaw);}catch(e:any){throw new ControlError('Yeni değer doğrulamadan geçmedi; değişiklik yapılmadı: '+String(e?.message||e).slice(0,240),400);}
+  if(key==='sandboxBwrapPath'){
+   try{const resolved=realpathSync(String(b.value));accessSync(resolved,constants.X_OK);const st=statSync(resolved);if(basename(resolved)!=='bwrap'||!st.isFile()||st.uid!==0||(st.mode&0o022)!==0)throw new Error('Bubblewrap programı root tarafından sahiplenilmeli ve grup/diğer kullanıcılarca yazılamamalı');}
+   catch(e:any){throw new ControlError('Sandbox programı çalıştırılabilir, mevcut ve sistem tarafından korunuyor olmalıdır: '+String(e?.message||e).slice(0,160),400);}
+  }
+  const strength=(STRENGTH as any)[key];if(strength&&strength[(current as any)[key]]!==undefined&&strength[(next as any)[key]]<strength[(current as any)[key]])throw new ControlError('Bu koruma ayarı panelden gevşetilemez. Daha güçlü bir seçenek belirleyin.',409,'security_setting_cannot_weaken');
+  const sandboxProblem=agentSandboxProblem(next);if(sandboxProblem)throw new ControlError(sandboxProblem,400);
   if(JSON.stringify((current as any)[key]??null)===JSON.stringify((next as any)[key]??null))return {applied:false,message:'Değişiklik yok: bu değer zaten kayıtlı.',key,value:(current as any)[key]??null,revision:store.settingsRevision()};
   const hb0=heartbeat();if(!hb0?.at||now()-hb0.at>=HEARTBEAT_STALE_MS)throw new ControlError('Worker yanıt vermiyor (nabız yok); ayar uygulanamaz.',409);
   return await lock(async()=>{
@@ -181,7 +197,7 @@ export function createSchedulerAdmin(deps:AdminDeps){
    const latestRaw=readRaw(deps.configPath);if(JSON.stringify(latestRaw)!==JSON.stringify(currentRaw))throw new ControlError('Yapılandırma dosyası dışarıdan değişti; listeyi yenileyip yeniden deneyin.',409,'settings_conflict');
    let blocked=blockers(store,false);if(blocked.blocked)throw new ControlError(blocked.reasons.join(' | '),409);
    const previousRaw=readFileSync(deps.configPath,'utf8');const oldPid=Number.isInteger(hb0.pid)?hb0.pid as number:null;const oldValue=(current as any)[key]??null;const bak=backup();
-   const waitForValue=async(expected:unknown,pid:number|null)=>{const end=now()+timeout;let last='nabız yok';while(now()<end){const hb=heartbeat();if(hb&&now()-hb.at<HEARTBEAT_STALE_MS&&(pid===null||hb.pid!==pid)){const got=hb.effective?.[key]??null;if(JSON.stringify(got)===JSON.stringify(expected??null))return;last=`worker ${key} değerini doğrulamadı`;}else last=hb?'eski worker nabzı':'nabız yok';await sleep(500);}throw new Error(`Worker yeni ${key} ayarını doğrulayamadı: ${last}`);};
+   const waitForValue=async(expected:unknown,pid:number|null)=>{const end=now()+timeout;let last='nabız yok';const expectedJson=JSON.stringify(expected??null);const expectedHash=createHash('sha256').update(expectedJson).digest('hex');while(now()<end){const hb=heartbeat();if(hb&&now()-hb.at<HEARTBEAT_STALE_MS&&(pid===null||hb.pid!==pid)){const present=!!hb.effective&&Object.hasOwn(hb.effective,key);const got=hb.effective?.[key]??null;const direct=present&&JSON.stringify(got)===expectedJson;const hashed=hb.effective?.effectiveHashes?.[key]===expectedHash;if(direct||hashed)return;last=`worker ${key} değerini doğrulamadı`;}else last=hb?'eski worker nabzı':'nabız yok';await sleep(500);}throw new Error(`Worker yeni ${key} ayarını doğrulayamadı: ${last}`);};
    const restore=async()=>{writeAtomic(deps.configPath,previousRaw);const pid=heartbeat()?.pid??null;await restart();await waitForValue(oldValue,pid);};
    try{
     writeAtomic(deps.configPath,JSON.stringify(nextRaw,null,2)+'\n');blocked=blockers(store,false);if(blocked.blocked)throw new Error('Yeniden başlatmadan hemen önce durum değişti: '+blocked.reasons.join(' | '));
