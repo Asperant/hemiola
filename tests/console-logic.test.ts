@@ -74,9 +74,14 @@ test('Turkish dictionaries are complete: every StopCode, every emitted event typ
  for(const act of ['provider-access-save','default-model-save','provider-inactivity-save'])assert.ok(settingsUi.includes(act),act);
  assert.match(settingsUi,/Sağlayıcı varsayılan modelleri/);assert.doesNotMatch(settingsUi,/actionsAllowed\(window\.innerWidth\)\.settings/,'settings controls remain available on mobile');
  for(const k of ['modelTiers','modelCapabilities','providerPolicy','providerInactivityMs','verificationReadOnlyPaths','sandboxReadOnlyPaths','verification'])assert.ok(settingsUi.includes(k),`${k} has a form control`);
+ const specialized=new Set(['providers','providerPolicy','models','modelCapabilities','modelTiers','providerInactivityMs']);
+ assert.deepEqual([...specialized].sort(),[...managedSettingsKeys(settingsUi)].sort(),'specialized schema fields are explicit and finite');
+ for(const route of ['/api/settings/provider-access','/api/settings/provider-policy','/api/settings/default-model','/api/settings/model-capability','/api/settings/provider-inactivity'])assert.ok(readFileSync(join(SOURCE,'src/panel/server.ts'),'utf8').includes(route),`${route} validates and persists its specialized form`);
  assert.match(settingsUi,/step:e\.key==='adaptiveAgentCpuCores'\?0\.05/,'fractional CPU estimates are editable');
  for(const key of ['quotaStopPercent','quotaRequireWeekly','requireKnownQuota','trustEstimatedCapabilities','processStopGraceMs','adaptiveMaxPhases'])assert.ok(settingsUi.includes(key)||cat.CATALOG.some((e:any)=>e.key===key),key);
 });
+
+function managedSettingsKeys(source:string){const match=/const managedProviderKeys=new Set\(\[([^\]]+)\]\)/.exec(source);assert.ok(match,'specialized settings key allowlist exists');return [...match[1]!.matchAll(/'([^']+)'/g)].map(m=>m[1]!);}
 
 test('design tokens meet WCAG AA contrast in light and dark themes',()=>{
  const css=readFileSync(join(SOURCE,'src/panel/console/css/tokens.css'),'utf8');

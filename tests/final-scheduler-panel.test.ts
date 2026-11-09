@@ -106,6 +106,16 @@ test('model capability override saves tier, effort capabilities and relative cos
  for(const value of [[],{'bad/key':{tier:'strong'}},{'x':{tier:'invalid'}}])assert.equal((await f.post('/api/settings/config',{key:'modelCapabilities',value,revision:body.revision})).status,400);
 });
 
+test('model capability form API reads, saves, removes and validates effort choices for catalogued and uncatalogued models',async t=>{
+ const f=await setup(t);const initial=await (await f.get('/api/settings')).json() as any;assert.deepEqual(initial.file.modelCapabilities,{});
+ let r=await f.post('/api/settings/model-capability',{model:'uncatalogued-model',tier:'strong',cost:2.5,efforts:['low','xhigh'],revision:0});let saved=await r.json() as any;
+ assert.equal(r.status,200,JSON.stringify(saved));assert.deepEqual(f.cfg().modelCapabilities['uncatalogued-model'],{tier:'strong',cost:2.5,efforts:['low','xhigh']});assert.deepEqual(saved.efforts,['low','xhigh']);
+ const reloaded=await (await f.get('/api/settings')).json() as any;assert.deepEqual(reloaded.file.modelCapabilities['uncatalogued-model'],{tier:'strong',cost:2.5,efforts:['low','xhigh']});
+ r=await f.post('/api/settings/model-capability',{model:'uncatalogued-model',efforts:['ultra'],revision:saved.revision});assert.equal(r.status,400);
+ r=await f.post('/api/settings/model-capability',{model:'uncatalogued-model',efforts:null,revision:saved.revision});saved=await r.json() as any;
+ assert.equal(r.status,200,JSON.stringify(saved));assert.equal('efforts'in f.cfg().modelCapabilities['uncatalogued-model'],false);
+});
+
 test('all config schema fields have a panel save path and complex/security values validate and apply safely',async t=>{
  const f=await setup(t,{config:{processContainment:'pidns'}});let revision=0;
  const defaults=schema.parse({});const special:Record<string,unknown>={
