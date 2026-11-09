@@ -74,6 +74,8 @@ test('Turkish dictionaries are complete: every StopCode, every emitted event typ
  for(const act of ['provider-access-save','default-model-save','provider-inactivity-save'])assert.ok(settingsUi.includes(act),act);
  assert.match(settingsUi,/Sağlayıcı varsayılan modelleri/);assert.doesNotMatch(settingsUi,/actionsAllowed\(window\.innerWidth\)\.settings/,'settings controls remain available on mobile');
  for(const k of ['modelTiers','modelCapabilities','providerPolicy','providerInactivityMs','verificationReadOnlyPaths','sandboxReadOnlyPaths','verification'])assert.ok(settingsUi.includes(k),`${k} has a form control`);
+ assert.match(settingsUi,/Bu kontroller her yeni görev sonunda çalışır/,'verification commands require explicit, understandable confirmation');
+ assert.match(settingsUi,/yalnızca güvendiğiniz programları ekleyin/i,'command execution trust is explained before saving');
  const specialized=new Set(['providers','providerPolicy','models','modelCapabilities','modelTiers','providerInactivityMs']);
  assert.deepEqual([...specialized].sort(),[...managedSettingsKeys(settingsUi)].sort(),'specialized schema fields are explicit and finite');
  for(const route of ['/api/settings/provider-access','/api/settings/provider-policy','/api/settings/default-model','/api/settings/model-capability','/api/settings/provider-inactivity'])assert.ok(readFileSync(join(SOURCE,'src/panel/server.ts'),'utf8').includes(route),`${route} validates and persists its specialized form`);
