@@ -47,6 +47,40 @@ export class ChatStore{
    return {turnId:id,messageId:Number(message.lastInsertRowid),status:'READY',duplicate:false};
   }).immediate();
  }
+ claimNext(instance:string,now=Date.now(),graceMs=0){
+  return this.db.transaction(()=>{
+   const row=this.db.prepare(`SELECT t.id,t.conversation_id,t.user_message_id,t.created_at,c.project_root,c.model_pref,m.content
+    FROM chat_turns t JOIN conversations c ON c.id=t.conversation_id JOIN messages m ON m.id=t.user_message_id
+    WHERE t.status='READY' AND t.cancel_requested=0 AND t.created_at<=? AND NOT EXISTS(SELECT 1 FROM chat_turns r WHERE r.conversation_id=t.conversation_id AND r.status='RUNNING')
+    ORDER BY t.created_at,t.id LIMIT 1`).get(now-Math.max(0,graceMs)) as any;
+   if(!row)return null;
+   if(Number(row.created_at)>now-Math.max(0,graceMs))return null;
+   const changed=this.db.prepare("UPDATE chat_turns SET status='RUNNING',instance=?,started_at=? WHERE id=? AND status='READY'").run(instance,now,row.id).changes;
+   return changed?{...row,model_pref:json(row.model_pref)}:null;
+  }).immediate();
+ }
+ recoverRunning(instance:string,now=Date.now()){
+  return this.db.prepare("UPDATE chat_turns SET status='INTERRUPTED',error_code='worker_restarted',error='The worker stopped before this reply completed.',finished_at=? WHERE status='RUNNING' AND (instance IS NULL OR instance<>?)").run(now,instance).changes;
+ }
+ deferTurn(turnId:string){
+  return this.db.prepare("UPDATE chat_turns SET status='READY',instance=NULL,started_at=NULL WHERE id=? AND status='RUNNING' AND cancel_requested=0").run(turnId).changes===1;
+ }
+ requestCancel(turnId:string,now=Date.now()){
+  return this.db.prepare("UPDATE chat_turns SET cancel_requested=1,status=CASE WHEN status='READY' THEN 'CANCELLED' ELSE status END,finished_at=CASE WHEN status='READY' THEN ? ELSE finished_at END WHERE id=? AND status IN ('READY','RUNNING')").run(now,turnId).changes===1;
+ }
+ finishTurn(turnId:string,result:{status:'DONE'|'FAILED'|'CANCELLED'|'INTERRUPTED';content?:string;meta?:Record<string,unknown>;errorCode?:string;error?:string;provider?:string;model?:string|null;effort?:string|null;callId?:string|null},now=Date.now()){
+  return this.db.transaction(()=>{
+   const turn=this.db.prepare('SELECT conversation_id,status,cancel_requested FROM chat_turns WHERE id=?').get(turnId) as any;
+   if(!turn||turn.status!=='RUNNING')return false;
+   const canceled=!!turn.cancel_requested;
+   let replyMessageId:number|null=null;
+   if(!canceled&&result.content!==undefined){const inserted=this.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,?,'assistant','text',?,?,?)").run(turn.conversation_id,turnId,result.content,JSON.stringify(result.meta??{}),now);replyMessageId=Number(inserted.lastInsertRowid);}
+   const status=canceled?'CANCELLED':result.status,errorCode=canceled?'cancelled':result.errorCode,error=canceled?'Reply cancelled.':result.error;
+   this.db.prepare('UPDATE chat_turns SET status=?,reply_message_id=?,error_code=?,error=?,provider=?,model=?,effort=?,call_id=?,finished_at=? WHERE id=? AND status=\'RUNNING\'').run(status,replyMessageId,errorCode??null,error??null,result.provider??null,result.model??null,result.effort??null,result.callId??null,now,turnId);
+   this.db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now,turn.conversation_id);
+   return true;
+  }).immediate();
+ }
  updateConversation(id:string,patch:{title?:string;modelPref?:ChatModel|null;archived?:boolean},now=Date.now()){
   const conversation=this.conversation(id);if(!conversation)return null;
   const title=patch.title===undefined?conversation.title:patch.title.trim();

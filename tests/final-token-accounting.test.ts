@@ -141,9 +141,11 @@ test('C5 batch ve adaptif aynı ledger yolunu kullanır: aynı kullanım nesnesi
  const u=normalizeUsage('codex',{tokensIn:2500,tokensOut:70,cachedTokens:2000,turns:1});
  const a=usageRecords('same','codex',4000,400,u);const b=usageRecords('same','codex',4000,400,JSON.parse(JSON.stringify(u)));
  assert.deepEqual(a,b);
- // both modes route every provider call through Coordinator.invoke → usageRecords/recordUsage/modelCallEvent (single code path)
+ // Task calls keep one shared invoke() ledger path; chat uses its separate task-id namespace and writes two outcome records.
  const src=readFileSync(new URL('../../src/coordinator.ts',import.meta.url),'utf8');
- assert.equal((src.match(/usageRecords\(callId,/g)||[]).length,3,'success, stopped and failed paths of invoke() are the only writers');
+ const taskInvoke=src.slice(src.indexOf('private async invoke('));
+ assert.equal((taskInvoke.match(/usageRecords\(callId,/g)||[]).length,3,'success, stopped and failed task paths stay centralized in invoke()');
+ assert.equal((src.match(/usageRecords\(callId,p,/g)||[]).length,2,'chat success and failure paths use the same usage ledger');
  void until;
 });
 

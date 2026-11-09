@@ -23,8 +23,10 @@ test('conversation API validates project roots, persists messages idempotently a
  const created=await call(api,'POST','/api/conversations',{projectRoot:root,title:'Login work',modelPref:{provider:'codex',model:'gpt-test',effort:'high'}});
  assert.equal(created.status,201);const id=(created.body as any).conversation.id;
  assert.equal((await call(api,'POST','/api/conversations',{modelPref:{provider:'claude',model:'closed'}})).status,409);
+ assert.equal((await call(api,'POST','/api/conversations',{modelPref:{provider:'codex',model:'gpt-test',effort:'ultra'}})).status,400);
  const key='22222222-2222-4222-8222-222222222222',message=await call(api,'POST',`/api/conversations/${id}/messages`,{content:'Explain login flow',turnId:key});
  assert.equal(message.status,202);assert.equal((message.body as any).status,'READY');
+ assert.equal((await call(api,'POST',`/api/chat/turns/${key}/cancel`)).status,202);
  const duplicate=await call(api,'POST',`/api/conversations/${id}/messages`,{content:'Explain login flow',turnId:key});assert.equal(duplicate.status,200);assert.equal((duplicate.body as any).duplicate,true);
  assert.equal((await call(api,'POST',`/api/conversations/${id}/messages`,{content:'   '})).status,400);
  const detail=await call(api,'GET',`/api/conversations/${id}`);assert.equal((detail.body as any).messages.length,1);

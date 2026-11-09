@@ -141,7 +141,7 @@ test('all config schema fields have a panel save path and complex/security value
   const effective=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8')).effective;if(Object.hasOwn(effective,key))assert.deepEqual(effective[key]??null,value??null,`${key} is applied to the worker`);else assert.equal(effective.effectiveHashes[key],createHash('sha256').update(JSON.stringify(value??null)).digest('hex'),`${key} is applied without copying sensitive details into the heartbeat`);
  }
  const scheduler=await f.post('/api/scheduler',{mode:'adaptive',adaptiveMaxAgents:4});assert.equal(scheduler.status,200,await scheduler.text());expected.schedulerMode='adaptive';expected.adaptiveMaxAgents=4;
- const reads=await f.get('/api/settings');const snapshot=await reads.json() as any;assert.equal(snapshot.configError,null);for(const [key,value] of Object.entries(expected))assert.deepEqual(snapshot.file[key]??null,value??null,`${key} reads back through the Settings API`);assert.equal(Object.keys(schema.shape).length,76);assert.equal(snapshot.editable.keys.length,74);
+ const reads=await f.get('/api/settings');const snapshot=await reads.json() as any;assert.equal(snapshot.configError,null);for(const [key,value] of Object.entries(expected))assert.deepEqual(snapshot.file[key]??null,value??null,`${key} reads back through the Settings API`);assert.equal(snapshot.editable.keys.length,Object.keys(schema.shape).length-2);
 });
 
 test('safety settings can only be strengthened and invalid paths/commands are rejected before restart',async t=>{

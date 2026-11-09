@@ -1,0 +1,100 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,mkdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import Database from 'better-sqlite3';
+import {Store} from '../src/queue/task-store.js';
+import {ChatStore} from '../src/chat/store.js';
+import {ChatRunner} from '../src/chat/runner.js';
+import {Coordinator} from '../src/coordinator.js';
+import {schema} from '../config/schema.js';
+import type {Capability} from '../src/claw/capability-check.js';
+import type {Snapshot} from '../src/quota/cclimits-adapter.js';
+import type {Invocation,Executor} from '../src/claw/claw-client.js';
+import {ProviderAborted} from '../src/claw/claw-client.js';
+
+function rig(t:any,opts:{sandboxMode?:'off'|'enforce-readonly';executor?:Executor;disabled?:boolean}={}){
+ const dir=mkdtempSync(join(tmpdir(),'chat-runner-test-')),cwd=join(dir,'project');mkdirSync(cwd);
+ const store=new Store(join(dir,'state.sqlite3'));t.after(()=>{try{store.close();}catch{}rmSync(dir,{recursive:true,force:true});});
+ const cap:Capability={provider:'codex',available:true,version:'test',fullAccess:true,health:'healthy',efforts:['low','medium'],models:['supported']};
+ const now=Date.now();const quota:Snapshot[]=['five_hour','seven_day'].map(window=>({provider:'codex',window,remaining:80,resetsAt:now+3600000,fetchedAt:now,freshness:'fresh',source:'observed'}));
+ const config=schema.parse({sandboxMode:opts.sandboxMode??'enforce-readonly',providerConcurrency:1,chatConcurrency:1,modelCapabilities:{supported:{tier:'standard',efforts:['low','medium']}},quotaPostCallMinMs:600000});
+ const coordinator=new Coordinator(store,config,[cap],dir,opts.executor,async()=>quota,()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}));
+ store.syncModelCatalog([{provider:'codex',model:'supported',supported:true}]);
+ if(opts.disabled)store.setModelEnabled('codex','supported',false);
+ const chat=new ChatStore(store.db),conversation=chat.createConversation({projectRoot:cwd});chat.savePreferences({graceSeconds:0},0);const turn=chat.sendMessage(conversation.id,'Explain this project',Date.now(),'11111111-1111-4111-8111-111111111111')!;
+ return {dir,cwd,store,chat,conversation,turn,coordinator,quota};
+}
+const wait=async(check:()=>boolean)=>{for(let i=0;i<100;i++){if(check())return;await new Promise(r=>setTimeout(r,10));}throw new Error('timed out waiting for chat worker');};
+
+test('chat runner invokes only in the enforced read-only path and persists reply metadata and quota usage',async t=>{
+ const invocations:Invocation[]=[];const executor:Executor=async input=>{invocations.push(input);return {text:'Read-only answer',usage:{input_tokens:12,output_tokens:5}};};
+ const f=rig(t,{executor});await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);runner.recover();void runner.start();
+ try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');}finally{await runner.stop();}
+ assert.equal(invocations.length,1);assert.equal(invocations[0]!.readOnly,true);assert.equal(invocations[0]!.model,'supported');
+ const detail=f.chat.detail(f.conversation.id)!;assert.equal(detail.messages.at(-1)?.content,'Read-only answer');assert.equal(detail.messages.at(-1)?.meta.provider,'codex');assert.equal(detail.messages.at(-1)?.meta.durationMs>0,true);
+ assert.equal((f.store.db.prepare("SELECT COUNT(*) n FROM usage_events WHERE task_id=?").get(`chat:${f.conversation.id}`) as any).n,2);
+ assert.equal((f.store.db.prepare('SELECT status FROM quota_reservations ORDER BY id DESC LIMIT 1').get() as any).status,'completed');
+});
+
+test('sandbox off never claims the READY turn or calls the executor',async t=>{
+ let calls=0;const f=rig(t,{sandboxMode:'off',executor:async()=>{calls++;return {text:'unsafe'};}});const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ await new Promise(r=>setTimeout(r,40));await runner.stop();
+ assert.equal(calls,0);assert.equal(f.chat.detail(f.conversation.id)?.turns[0]?.status,'READY');
+});
+
+test('disabled model is not invoked through automatic chat routing',async t=>{
+ let calls=0;const f=rig(t,{disabled:true,executor:async()=>{calls++;return {text:'must not run'};}});await f.coordinator.refreshQuota();
+ await assert.rejects(f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello'}),/No enabled provider\/model/);
+ assert.equal(calls,0);
+});
+
+test('running turns are interrupted on restart and are not replayed',t=>{
+ const f=rig(t);const claimed=f.chat.claimNext('old-instance',Date.now()+6000,0)!;assert.ok(claimed);assert.equal(f.chat.recoverRunning('new-instance'),1);
+ assert.equal(f.chat.detail(f.conversation.id)?.turns[0]?.status,'INTERRUPTED');assert.equal(f.chat.claimNext('new-instance',Date.now()+7000,0),null);
+});
+
+test('chat cancel marks READY turns cancelled without starting a provider',t=>{
+ const f=rig(t);assert.equal(f.chat.requestCancel(f.turn.turnId!),true);assert.equal(f.chat.detail(f.conversation.id)?.turns[0]?.status,'CANCELLED');
+});
+
+test('a cancellation racing with reply finalization cannot persist a DONE reply',t=>{
+ const f=rig(t);const claimed=f.chat.claimNext('worker',Date.now()+6000,0)!;assert.ok(claimed);
+ assert.equal(f.chat.requestCancel(f.turn.turnId!),true);
+ assert.equal(f.chat.finishTurn(f.turn.turnId!,{status:'DONE',content:'late reply'}),true);
+ assert.equal(f.chat.detail(f.conversation.id)?.turns[0]?.status,'CANCELLED');
+ assert.equal(f.chat.detail(f.conversation.id)?.messages.some(m=>m.content==='late reply'),false);
+});
+
+test('cancelling an active chat aborts its provider call and stores CANCELLED',async t=>{
+ let started=()=>{};const onStart=new Promise<void>(r=>started=r);const executor:Executor=input=>new Promise((_resolve,reject)=>{started();input.signal?.addEventListener('abort',()=>reject(new ProviderAborted(true,'SIGTERM',1,null)),{once:true});});
+ const f=rig(t,{executor});await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ try{await onStart;assert.equal(f.chat.requestCancel(f.turn.turnId!),true);await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='CANCELLED');}
+ finally{await runner.stop();}
+});
+
+test('deleting a conversation aborts its active provider call',async t=>{
+ let started=()=>{},aborted=()=>{};const onStart=new Promise<void>(r=>started=r),onAbort=new Promise<void>(r=>aborted=r);
+ const executor:Executor=input=>new Promise((_resolve,reject)=>{started();input.signal?.addEventListener('abort',()=>{aborted();reject(new ProviderAborted(true,'SIGTERM',1,null));},{once:true});});
+ const f=rig(t,{executor});await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ try{await onStart;assert.equal(f.chat.deleteConversation(f.conversation.id),true);await onAbort;await new Promise(r=>setTimeout(r,30));}
+ finally{await runner.stop();}
+ assert.equal(f.chat.detail(f.conversation.id),null);
+});
+
+test('an unavailable explicit model falls back to an enabled automatic model',async t=>{
+ const inputs:Invocation[]=[];const executor:Executor=async input=>{inputs.push(input);return {text:'automatic reply'};};
+ const f=rig(t,{executor});await f.coordinator.refreshQuota();const reply=await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello',pref:{provider:'claude',model:'closed',effort:'low'}});
+ assert.equal(reply.automaticFallback,true);assert.equal(reply.routed.provider,'codex');assert.equal(inputs.length,1);assert.ok(!['xhigh','max'].includes(inputs[0]!.effort||''));
+});
+
+test('chat has an independent slot while task capacity is full but respects the combined provider ceiling',async t=>{
+ let calls=0;const f=rig(t,{executor:async()=>{calls++;return {text:'chat answer'};}});await f.coordinator.refreshQuota();
+ (f.coordinator as any).providerActive.set('codex',1);
+ await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello'});
+ assert.equal(calls,1,'the task slot does not block a chat slot');
+ (f.coordinator as any).providerActive.set('codex',2);
+ await assert.rejects(f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello'}),/capacity is full/);
+ assert.equal(calls,1,'the combined provider ceiling is enforced');
+});

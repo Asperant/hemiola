@@ -51,7 +51,7 @@ add('recovery','warning','result_contract_invalid','node_repair_refused','checkp
 add('planning','info','planner_changed_project','final_reporter_changed_project');
 add('security','error','security_refused','scope_violation');
 add('system','info','tool_check');
-add('chat','info','chat_turn_started','chat_turn_finished','chat_action_decided','chat_action_confirmed','chat_action_dismissed','chat_summary_written','chat_session_reset');
+add('chat','info','chat_turn_started','chat_turn_finished','chat_action_parsed','chat_action_decided','chat_action_confirmed','chat_action_dismissed','chat_summary_written','chat_session_reset');
 add('chat','warning','chat_turn_interrupted','chat_action_malformed');
 add('chat','error','chat_turn_failed','chat_turn_cancelled');
 

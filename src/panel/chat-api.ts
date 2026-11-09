@@ -12,7 +12,7 @@ export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(m
  const data=new ChatStore(deps.store.db),now=deps.now??Date.now;
  const checkModel=(value:any):ChatModel|null=>{
   if(value===null)return null;
-  if(!object(value)||!strict(value,['provider','model','effort'])||typeof value.provider!=='string'||!['claude','codex','antigravity'].includes(value.provider)||typeof value.model!=='string'||!value.model||value.model.length>160||(value.effort!==undefined&&value.effort!==null&&(typeof value.effort!=='string'||!['low','medium','high','xhigh','max','ultra'].includes(value.effort))))throw new ControlError('Sohbet modeli geçersiz.',400);
+  if(!object(value)||!strict(value,['provider','model','effort'])||typeof value.provider!=='string'||!['claude','codex','antigravity'].includes(value.provider)||typeof value.model!=='string'||!value.model||value.model.length>160||(value.effort!==undefined&&value.effort!==null&&(typeof value.effort!=='string'||!['low','medium','high','xhigh','max'].includes(value.effort))))throw new ControlError('Sohbet modeli geçersiz.',400);
   const model={provider:value.provider,model:value.model,effort:value.effort??null};
   if(!deps.modelEnabled?.(model))throw new ControlError('Bu model kapalı veya desteklenmiyor.',409,'model_unavailable');
   return model;
@@ -70,6 +70,8 @@ export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(m
   }
   const deleteMatch=/^\/api\/conversations\/([^/]+)\/delete$/.exec(path);
   if(method==='POST'&&deleteMatch){const id=decodeId(deleteMatch[1]!);if(!data.deleteConversation(id))throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:{deleted:true}};}
+  const cancelMatch=/^\/api\/chat\/turns\/([^/]+)\/cancel$/.exec(path);
+  if(method==='POST'&&cancelMatch){const id=decodeId(cancelMatch[1]!);if(!data.requestCancel(id))throw new ControlError('Etkin sohbet turu bulunamadı.',404);return {status:202,body:{cancelRequested:true}};}
   const messageMatch=/^\/api\/conversations\/([^/]+)\/messages$/.exec(path);
   if(method==='POST'&&messageMatch){const id=decodeId(messageMatch[1]!),b=await readBody();
    if(!object(b)||!strict(b,['content','turnId','attachmentIds'])||typeof b.content!=='string'||b.content.trim().length<1||b.content.length>20_000)throw new ControlError('Mesaj 1–20.000 karakter olmalıdır.',400);

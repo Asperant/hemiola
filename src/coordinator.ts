@@ -17,7 +17,7 @@ import type {VerifySettings} from './execution/verify-sandbox.js';
 import {Memory} from './memory/memory.js';
 import {parsePlanDetailed,planningPrompt,type Plan} from './planner.js';
 import {readyNodes} from './scheduler.js';
-import {rankProviders,classifyError,nextQuotaCheck} from './router.js';
+import {rankProviders,classifyError,nextQuotaCheck,type RouteOptions} from './router.js';
 import {QuotaGuard,ALL_SCOPE,type QuotaScope} from './quota/quota-guard.js';
 import {classifyTask,requirements as requirementsOf,quotaWeight,type TaskProfile,type ModelOverride,type Tier,type Effort} from './selection.js';
 import {planParallelism,adaptiveCapacity,type ProviderLoad} from './parallelism.js';
@@ -50,6 +50,9 @@ import {canonicalClaim,claimsOverlap} from './adaptive/scopes.js';
 import {safeRelativePath,scopeViolationRecord,userDirtyOverwrite,type ScopeViolationRecord} from './adaptive/violations.js';
 export {safeRelativePath,scopeViolationRecord,type ScopeViolationRecord};
 export class Deferred extends Error{}
+export class ChatDeferred extends Error{}
+export class ChatUnavailable extends Error{constructor(public code:string,message:string){super(message);this.name='ChatUnavailable';}}
+export type ChatReply=Omit<Reply,'routed'>&{routed:{provider:Provider;model:string|null;effort:string|null};callId:string;durationMs:number;automaticFallback:boolean};
 /** Planning cannot be completed within the bounded attempt budget (or no unused provider/model/effort is left): the task is BLOCKED with the full attempt history; no execution DAG exists. */
 export class PlanningBlocked extends StopError{constructor(message:string,attempts:number){super(message,{code:'planning_budget_exhausted',retrySafe:true,reconcilable:null,userInputRequired:true,action:'No execution DAG was produced and no development agent ran. Narrow the request or fix the cause, then retry; the same provider/model/effort/prompt is never retried automatically.',details:{attempts}});this.name='PlanningBlocked';}}
 export type PlanAttempt={n:number;provider:string;model:string|null;effort:string|null;/** tier of the model used (absent in records written before the economic routing policy) */tier?:string|null;staged:boolean;callId:string;startedAt:number;endedAt:number|null;durationMs:number|null;outcome:'completed'|'timeout'|'failed'|'stopped'|'interrupted';errorClass?:string;error?:string};
@@ -100,7 +103,7 @@ export function compactChecks(results:any):any{
  return results.map((r:any)=>typeof r?.output==='string'?{...r,output:r.ok?r.output.slice(-400):r.output.slice(-4000),...(r.output.length>(r.ok?400:4000)?{outputTruncated:true}:{})}:r);
 }
 export class Coordinator {
- private locks:FileLocks;private pcap:ProviderCapacity;private snap:{r:Resources;at:number}|null=null;readonly startedAt=Date.now();private memory:Memory;private quota:Snapshot[]=[];private providerActive=new Map<Provider,number>();private guard:QuotaGuard;readonly instance=randomUUID();private quotaErrors=new Map<Provider,string>();private readState=new Map<Provider,{lastRead:number;blockedUntil:number;errorStreak:number;quotaAt:number;inflight:Promise<'ok'|'error'>|null}>();private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolInflight=new Map<string,Promise<ToolOutcome>>();private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
+ private locks:FileLocks;private pcap:ProviderCapacity;private snap:{r:Resources;at:number}|null=null;readonly startedAt=Date.now();private memory:Memory;private quota:Snapshot[]=[];private providerActive=new Map<Provider,number>();private chatProviderActive=new Map<Provider,number>();private chatActive=0;private guard:QuotaGuard;readonly instance=randomUUID();private quotaErrors=new Map<Provider,string>();private readState=new Map<Provider,{lastRead:number;blockedUntil:number;errorStreak:number;quotaAt:number;inflight:Promise<'ok'|'error'>|null}>();private lastPostRead=new Map<Provider,number>();ensure:(name:string,deps:Parameters<typeof ensureTool>[1])=>ReturnType<typeof ensureTool>=ensureTool;private toolInflight=new Map<string,Promise<ToolOutcome>>();private toolCache=new Map<string,ToolOutcome>();private toolCacheAt=new Map<string,number>();
  constructor(public store:Store,private config:Config,private caps:Capability[],private data:string,private executor:Executor=execute,private quotaReader:(providers:Provider[])=>Promise<Snapshot[]>=()=>readQuota(join(data,'..','unused')),private sampler:()=>Resources=sampleResources){const unsafe=watchdogContainmentProblem(config)??agentSandboxProblem(config);if(unsafe)throw new Error('Invalid configuration: '+unsafe);store.syncModelCatalog(caps.flatMap(c=>c.models.map(model=>({provider:c.provider,model,supported:c.provider!=='antigravity'||/^gemini-/i.test(model)}))));this.locks=new FileLocks(store,join(data,'locks'));this.memory=new Memory(store);this.pcap=new ProviderCapacity({now:()=>Date.now(),defaultCeiling:config.providerConcurrency,policy:p=>config.providerPolicy[p as Provider],userDisabled:p=>!!store.provider(p as Provider).disabledByUser,load:p=>store.provider(p as Provider).capacity,save:(p,st)=>{const cur=store.provider(p as Provider);if(JSON.stringify(cur.capacity)!==JSON.stringify(st))store.setProvider(p as Provider,{...cur,capacity:st});},tuning:{cooldownMs:config.adaptiveProviderCooldownMs,recoverAfterMs:config.adaptiveProviderRecoveryMs}});this.guard=new QuotaGuard({stopPercent:config.quotaStopPercent,staleMs:config.quotaStaleMs,requireKnown:config.requireKnownQuota,defaultEstimate:config.quotaEstimatePercent,requireWeekly:config.quotaRequireWeekly,weeklyStopPercent:config.quotaWeeklyStopPercent,weeklyEstimate:config.quotaWeeklyEstimatePercent},{open:r=>this.store.reservationOpen({instance:this.instance,...r}),close:(id,status)=>this.store.reservationClose(id,status)});}
  /** Effective task policy: the task's own policy (if any) clamped by the global configuration, resolved on every use so a configuration change applies to queued tasks. */
  policyOf(task:Pick<Task,'id'|'payload'>):EffectivePolicy{
@@ -217,6 +220,76 @@ export class Coordinator {
  /** Verified outcomes feed back into routing: per provider/model/task-kind pass counts (validated runs only). */
  private recordRoutingHistory(taskId:string,ok:boolean){for(const n of this.store.nodes(taskId)){if(!n.provider||!n.routing)continue;const st=this.store.provider(n.provider);const key=(n.model||'')+'|'+n.routing.kind;const h=st.routing?.[key]||{n:0,ok:0};this.store.setProvider(n.provider,{...st,routing:{...(st.routing||{}),[key]:{n:h.n+1,ok:h.ok+(ok?1:0)}}});}}
  private state(p:Provider){return this.store.provider(p);}
+ private routeOptions(role:RouteOptions['role'],profile:TaskProfile,extra:Partial<RouteOptions>={}):RouteOptions{
+  const disabled=[...new Set([...this.store.disabledProviderKeys(),...this.caps.filter(c=>!this.config.providers.includes(c.provider)||this.config.providerPolicy[c.provider]?.enabled===false).map(c=>c.provider)])];
+  return {role,profile,qualityMode:this.store.routingPreference(),roleModelPreferences:role==='chat'?{}:this.store.roleModelPreferences() as any,
+   disabledProviders:disabled,disabledModels:this.store.disabledModelKeys(),modelEfforts:this.store.modelEffortMap(),quotaGuard:this.guard,
+   weight:quotaWeight(profile),pinned:this.config.models,overrides:this.overrides(),trustEstimated:this.config.trustEstimatedCapabilities,penalizeOverQualified:true,
+   history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],
+   incompatible:(p,m)=>this.compatBlock(p as Provider,m),effortRequired:(p,m)=>this.compat(p as Provider,m)?.kind==='effort-required',
+   active:p=>(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0),success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;},...extra};
+ }
+ async invokeChat(i:{conversationId:string;turnId:string;cwd:string;prompt:string;pref?:{provider:string;model:string;effort?:string|null}|null;sessionId?:string;scratchDir?:string;signal?:AbortSignal}):Promise<ChatReply>{
+  if(this.stopping)throw new ChatDeferred('worker stopping');
+  if(this.config.sandboxMode==='off')throw new ChatUnavailable('sandbox_required','Read-only chat requires an enforced sandbox.');
+  if(i.signal?.aborted)throw new ProviderAborted(true,null,0,null);
+  if(this.chatActive>=this.chatConcurrency)throw new ChatDeferred('chat capacity is full');
+  const profile:TaskProfile={kind:'research',complexity:1,reasons:['read-only conversation'],source:'heuristic'};
+  const configDisabled=this.caps.filter(c=>!this.config.providers.includes(c.provider)||this.config.providerPolicy[c.provider]?.enabled===false).map(c=>c.provider);
+  const pool=this.caps.filter(c=>this.config.providers.includes(c.provider));
+  const common=this.routeOptions('chat',profile,{model:i.pref?.model,effort:i.pref?.effort??'low',disabledProviders:[...new Set([...this.store.disabledProviderKeys(),...configDisabled])],active:p=>(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0)});
+  const preferredResult=rankProviders(pool,this.quota,p=>this.state(p),common);
+  const preferred=preferredResult.ranked;
+  const auto=this.routeOptions('chat',profile,{effort:'low',disabledProviders:[...new Set([...this.store.disabledProviderKeys(),...configDisabled])],active:p=>(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0)});
+  const automaticResult=rankProviders(pool,this.quota,p=>this.state(p),auto);
+  const automatic=automaticResult.ranked;
+  const preferredChoice=i.pref?preferred.find(c=>c.provider===i.pref!.provider&&c.model===i.pref!.model&&(!i.pref!.effort||c.effort===i.pref!.effort)):undefined;
+  const ranked=preferredChoice?[preferredChoice,...automatic.filter(c=>!(c.provider===preferredChoice.provider&&c.model===preferredChoice.model))]:automatic;
+  let attempted=0,hadCapacity=false,quotaDenied=false;const failures:string[]=[];
+  if(!ranked.length){const rejected=[...preferredResult.rejected,...automaticResult.rejected];const quotaDenied=rejected.some(r=>['blocked','unknown','stale','error','rate_limited'].includes(r.state));throw new ChatUnavailable(quotaDenied?'quota':'no_provider',quotaDenied?'Provider quota is currently unavailable or at its stop limit.':'No enabled provider/model is currently eligible for read-only chat.');}
+  for(const choice of ranked){
+   const p=choice.provider;
+   const totalActive=(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0);
+   const ceiling=this.combinedProviderLimit(p);
+   if(totalActive>=ceiling||this.chatActive>=this.chatConcurrency){hadCapacity=true;continue;}
+   const callId=`chat:${i.conversationId}:${randomUUID()}`,taskId=`chat:${i.conversationId}`;
+   const reservation=this.guard.reserve(p,this.quota,Date.now(),quotaWeight(profile),choice.scope,taskId);
+   if(reservation.id===null){quotaDenied=true;continue;}
+   const startedAt=Date.now(),timeoutMs=this.config.chatTimeoutMs;
+   const ac=new AbortController();
+   const onAbort=()=>ac.abort();i.signal?.addEventListener('abort',onAbort,{once:true});
+   const active:ActiveCall={callId,taskId,node:'chat',role:'chat',provider:p,model:choice.model||null,effort:choice.effort||null,attempt:1,staged:false,startedAt,deadlineAt:startedAt+timeoutMs,timeoutMs,pid:null,ac,stop:null};
+   this.calls.set(callId,active);this.chatActive++;this.chatProviderActive.set(p,(this.chatProviderActive.get(p)||0)+1);this.startStopWatch();
+   let completed=false,dispatched=false;
+   try{
+    if(this.stopping||i.signal?.aborted)throw new ProviderAborted(true,null,0,null);
+    dispatched=true;
+    const result=await this.executor({id:callId,provider:p,cwd:i.cwd,prompt:i.prompt,model:choice.model,effort:choice.effort,sessionId:i.sessionId,scratchDir:i.scratchDir,signal:ac.signal,readOnly:true,timeout:timeoutMs,inactivityMs:this.config.providerInactivityMs[p]??0,hooks:{onSpawn:pid=>{active.pid=pid;},onTerminate:({signal})=>{if(active.stop)active.stop.termination=signal==='SIGTERM'?'sigterm':'sigkill';}}});
+    const records=usageRecords(callId,p,i.prompt.length,result.text.length,result.usage);recordUsage(this.store.db,taskId,records);this.guard.finish(reservation.id,Date.now(),'completed');completed=true;
+    if(this.adaptive)this.pcap.onSuccess(p);
+    this.store.setProvider(p,{...this.state(p),healthy:true,blockedUntil:0,failures:0,successes:(this.state(p).successes||0)+1,total:(this.state(p).total||0)+1});
+    return {...result,routed:{provider:p,model:choice.model||null,effort:choice.effort||null},callId,durationMs:Date.now()-startedAt,automaticFallback:!!i.pref&&(p!==i.pref.provider||choice.model!==i.pref.model)||attempted>0};
+   }catch(e:any){
+    const error=redact(String(e?.message||e)).slice(0,500);let kind=classifyError(error);const providerFailure=classifyProviderFailure(error);if(kind==='permanent'&&looksLikeAuth([error]))kind='auth';if(providerFailure==='no_subscription')kind='auth';failures.push(kind);
+    if(e instanceof ProviderAborted&&!dispatched){this.guard.release(reservation.id,'cancelled');completed=true;throw e;}
+    if(e instanceof SandboxError&&!active.pid){this.guard.release(reservation.id,'cancelled');completed=true;throw new ChatUnavailable('security_refused','Required read-only sandbox enforcement refused this provider call.');}
+    const usage=usageRecords(callId,p,i.prompt.length,0,e?.usage?.partial?{...e.usage,source:'reported'}:undefined);recordUsage(this.store.db,taskId,usage);
+    this.guard.finish(reservation.id,Date.now(),'failed');completed=true;
+    if(e instanceof ProviderAborted)throw e;
+    if(e instanceof SandboxError)throw new ChatUnavailable('security_refused','Required read-only sandbox enforcement refused this provider call.');
+    const previous=this.state(p);const blockedUntil=Date.now()+(kind==='quota'?60000:kind==='auth'?300000:15000);
+    if(this.adaptive)this.pcap.onFailure(p,providerFailure);
+    this.store.setProvider(p,{...previous,healthy:false,blockedUntil,failures:(previous.failures||0)+1,total:(previous.total||0)+1,lastError:kind});
+    attempted++;
+   }finally{
+    i.signal?.removeEventListener('abort',onAbort);this.calls.delete(callId);this.chatActive=Math.max(0,this.chatActive-1);this.chatProviderActive.set(p,Math.max(0,(this.chatProviderActive.get(p)||1)-1));if(!completed)this.guard.release(reservation.id,'cancelled');
+   }
+  }
+  if(!attempted&&hadCapacity)throw new ChatDeferred('provider capacity is full');
+  if(quotaDenied||failures.length&&failures.every(x=>x==='quota'))throw new ChatUnavailable('quota','Provider quota is currently unavailable or at its stop limit.');
+  if(failures.length&&failures.every(x=>x==='auth'))throw new ChatUnavailable('auth_required','All eligible providers require a valid login or subscription.');
+  throw new ChatUnavailable('providers_failed','All eligible providers failed for this reply.');
+ }
  private profileFor(task:Task,node:any|undefined,role:'plan'|'final'|'node'):TaskProfile{
   const base=classifyTask(task.prompt,{});
   // Roles do not inherit the strength the request as a whole seems to need: planning and the final answer are one notch easier than doing the work, and a node is judged by its own goal.
@@ -324,10 +397,12 @@ export class Coordinator {
   return {...plan,nodes:report.nodes as typeof plan.nodes};
  }
  get adaptive(){return this.config.schedulerMode==='adaptive';}
+ get chatConcurrency(){const pref=this.store.db.prepare('SELECT payload FROM chat_preferences WHERE id=1').get() as {payload:string}|undefined;try{const value=JSON.parse(pref?.payload||'{}').chatConcurrency;return Number.isInteger(value)&&value>=1&&value<=2?value:this.config.chatConcurrency;}catch{return this.config.chatConcurrency;}}
+ get chatEnabled(){return !this.stopping&&this.config.sandboxMode!=='off';}
  /** Calls in flight (cancellation + heartbeat); the stop watcher runs only while this is non-empty. */
  private calls=new Map<string,ActiveCall>();private stopTimer:NodeJS.Timeout|null=null;private stopping=false;
  /** Published in the heartbeat: what this worker is doing now. No secrets, no prompt/session content. */
- activitySnapshot(){return {at:Date.now(),stopping:this.stopping,calls:[...this.calls.values()].map(({ac,...c})=>({...c}))};}
+ activitySnapshot(){return {at:Date.now(),stopping:this.stopping,chat:{active:this.chatActive,limit:this.chatConcurrency,enabled:this.chatEnabled},calls:[...this.calls.values()].map(({ac,...c})=>({...c}))};}
  /** The worker is shutting down (SIGTERM): no new provider call starts and in-flight calls are terminated in a controlled way, so systemd never has to kill a half-finished call. */
  shutdown(){this.stopping=true;for(const c of this.calls.values()){if(!c.stop)c.stop={action:'pause',requestedAt:Date.now(),dispatchedAt:Date.now(),termination:'pending'};try{this.store.event(c.taskId,'control_signal_dispatched',{callId:c.callId,action:'worker_shutdown',provider:c.provider,model:c.model,node:c.node,pid:c.pid});}catch{/* closing */}c.ac.abort();}}
  get isStopping(){return this.stopping;}
@@ -400,6 +475,7 @@ export class Coordinator {
  private pressure():number{return this.pressureInfo().factor;}
  /** Concurrent calls a provider may have now. Batch mode: the global providerConcurrency, exactly as before. Adaptive mode: the provider's own dynamic limit. */
  providerLimit(p:Provider):number{return this.adaptive?this.pcap.limit(p,this.pressure()):this.config.providerConcurrency;}
+ private combinedProviderLimit(p:Provider){return Math.min(this.providerLimit(p)+this.chatConcurrency,this.config.providerPolicy[p]?.maxConcurrency??Number.POSITIVE_INFINITY);}
  /**
   * What this worker is ACTUALLY running with, for the heartbeat/panel: mode and operator cap loaded at start, and (adaptive) the capacity the scheduler
   * would grant a task with plenty of ready work right now, with every factor behind it. Read-only; one timestamped resource snapshot.
@@ -491,10 +567,10 @@ export class Coordinator {
    const early=budget.check(role);if(early)throw new BudgetBlocked(early);// hard limits are checked before routing, quota reservation and dispatch
    if(planningCall&&this.planningState(task).attempts.length>=pol.budget.planningAttempts)throw this.planningBreaker(task,`the planning attempt budget (${pol.budget.planningAttempts}) is used up`);
    const esc=planningCall?this.planningEscalation(task,this.profileFor(task,node,role)):{profile,ceiling:undefined};profile=esc.profile;weight=quotaWeight(profile);
-   const pool=capsT.filter(c=>(this.providerActive.get(c.provider)||0)<this.providerLimit(c.provider));
+   const pool=capsT.filter(c=>(this.providerActive.get(c.provider)||0)<this.providerLimit(c.provider)&&(this.providerActive.get(c.provider)||0)+(this.chatProviderActive.get(c.provider)||0)<this.combinedProviderLimit(c.provider));
    const configDisabled=this.caps.filter(c=>!this.config.providers.includes(c.provider)||this.config.providerPolicy[c.provider]?.enabled===false).map(c=>c.provider);
    const qualityMode=this.store.routingPreference();
-   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),{effort:node?.effort,role,qualityMode,roleModelPreferences:this.store.roleModelPreferences() as any,exclude,disabledProviders:[...new Set([...this.store.disabledProviderKeys(),...configDisabled])],disabledModels:this.store.disabledModelKeys(),modelEfforts:this.store.modelEffortMap(),quotaGuard:this.guard,profile,weight,pinned:this.config.models,overrides:this.overrides(),trustEstimated:this.config.trustEstimatedCapabilities,penalizeOverQualified:true,ceiling:esc.ceiling,history:(p,m,k)=>this.state(p as Provider).routing?.[m+'|'+k],noEffort:(p,m)=>!!this.state(p as Provider).noEffort?.[m],incompatible:(p,m)=>this.compatBlock(p as Provider,m),avoid:(p,m,e)=>planningCall?this.planAvoid(task,p,m,e):null,effortRequired:(p,m)=>this.compat(p as Provider,m)?.kind==='effort-required',active:p=>this.providerActive.get(p)||0,success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;}});
+   const {ranked,rejected}=rankProviders(pool,this.quota,p=>this.state(p),this.routeOptions(role,profile,{effort:node?.effort,exclude,ceiling:esc.ceiling,avoid:(p,m,e)=>planningCall?this.planAvoid(task,p,m,e):null}));
    const requestedRoleModel=this.store.roleModelPreferences()[role];const roleModelEligible=!!requestedRoleModel&&ranked.some(r=>r.provider===requestedRoleModel.provider&&r.model===requestedRoleModel.model&&(!requestedRoleModel.effort||r.effort===requestedRoleModel.effort));
    if(requestedRoleModel&&!roleModelEligible){const reason=this.config.models[requestedRoleModel.provider]?'system-pinned model has priority':this.store.disabledProviderKeys().includes(requestedRoleModel.provider)||configDisabled.includes(requestedRoleModel.provider as Provider)?rejected.find(r=>r.provider===requestedRoleModel.provider)?.reason||'provider is disabled':this.store.disabledModelKeys().includes(`${requestedRoleModel.provider}:${requestedRoleModel.model}`)?'preferred model is disabled':rejected.find(r=>r.provider===requestedRoleModel.provider)?.reason||'preferred model or effort did not pass capability or quota checks';this.store.event(task.id,'role_model_preference_skipped',{node:node?.key||'leader',role,...requestedRoleModel,reason});}
    // Final output belongs to the leader: the leader's provider is honoured when it can run; any switch is recorded.
