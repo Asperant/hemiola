@@ -2,13 +2,15 @@ import {readdirSync,readFileSync} from 'node:fs';
 import {availableParallelism,loadavg} from 'node:os';
 
 const mib=1024*1024,gib=1024*mib;
+const browserProcess=/^(.*chrome.*|chromium|firefox.*|msedge.*|microsoft-edge.*|playwright.*|webkit.*|Web Content|Isolated Web Co)$/i;
 
-export function browserCapacityDecision({availableMemoryBytes,freeSwapBytes,load1,cpuCount,existingBrowserProcesses}){
+export function browserCapacityDecision({availableMemoryBytes,freeSwapBytes,load1,cpuCount,existingBrowserProcesses,memoryPressureFullAvg10=0}){
  const reasons=[];
- if(availableMemoryBytes<4*gib)reasons.push('at least 4 GiB of available memory is required');
+ if(availableMemoryBytes<6*gib)reasons.push('at least 6 GiB of available memory is required');
  if(freeSwapBytes<gib)reasons.push('at least 1 GiB of free swap is required');
- if(load1>=Math.max(1,cpuCount/2))reasons.push('system load is too high for a browser run');
- if(existingBrowserProcesses.length)reasons.push('another Chromium process is already running');
+ if(load1>=Math.max(1,cpuCount/4))reasons.push('system load is too high for a browser run');
+ if(memoryPressureFullAvg10>1)reasons.push('memory pressure is elevated');
+ if(existingBrowserProcesses.length)reasons.push('another graphical browser is already running');
  return {safe:reasons.length===0,reasons};
 }
 
@@ -20,11 +22,13 @@ export function readBrowserCapacity(){
   if(!entry.isDirectory()||!/^\d+$/.test(entry.name))continue;
   try{
    const name=readFileSync(`/proc/${entry.name}/comm`,'utf8').trim();
-   if(/^(chromium|chrome|google-chrome)$/i.test(name))existingBrowserProcesses.push(`${name} (pid ${entry.name})`);
-  }catch{/* process exited or is not readable */}
+   if(browserProcess.test(name))existingBrowserProcesses.push(`${name} (pid ${entry.name})`);
+  }catch(error){if(error.code!=='ENOENT'&&error.code!=='ESRCH')existingBrowserProcesses.push(`unreadable process (pid ${entry.name})`);}
  }
+ let memoryPressureFullAvg10=Infinity;
+ try{memoryPressureFullAvg10=Number(readFileSync('/proc/pressure/memory','utf8').match(/^full .*?avg10=(\d+(?:\.\d+)?)/m)?.[1]??Infinity);}catch{/* fail closed */}
  const cpuCount=availableParallelism();
- return {availableMemoryBytes:value('MemAvailable'),freeSwapBytes:value('SwapFree'),load1:loadavg()[0],cpuCount,existingBrowserProcesses};
+ return {availableMemoryBytes:value('MemAvailable'),freeSwapBytes:value('SwapFree'),load1:loadavg()[0],cpuCount,existingBrowserProcesses,memoryPressureFullAvg10};
 }
 
 export function assertBrowserCapacity(snapshot=readBrowserCapacity()){

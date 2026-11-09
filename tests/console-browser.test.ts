@@ -43,7 +43,7 @@ test('every route renders without console errors, CSP violations or failed reque
   const {f,page,errors,close}=await open(t,{tasks:['completed','parallel','budget','refused','withheld','cleanup','hostile'],sandboxProbe:true},{scheme});
   const ids=f.seeded.ids;
   const routes=['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.completed+'/files','#/tasks/'+ids.completed+'/verification','#/tasks/'+ids.completed+'/security','#/tasks/'+ids.completed+'/usage','#/tasks/'+ids.completed+'/events','#/tasks/'+ids.completed+'/result',
-  '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory','#/settings','#/settings/models','#/settings/scheduler','#/settings/safety','#/settings/diagnostics','#/settings/about'];
+  '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory','#/settings','#/settings/models','#/settings/scheduler','#/settings/providers','#/settings/quota','#/settings/safety','#/settings/tasks','#/settings/taskPolicy','#/settings/updates','#/settings/diagnostics','#/settings/about'];
   for(const h of routes){await go(page,f.base,h);const body=await text(page);assert.ok(body.trim().length>40,`${scheme} ${h}: empty page`);assert.ok(!/Bu bölüm yüklenemedi|Görünüm çizilemedi/.test(body),`${scheme} ${h}: error box on a healthy fixture`);assert.ok(!/\[object |undefined|NaN/.test(body),`${scheme} ${h}: leaked JS value in the page text`);}
   assert.deepEqual(errors,[],scheme+': '+errors.join('\n'));
   await close();
@@ -184,7 +184,7 @@ test('no page-level horizontal overflow on key pages at 1920, 1440, 1024 and 390
  for(const [w,h] of sizes){
   const {page,f,close}=await open(t,{tasks:['completed','parallel','budget','cleanup','large','hostile']},{w,h});
   const ids=f.seeded.ids;
-  for(const hh of ['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.cleanup,'#/tasks/'+ids.large+'/dag','#/runs','#/providers/codex','#/system','#/security','#/events','#/projects','#/settings/safety','#/settings/models']){
+  for(const hh of ['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.cleanup,'#/tasks/'+ids.large+'/dag','#/runs','#/providers/codex','#/system','#/security','#/events','#/projects','#/settings/safety','#/settings/models','#/settings/providers','#/settings/quota','#/settings/tasks','#/settings/taskPolicy','#/settings/updates']){
    await go(page,f.base,hh);const over=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);assert.ok(over<=1,`${w}px ${hh}: page overflows by ${over}px`);}
   await close();
  }
@@ -331,14 +331,16 @@ test('system: scheduler + resources + capacity + health in one page; the only wr
  assert.ok(await idle.page.$$eval('svg.spark',(s:any[])=>s.length)>=2);
 });
 
-test('settings: groups, human labels, Advanced holds the raw key; no raw editor; security keys are read-only; only browser preferences are editable',{skip:SKIP},async t=>{
+test('settings: editable safety, quota and provider controls use purpose-built forms; scheduler settings link to the guarded screen',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['completed']},{hash:'#/settings/safety'});
- const body=await text(page);assert.match(body,/Ajan dosya koruması/);assert.match(body,/Güvenlik ayarı — salt okunur/);assert.ok(!body.includes('sandboxMode')||true);
- assert.equal(await page.$('#view textarea'),null);assert.equal(await page.$('#view input[type=text], #view input[type=number], #view select'),null,'no editable field for safety settings');
- assert.equal(await page.$eval('[data-k="sandboxMode"] details.fold',(d:any)=>d.open),false);await page.click('[data-k="sandboxMode"] summary');assert.match(await text(page,'[data-k="sandboxMode"]'),/sandboxMode/);
- await go(page,f.base,'#/settings/scheduler');assert.match(await text(page,'[data-k="schedulerMode"]'),/System sayfasından değiştirilebilir/);assert.match(await text(page,'[data-k="schedulerMode"]'),/Olay güdümlü/);
- await go(page,f.base,'#/settings/quota');assert.match(await text(page,'[data-k="quotaRequireWeekly"]'),/Haftalık kotayı da doğrula/);assert.match(await text(page,'[data-k="quotaRequireWeekly"]'),/Haftalık kota okunamıyorsa sağlayıcıya yeni iş verilmez/);assert.ok(await page.isVisible('[data-k="quotaRequireWeekly"] input.config-input'));assert.ok(await page.isVisible('[data-k="quotaRequireWeekly"] button[data-act="config-setting"]'));assert.match(await text(page,'[data-k="requireKnownQuota"]'),/worker yeniden başlatılır/);
- await go(page,f.base,'#/settings/providers');assert.match(await text(page,'[data-k="providerPolicy"]'),/birden çok yapılandırma alanı/i);assert.equal(await page.$('[data-k="providerPolicy"] input.config-input'),null,'complex maps are not exposed as raw or misleading controls');
+ const body=await text(page);assert.match(body,/Ajan dosya koruması/);assert.ok(!/Güvenli form henüz sunulmuyor|Yapılandırma dosyasından/.test(body));
+ assert.equal(await page.$('#view textarea'),null,'structured forms do not render an unseeded raw editor');
+ assert.equal(await page.$eval('[data-k="sandboxMode"] select.config-input',(e:any)=>e.value),'enforce-agents');
+ assert.equal(await page.$$eval('[data-k="sandboxMode"] select.config-input option',(e:any[])=>e.map(x=>x.value).join(',')),'enforce-agents','the panel cannot weaken the current sandbox floor');
+ assert.ok(await page.isVisible('[data-k="sandboxMode"] button[data-act="config-setting"]'));
+ await go(page,f.base,'#/settings/scheduler');assert.match(await text(page,'[data-k="schedulerMode"]'),/Çalışma modunu yönet/);assert.match(await text(page,'[data-k="schedulerMode"]'),/Olay güdümlü/);assert.equal(await page.$('[data-k="schedulerMode"] select.config-input'),null,'scheduler change stays on the guarded system screen');
+ await go(page,f.base,'#/settings/quota');assert.match(await text(page,'[data-k="quotaRequireWeekly"]'),/Haftalık kotayı doğrula/);assert.match(await text(page,'[data-k="quotaRequireWeekly"]'),/Haftalık kota verisi yoksa sağlayıcıyı kullanma/);assert.ok(await page.isVisible('[data-k="quotaRequireWeekly"] input.config-input'));assert.ok(await page.isVisible('[data-k="quotaRequireWeekly"] button[data-act="config-setting"]'));assert.match(await text(page,'[data-k="requireKnownQuota"]'),/servis yeniden başlar/);
+ await go(page,f.base,'#/settings/providers');assert.ok(await page.isVisible('[data-provider-policy] .provider-policy-enabled'));assert.ok(await page.isVisible('[data-provider-policy] .provider-policy-limit'));assert.ok(await page.isVisible('[data-provider-access] input[type="checkbox"]'));
  // preferences
  await go(page,f.base,'#/settings');await page.click('button[data-act="theme"][data-arg="light"]');assert.equal(await page.evaluate(()=>document.documentElement.getAttribute('data-theme')),'light');
  await page.click('button[data-act="density"][data-arg="comfortable"]');assert.equal(await page.evaluate(()=>document.documentElement.getAttribute('data-density')),'comfortable');
