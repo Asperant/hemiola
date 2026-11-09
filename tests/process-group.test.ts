@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 const script=(name:string)=>pathToFileURL(resolve(process.cwd(),'scripts',name)).href;
 const {runProcessGroup}=await import(script('process-group.mjs'));
 const {browserCapacityDecision,browserProcess}=await import(script('browser-preflight.mjs'));
+const {browserResourceDecision}=await import(script('browser-isolation.mjs'));
 const {acquireWorkspaceTestLock,workspaceTestLockPath}=await import(script('test-lock.mjs'));
 
 const gib=1024*1024*1024;
@@ -27,13 +28,22 @@ test('browser preflight ignores embedded Chromium crash handlers but detects bro
  assert.equal(browserProcess.test('Web Content'),true);
 });
 
+test('browser scope fails closed before PID saturation or after a rejected fork',()=>{
+ assert.deepEqual(browserResourceDecision({pidsCurrent:95,pidsMax:128,pidsEventsMax:0}),{stop:false,reason:null});
+ assert.deepEqual(browserResourceDecision({pidsCurrent:96,pidsMax:128,pidsEventsMax:0}),{stop:true,reason:'PID use reached 75% of its cgroup limit'});
+ assert.deepEqual(browserResourceDecision({pidsCurrent:10,pidsMax:128,pidsEventsMax:1}),{stop:true,reason:'the cgroup has already rejected a process creation'});
+ assert.equal(browserResourceDecision({pidsCurrent:1,pidsMax:0}).stop,true);
+});
+
 test('test runners share a lock and normal tests exclude browser files',()=>{
  const runner=readFileSync(resolve(process.cwd(),'scripts/run-tests.mjs'),'utf8');
  const browser=readFileSync(resolve(process.cwd(),'scripts/run-browser-tests.mjs'),'utf8');
+ const browserCases=readFileSync(resolve(process.cwd(),'tests/console-browser.test.ts'),'utf8');
  const pkg=JSON.parse(readFileSync(resolve(process.cwd(),'package.json'),'utf8'));
  assert.match(runner,/f!=='console-browser\.test\.js'/);
  assert.doesNotMatch(runner,/run-browser-tests\.mjs|runBrowserTests/);
  assert.match(runner,/withWorkspaceTestLock/);assert.match(browser,/withWorkspaceTestLock/);
+ assert.match(browserCases,/--renderer-process-limit=1/);assert.match(browserCases,/--num-raster-threads=1/);assert.match(browserCases,/console readiness failed/);
  assert.equal(pkg.scripts.test,'node scripts/run-tests.mjs');assert.equal(pkg.scripts['test:browser'],'node scripts/run-browser-tests.mjs');
 });
 

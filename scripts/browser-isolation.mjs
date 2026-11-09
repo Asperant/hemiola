@@ -1,11 +1,12 @@
 import {spawn} from 'node:child_process';
-import {readFileSync,existsSync} from 'node:fs';
+import {readFileSync,readdirSync,existsSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {availableParallelism} from 'node:os';
 import {dirname,join} from 'node:path';
 
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const scopeName=()=>`orchestrator-browser-${process.pid}-${randomUUID().slice(0,8)}.scope`;
+const PID_STOP_RATIO=0.75;
 function allowedCpus(){
  const line=readFileSync('/proc/self/status','utf8').match(/^Cpus_allowed_list:\s*(.+)$/m)?.[1];
  if(!line)throw new Error('Could not determine the allowed CPU set.');
@@ -15,6 +16,28 @@ function allowedCpus(){
 }
 function scopedArgs(unit,cpu,command,args){
  return ['--user','--scope','--quiet','--collect',`--unit=${unit}`,'--property=MemoryMax=2G','--property=MemorySwapMax=512M','--property=TasksMax=128','--property=CPUAccounting=yes','--','/usr/bin/taskset','-c',String(cpu),'/usr/bin/nice','-n','19',command,...args];
+}
+function scopePath(unit){
+ const self=readFileSync('/proc/self/cgroup','utf8').split('\n').find(row=>row.startsWith('0::'));
+ if(!self)throw new Error('Could not determine the browser scope parent cgroup.');
+ return `/sys/fs/cgroup${join(dirname(self.slice(3)),unit)}`;
+}
+function counters(text){return Object.fromEntries(text.trim().split('\n').map(row=>row.trim().split(/\s+/)).filter(row=>row.length===2).map(([key,value])=>[key,Number(value)]));}
+function scopeSnapshot(path,{includeTasks=false}={}){
+ const read=name=>readFileSync(`${path}/${name}`,'utf8').trim();
+ const processes=read('cgroup.procs').split('\n').filter(Boolean);
+ const taskCounts={};
+ if(includeTasks)for(const pid of processes){
+  try{const name=readFileSync(`/proc/${pid}/comm`,'utf8').trim();const tasks=readdirSync(`/proc/${pid}/task`).length;const row=taskCounts[name]??={processes:0,tasks:0};row.processes++;row.tasks+=tasks;}catch{/* a process may exit while sampled */}
+ }
+ const cpu=counters(read('cpu.stat'));
+ return {pidsCurrent:Number(read('pids.current')),pidsMax:Number(read('pids.max')),pidsEvents:counters(read('pids.events')),memoryCurrent:Number(read('memory.current')),memoryPeak:Number(read('memory.peak')),memorySwapCurrent:Number(read('memory.swap.current')),cpuUsageUsec:cpu.usage_usec??null,processCount:processes.length,taskCounts};
+}
+export function browserResourceDecision({pidsCurrent,pidsMax,pidsEventsMax=0}){
+ if(!Number.isFinite(pidsCurrent)||!Number.isFinite(pidsMax)||pidsMax<1)return {stop:true,reason:'cgroup PID measurements are unavailable'};
+ if(pidsEventsMax>0)return {stop:true,reason:'the cgroup has already rejected a process creation'};
+ if(pidsCurrent/pidsMax>=PID_STOP_RATIO)return {stop:true,reason:`PID use reached ${Math.round(PID_STOP_RATIO*100)}% of its cgroup limit`};
+ return {stop:false,reason:null};
 }
 async function systemctl(args){
  return new Promise(resolve=>{
@@ -62,24 +85,53 @@ async function killScope(unit){
 export async function runBrowserScope(command,args,{timeoutMs=600_000,stdio='inherit'}={}){
  if(process.platform!=='linux')throw new Error('Browser tests require Linux cgroup v2 isolation.');
  if(availableParallelism()<1)throw new Error('No CPU is available for isolated browser tests.');
- const {cpu}=allowedCpus(),unit=scopeName(),child=spawn('systemd-run',scopedArgs(unit,cpu,command,args),{detached:true,stdio});
+ const {cpu}=allowedCpus(),unit=scopeName(),path=scopePath(unit),child=spawn('systemd-run',scopedArgs(unit,cpu,command,args),{detached:true,stdio});
  if(!child.pid)throw new Error('Could not start the isolated systemd scope.');
- let timedOut=false,signal=null,stopping=null;
+ let timedOut=false,signal=null,stopping=null,finished=false,resourceStop=null;
  const exit=new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',(code,signal)=>resolve({code,signal}));});
  const stop=()=>stopping??(stopping=(async()=>{
   const emptied=await killScope(unit);
   try{process.kill(-child.pid,'SIGKILL');}catch(error){if(error.code!=='ESRCH')throw error;}
   return emptied;
  })());
+ const observed={peakPids:0,peakMemory:0,peakSwap:0,cpuUsageUsec:0,pidsEventsMax:0,taskCounts:{},processCount:0};
+ const monitor=(async()=>{
+  const started=Date.now();
+  while(!finished){
+   let snapshot;
+   try{snapshot=scopeSnapshot(path);}catch(error){
+    if(Date.now()-started>2000){resourceStop=`Could not read isolated browser cgroup metrics: ${error.message}`;await stop();return;}
+    await delay(50);continue;
+   }
+   const pidsEventsMax=snapshot.pidsEvents.max??0;
+   observed.peakPids=Math.max(observed.peakPids,snapshot.pidsCurrent);
+   observed.peakMemory=Math.max(observed.peakMemory,snapshot.memoryPeak,snapshot.memoryCurrent);
+   observed.peakSwap=Math.max(observed.peakSwap,snapshot.memorySwapCurrent);
+   observed.cpuUsageUsec=snapshot.cpuUsageUsec??observed.cpuUsageUsec;
+   observed.pidsEventsMax=Math.max(observed.pidsEventsMax,pidsEventsMax);
+   const decision=browserResourceDecision({pidsCurrent:snapshot.pidsCurrent,pidsMax:snapshot.pidsMax,pidsEventsMax});
+   if(decision.stop){
+    try{Object.assign(observed,scopeSnapshot(path,{includeTasks:true}));}catch{/* retain the last valid aggregate */}
+    resourceStop=decision.reason;
+    console.error(`# browser scope stopped: ${JSON.stringify({reason:resourceStop,...observed})}`);
+    await stop();return;
+   }
+   await delay(100);
+  }
+ })();
  const onInt=()=>{signal='SIGINT';void stop();},onTerm=()=>{signal='SIGTERM';void stop();};
  process.once('SIGINT',onInt);process.once('SIGTERM',onTerm);
  const timer=setTimeout(()=>{timedOut=true;void stop();},timeoutMs);timer.unref();
  let cleanupOk=true;
  try{
   const result=await exit;
+  finished=true;
+  await monitor;
   if(timedOut||signal)cleanupOk=await stop();
   else if(!(await scopeEmpty(unit)))cleanupOk=await stop();
   if(!cleanupOk)throw new Error(`Could not confirm that systemd scope ${unit} is empty.`);
+  console.log(`# browser cgroup observed: peak_pids=${observed.peakPids}, peak_memory=${observed.peakMemory}, peak_swap=${observed.peakSwap}, pids_events_max=${observed.pidsEventsMax}, cpu_usec=${observed.cpuUsageUsec}`);
+  if(resourceStop)throw new Error(`Browser scope ended for safety: ${resourceStop}.`);
   return {...result,timedOut,interrupted:signal,groupGone:true,unit};
  }finally{
   clearTimeout(timer);process.removeListener('SIGINT',onInt);process.removeListener('SIGTERM',onTerm);

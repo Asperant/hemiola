@@ -14,7 +14,7 @@ const CHROME=process.env.CHROME_BIN||['/usr/bin/google-chrome','/usr/bin/chromiu
 const available=existsSync(PW)&&!!CHROME;
 let browser:any;
 const SKIP=available?false:'no playwright-core / Chrome found (set PLAYWRIGHT_CORE and CHROME_BIN)';
-test.before(async()=>{if(!available)return;const {chromium}=createRequire(import.meta.url)(PW);browser=await chromium.launch({headless:true,executablePath:CHROME,args:['--no-sandbox','--disable-gpu','--disable-background-networking','--renderer-process-limit=4']});});
+test.before(async()=>{if(!available)return;const {chromium}=createRequire(import.meta.url)(PW);browser=await chromium.launch({headless:true,executablePath:CHROME,args:['--no-sandbox','--disable-gpu','--disable-background-networking','--disable-extensions','--disable-breakpad','--disable-crash-reporter','--disable-features=SpareRendererForSitePerProcess','--renderer-process-limit=1','--num-raster-threads=1']});});
 test.after(async()=>{if(browser)await browser.close();});
 
 type Page=any;
@@ -23,8 +23,10 @@ async function open(t:any,fx:FixtureOpts={},o:{w?:number;h?:number;scheme?:'ligh
  const f=await startFixture(fx);let fixtureClosing:Promise<void>|null=null;const closeFixture=()=>fixtureClosing??(fixtureClosing=f.close());t.after(()=>closeFixture());
  const ctx=await browser.newContext({viewport:{width:o.w??1440,height:o.h??900},colorScheme:o.scheme??'dark'});let closing:Promise<void>|null=null;const close=()=>closing??(closing=(async()=>{try{await ctx.close();}finally{await closeFixture();}})());t.after(()=>close());
  const page:Page=await ctx.newPage();const errors:string[]=[];
- page.on('pageerror',(e:any)=>errors.push('PAGEERROR '+e.message));page.on('console',(m:any)=>{if(m.type()==='error')errors.push('CONSOLE '+m.text());});page.on('requestfailed',(r:any)=>{if(!/\/api\/stream/.test(r.url()))errors.push('REQFAIL '+r.url());});
- await page.goto(loginUrl(f.base));await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});
+ page.on('pageerror',(e:any)=>errors.push('PAGEERROR '+e.message));page.on('console',(m:any)=>{if(m.type()==='error')errors.push('CONSOLE '+m.text());});page.on('requestfailed',(r:any)=>{if(!/\/api\/stream/.test(r.url()))errors.push('REQFAIL '+new URL(r.url()).pathname);});page.on('response',(r:any)=>{if(r.status()>=400)errors.push(`HTTP ${r.status()} ${new URL(r.url()).pathname}`);});
+ await page.goto(loginUrl(f.base));
+ try{await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});}
+ catch(error){let pageState:any={};try{pageState=await page.evaluate(()=>({readyState:document.readyState,consoleReady:(window as any).__consoleReady===true,title:document.title,body:document.body.innerText.slice(0,500),scripts:[...document.scripts].map(s=>s.src?new URL(s.src).pathname:'inline')}));}catch{/* page may already be closed */}console.error(`# console readiness failed: ${JSON.stringify({message:error instanceof Error?error.message:String(error),path:new URL(page.url()).pathname,pageState,errors})}`);throw error;}
  if(o.hash)await go(page,f.base,o.hash);
  return {f,page,errors,ctx,close};
 }
