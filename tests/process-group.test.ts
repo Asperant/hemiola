@@ -29,10 +29,12 @@ test('browser preflight ignores embedded Chromium crash handlers but detects bro
 });
 
 test('browser scope fails closed before PID saturation or after a rejected fork',()=>{
- assert.deepEqual(browserResourceDecision({pidsCurrent:143,pidsMax:192,pidsEventsMax:0}),{stop:false,reason:null});
- assert.deepEqual(browserResourceDecision({pidsCurrent:144,pidsMax:192,pidsEventsMax:0}),{stop:true,reason:'PID use reached 75% of its cgroup limit'});
- assert.deepEqual(browserResourceDecision({pidsCurrent:10,pidsMax:192,pidsEventsMax:1}),{stop:true,reason:'the cgroup has already rejected a process creation'});
+ assert.deepEqual(browserResourceDecision({pidsCurrent:191,pidsMax:256,pidsEventsMax:0}),{stop:false,reason:null});
+ assert.deepEqual(browserResourceDecision({pidsCurrent:192,pidsMax:256,pidsEventsMax:0}),{stop:true,reason:'PID use reached 75% of its cgroup limit'});
+ assert.deepEqual(browserResourceDecision({pidsCurrent:10,pidsMax:256,pidsEventsMax:1}),{stop:true,reason:'the cgroup has already rejected a process creation'});
  assert.equal(browserResourceDecision({pidsCurrent:1,pidsMax:0}).stop,true);
+ assert.deepEqual(browserResourceDecision({pidsCurrent:100,pidsMax:256,processCount:47}),{stop:false,reason:null},'the measured Chrome peak (16 processes / 153 tasks) is allowed');
+ assert.deepEqual(browserResourceDecision({pidsCurrent:100,pidsMax:256,processCount:48}),{stop:true,reason:'process count reached 48'});
 });
 
 test('test runners share a lock and normal tests exclude browser files',()=>{

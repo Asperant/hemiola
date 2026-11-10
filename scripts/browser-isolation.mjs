@@ -7,6 +7,11 @@ import {dirname,join} from 'node:path';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const scopeName=()=>`orchestrator-browser-${process.pid}-${randomUUID().slice(0,8)}.scope`;
 const PID_STOP_RATIO=0.75;
+// pids.current counts THREADS, not only processes. Measured with Google Chrome 155 headless: ~13 threads per Chrome process
+// (smoke: 14 processes / 122 tasks; full suite: 16 processes / 153 tasks, 551 MiB). TasksMax therefore bounds thread growth;
+// a runaway is detected earlier and more precisely by the process-count stop (observed peak 16; stop at 48).
+export const BROWSER_TASKS_MAX=256;
+export const BROWSER_PROCESS_STOP=48;
 function allowedCpus(){
  const line=readFileSync('/proc/self/status','utf8').match(/^Cpus_allowed_list:\s*(.+)$/m)?.[1];
  if(!line)throw new Error('Could not determine the allowed CPU set.');
@@ -15,7 +20,7 @@ function allowedCpus(){
  return {cpu,line};
 }
 function scopedArgs(unit,cpu,command,args){
- return ['--user','--scope','--quiet','--collect',`--unit=${unit}`,'--property=MemoryMax=2G','--property=MemorySwapMax=512M','--property=TasksMax=192','--property=CPUAccounting=yes','--','/usr/bin/taskset','-c',String(cpu),'/usr/bin/nice','-n','19',command,...args];
+ return ['--user','--scope','--quiet','--collect',`--unit=${unit}`,'--property=MemoryMax=2G','--property=MemorySwapMax=512M',`--property=TasksMax=${BROWSER_TASKS_MAX}`,'--property=CPUAccounting=yes','--','/usr/bin/taskset','-c',String(cpu),'/usr/bin/nice','-n','19',command,...args];
 }
 function scopePath(unit){
  const self=readFileSync('/proc/self/cgroup','utf8').split('\n').find(row=>row.startsWith('0::'));
@@ -33,9 +38,10 @@ function scopeSnapshot(path,{includeTasks=false}={}){
  const cpu=counters(read('cpu.stat'));
  return {pidsCurrent:Number(read('pids.current')),pidsMax:Number(read('pids.max')),pidsEvents:counters(read('pids.events')),memoryCurrent:Number(read('memory.current')),memoryPeak:Number(read('memory.peak')),memorySwapCurrent:Number(read('memory.swap.current')),cpuUsageUsec:cpu.usage_usec??null,processCount:processes.length,taskCounts};
 }
-export function browserResourceDecision({pidsCurrent,pidsMax,pidsEventsMax=0}){
+export function browserResourceDecision({pidsCurrent,pidsMax,pidsEventsMax=0,processCount=0}){
  if(!Number.isFinite(pidsCurrent)||!Number.isFinite(pidsMax)||pidsMax<1)return {stop:true,reason:'cgroup PID measurements are unavailable'};
  if(pidsEventsMax>0)return {stop:true,reason:'the cgroup has already rejected a process creation'};
+ if(processCount>=BROWSER_PROCESS_STOP)return {stop:true,reason:`process count reached ${BROWSER_PROCESS_STOP}`};
  if(pidsCurrent/pidsMax>=PID_STOP_RATIO)return {stop:true,reason:`PID use reached ${Math.round(PID_STOP_RATIO*100)}% of its cgroup limit`};
  return {stop:false,reason:null};
 }
@@ -122,7 +128,7 @@ export async function runBrowserScope(command,args,{timeoutMs=600_000,stdio='inh
     lastProcessSample=Date.now();
     try{recordTaskCounts(scopeSnapshot(path,{includeTasks:true}).taskCounts);}catch{/* a process may exit while sampled */}
    }
-   const decision=browserResourceDecision({pidsCurrent:snapshot.pidsCurrent,pidsMax:snapshot.pidsMax,pidsEventsMax});
+   const decision=browserResourceDecision({pidsCurrent:snapshot.pidsCurrent,pidsMax:snapshot.pidsMax,pidsEventsMax,processCount:snapshot.processCount});
    if(decision.stop){
     try{const final=scopeSnapshot(path,{includeTasks:true});observed.peakPids=Math.max(observed.peakPids,final.pidsCurrent);observed.peakMemory=Math.max(observed.peakMemory,final.memoryPeak,final.memoryCurrent);observed.peakSwap=Math.max(observed.peakSwap,final.memorySwapCurrent);observed.pidsEventsMax=Math.max(observed.pidsEventsMax,final.pidsEvents.max??0);observed.peakProcessCount=Math.max(observed.peakProcessCount,final.processCount);recordTaskCounts(final.taskCounts);}catch{/* retain the last valid aggregate */}
     resourceStop=decision.reason;
@@ -161,7 +167,7 @@ export async function proveBrowserIsolation(){
  if(code!==0)throw new Error(`Could not run the cgroup isolation probe (exit ${code}).`);
  const record=output.trim().split('\n').map(line=>{try{return JSON.parse(line);}catch{return null;}}).find(Boolean);
  if(!record)throw new Error('The cgroup isolation probe returned no measurements.');
- const expected={memoryMax:2*1024**3,memorySwapMax:512*1024**2,pidsMax:192,cpuAllowed:String(cpu)};
+ const expected={memoryMax:2*1024**3,memorySwapMax:512*1024**2,pidsMax:BROWSER_TASKS_MAX,cpuAllowed:String(cpu)};
  for(const [key,value] of Object.entries(expected))if(record[key]!==value)throw new Error(`Browser cgroup limit ${key} did not apply (expected ${value}, got ${record[key]}).`);
  return record;
 }
