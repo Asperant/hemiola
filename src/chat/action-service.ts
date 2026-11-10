@@ -85,7 +85,7 @@ export function recordAssistantAction(store:Store,input:{conversationId:string;t
   const existing=store.db.prepare('SELECT id,status,task_id FROM chat_actions WHERE turn_id=?').get(input.turnId) as {id:number;status:string;task_id:string|null}|undefined;
   if(existing)return existing;
   const {context,projectRoot,active,previous}=currentContext(store,input.conversationId,input.attempt,input.sandboxReady,input.workerReady,now);
-  const intent=classifyUserIntent(input.userRequest),risks=scanChatRisk({userText:input.userRequest,goal:input.action.action==='start_task'?input.action.goal:'',paths:input.action.action==='start_task'?input.action.paths:[]});
+  const intent=classifyUserIntent(input.userRequest),risks=scanChatRisk({userText:input.userRequest,goal:input.action.action==='start_task'?input.action.goal:'',paths:input.action.action==='start_task'?input.action.paths:[],title:input.action.action==='start_task'?input.action.title:undefined,acceptance:input.action.action==='start_task'?input.action.acceptance:undefined});
   const decision=decideChatAction({action:input.action,intent,risks,context});
   const status=decision.kind==='auto'?'starting':decision.kind==='queued'?'queued':decision.kind==='reject'?'rejected':'needs_confirmation';
   const reason=decision.reason;
