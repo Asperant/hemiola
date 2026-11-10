@@ -4,16 +4,22 @@ import {icon} from './icons.js';
 import {state,dismissed} from '../core/store.js';
 import {visibleAttention} from '../core/logic.js';
 import {link} from '../core/router.js';
+import {tabs} from './components.js';
 
 export const NAV=[
   {group:'',items:[['chat','Sohbet','chat','Sohbet başlat ve konuşmaları görüntüle'],['tasks','Görevler','list','Görevleri görüntüle ve yönet'],['projects','Projeler','folder','Proje çalışma alanları'],['settings','Ayarlar','gear','Uygulama tercihleri']]},
   {group:'Gelişmiş',items:[['overview','Sistem durumu','home','Canlı çalışma ve sistem özeti'],['runs','Çalıştırmalar','run','Ajan ve model çağrıları'],['providers','Sağlayıcılar','cube','Sağlayıcı bağlantısı ve kota'],['system','Sistem','cpu','Zamanlayıcı ve kaynaklar'],['security','Güvenlik','lock','Güvenlik durumu ve ayrıntıları'],['events','Olaylar','activity','Sistem olayları']]},
 ];
-export const ROUTE_TITLE={chat:'Sohbet',overview:'Sistem durumu',tasks:'Görevler',runs:'Çalıştırmalar',providers:'Sağlayıcılar',system:'Sistem',security:'Güvenlik',events:'Olaylar',projects:'Projeler',settings:'Ayarlar'};
-const WORKER={healthy:['ok','Worker sağlıklı','check'],busy:['info','Worker meşgul','play'],stopping:['warn','Worker kapanıyor','alert'],offline:['bad','Worker çevrimdışı','x'],stale:['bad','Worker nabzı eski','alert'],recovering:['warn','Worker toparlanıyor','clock']};
+/** Everything operators need lives under one "Sistem" section with these tabs (routes unchanged, so deep links keep working). */
+export const SYSTEM_TABS=[['overview','Durum'],['runs','Çalıştırmalar'],['providers','Sağlayıcılar'],['system','Kaynaklar'],['security','Güvenlik'],['events','Olaylar']];
+export const systemTabs=active=>tabs(SYSTEM_TABS.map(([id,label])=>({id,label,href:'#/'+id})),active,'Sistem bölümleri');
+export const ROUTE_TITLE={chat:'Sohbet',overview:'Sistem durumu',tasks:'Görevler',runs:'Çalıştırmalar',providers:'Sağlayıcılar',system:'Kaynaklar',security:'Güvenlik',events:'Olaylar',projects:'Projeler',settings:'Ayarlar'};
+const WORKER={healthy:['ok','Servis sağlıklı','check'],busy:['info','Servis meşgul','play'],stopping:['warn','Servis kapanıyor','alert'],offline:['bad','Servis çevrimdışı','x'],stale:['bad','Servis yanıt vermiyor','alert'],recovering:['warn','Servis toparlanıyor','clock']};
 export const workerBadge=(w,sse)=>{
+  // a healthy or busy background service is not news; the badge appears only when something needs the person's attention
+  if(sse!=='lost'&&w&&(w.state==='healthy'||w.state==='busy'))return null;
   if(sse==='lost')return h('a',{class:'badge unk',href:'#/system',title:'Panel ile canlı bağlantı koptu; yeniden deneniyor.'},icon('help'),'Bağlantı koptu');
-  const m=w&&WORKER[w.state];if(!m)return h('a',{class:'badge unk',href:'#/system',title:'Worker durumu henüz alınmadı.'},icon('help'),'Worker: bilinmiyor');
+  const m=w&&WORKER[w.state];if(!m)return h('a',{class:'badge unk',href:'#/system',title:'Arka plan servisinin durumu henüz alınmadı.'},icon('help'),'Servis: bilinmiyor');
   return h('a',{class:['badge',m[0]],href:'#/system',title:w.detail||m[1]},icon(m[2]),m[1]);
 };
 export function buildShell(){
@@ -30,13 +36,15 @@ export function buildShell(){
 }
 const navLink=(r,label,ic,title,cur)=>h('a',{class:'nav',href:'#/'+r,'aria-current':cur?'page':null,title,'data-route':r},icon(ic),h('span',{class:'label'},label));
 export function renderRail(route,prefs){
-  const nav=h('div',null,NAV.map(g=>h('section',{'data-k':g.group||'main','aria-label':g.group||'Ana menü'},g.group?h('h2',{class:'grp'},g.group):null,g.items.map(([r,l,ic,t])=>navLink(r,l,ic,t,route.route===r)))));
-  return nav;
+  const inSystem=SYSTEM_TABS.some(([r])=>r===route.route);
+  return h('div',null,
+    h('section',{'data-k':'main','aria-label':'Ana menü'},NAV[0].items.map(([r,l,ic,t])=>navLink(r,l,ic,t,route.route===r))),
+    h('section',{'data-k':'system','aria-label':'Sistem'},h('a',{class:'nav sys-nav',href:'#/overview','aria-current':inSystem?'page':null,title:'Durum, çalıştırmalar, sağlayıcılar, kaynaklar, güvenlik ve olaylar','data-route':'system'},icon('cpu'),h('span',{class:'label'},'Sistem'))));
 }
 export function renderRailFoot(st,build){
   const w=st.res&&st.res.worker;const m=w&&WORKER[w.state];
   return [
-    h('div',{class:'row nw'},h('span',{class:['dot',m?'tone-'+m[0]:'tone-unk'],'aria-hidden':'true'}),h('span',{class:'label'},m?m[1]:'Worker: bilinmiyor')),
+    h('div',{class:'row nw'},h('span',{class:['dot',m?'tone-'+m[0]:'tone-unk'],'aria-hidden':'true'}),h('span',{class:'label'},m?m[1]:'Servis: bilinmiyor')),
     h('div',{class:'label mono faint',title:build&&build.head?`${build.branch||'(detached)'} @ ${build.head}`:'Sürüm bilgisi alınamadı'},build?`v${build.version||'?'} · ${build.head?build.head.slice(0,7):'—'}`:'v? · —'),
     h('div',{class:'row nw'},
       h('button',{class:'iconbtn',type:'button','data-act':'theme','aria-label':'Temayı değiştir (şu an: '+({auto:'otomatik',light:'açık',dark:'koyu'})[st.prefs.theme]+')',title:'Tema: '+({auto:'otomatik',light:'açık',dark:'koyu'})[st.prefs.theme]},icon(st.prefs.theme==='dark'?'moon':'sun')),
@@ -44,13 +52,13 @@ export function renderRailFoot(st,build){
       h('span',{class:'label faint'},({auto:'Otomatik',light:'Açık',dark:'Koyu'})[st.prefs.theme]+' tema')),
   ];
 }
-export function renderTop(crumbs,st){
+export function renderTop(crumbs,st,route){
   const items=visibleAttention(st.attention.items,dismissed());const n=items.shown.length;const crit=items.shown.some(i=>i.severity==='critical');
   return [
     h('button',{class:'iconbtn mobile-only',type:'button','data-act':'menu','aria-label':'Menüyü aç'},icon('menu')),
     h('nav',{class:'crumbs','aria-label':'Konum'},crumbs.flatMap((c,i)=>[i?icon('chevron',{size:12}):null,c.href&&i<crumbs.length-1?h('a',{href:c.href},c.label):(i===crumbs.length-1?h('b',null,c.label):h('span',null,c.label))])),
     h('button',{class:'search',type:'button','data-act':'palette','aria-label':'Ara veya komut çalıştır (Ctrl+K)'},icon('search',{size:14}),h('span',null,'Ara veya komut çalıştır…'),h('kbd',null,'Ctrl K')),
-    h('button',{class:'btn primary desktop-only',type:'button','data-act':'new-task'},icon('plus'),'Yeni görev'),
+    route&&['chat','tasks'].includes(route.route)?null:h('button',{class:'btn primary desktop-only',type:'button','data-act':'new-task'},icon('plus'),'Yeni görev'),
     h('button',{class:'iconbtn',type:'button','data-act':'attention','aria-label':n?`Dikkat gerektiren ${n} konu`:'Dikkat gerektiren konu yok',title:n?`${n} konu dikkat gerektiriyor`:'Müdahale gerektiren bir durum yok'},icon('bell'),n?h('span',{class:'count',style:{background:crit?'var(--bad)':'var(--warn)'}},String(Math.min(n,99))):null),
     workerBadge(st.res&&st.res.worker,st.sse),
   ];

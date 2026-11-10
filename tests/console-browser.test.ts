@@ -157,7 +157,7 @@ test('keyboard: skip link, rows are focusable and open with Enter, j/k move, Ctr
  assert.ok(await page.evaluate(()=>[...document.querySelectorAll('#view tr[data-href]')].every(r=>r.getAttribute('tabindex')==='0'&&r.getAttribute('role')==='link')),'every clickable row is keyboard reachable');
  await page.keyboard.press('Enter');await settle(page);assert.match(await page.evaluate(()=>location.hash),/^#\/tasks\/[0-9a-f-]{36}$/);
  // tabs: arrow keys
- await page.focus('.tabs [role=tab][aria-selected=true]');await page.keyboard.press('ArrowRight');await settle(page);assert.match(await page.evaluate(()=>location.hash),/\/dag$/);
+ await page.focus('.tabs [role=tab][aria-selected=true]');await page.keyboard.press('ArrowRight');await settle(page);assert.match(await page.evaluate(()=>location.hash),/\/files$/);
  // palette
  const trigger=await page.$('button[data-act="palette"]');await trigger!.focus();await page.keyboard.press('Control+k');await page.waitForSelector('.palette');
  assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('role')),'combobox');
@@ -182,7 +182,7 @@ test('live refresh PATCHES the page: drawer, tab, expanded sections, scroll, sel
  await page.evaluate(()=>{const d=document.querySelector('#drawer details.fold') as HTMLDetailsElement;if(d)d.open=true;(document.querySelector('#view table tbody tr') as any).__mark='row';(window as any).__reqs=0;const o=window.fetch;window.fetch=((...a:any[])=>{if(String(a[0]).includes('/api/runs'))(window as any).__reqs++;return o.apply(window,a as any);}) as any;});
  f.store.db.prepare('INSERT INTO events(task_id,type,payload,created_at) VALUES(?,?,?,?)').run(f.seeded.ids.parallel,'node_started',JSON.stringify({node:'again'}),Date.now());
  await page.waitForFunction(()=>(window as any).__reqs>=1,null,{timeout:8000});await page.waitForTimeout(500);
- const st=await page.evaluate(()=>({hash:location.hash,drawer:!document.querySelector('#drawer')!.hasAttribute('hidden'),open:(document.querySelector('#drawer details.fold') as HTMLDetailsElement|null)?.open,mark:(document.querySelector('#view table tbody tr') as any)?.__mark,sel:document.querySelector('.tabs [aria-selected=true]')?.textContent?.trim()}));
+ const st=await page.evaluate(()=>({hash:location.hash,drawer:!document.querySelector('#drawer')!.hasAttribute('hidden'),open:(document.querySelector('#drawer details.fold') as HTMLDetailsElement|null)?.open,mark:(document.querySelector('#view table tbody tr') as any)?.__mark,sel:document.querySelector('.tabs[aria-label="Teknik ayrıntılar"] [aria-selected=true]')?.textContent?.trim()}));
  assert.match(st.hash,/\/runs\?drawer=run/);assert.equal(st.drawer,true);assert.equal(st.open,true,'expanded section stays expanded');assert.equal(st.mark,'row');assert.match(st.sel||'',/Çalıştırmalar/);
  // scroll position on a tall page (60-row table) survives a refresh
  await go(page,f.base,`#/tasks/${f.seeded.ids.large}/dag?view=table`);await page.evaluate(()=>{window.scrollTo(0,500);(window as any).__reqs=0;const o=window.fetch;window.fetch=((...a:any[])=>{if(String(a[0]).includes('/live'))(window as any).__reqs++;return o.apply(window,a as any);}) as any;});
@@ -346,7 +346,7 @@ test('overview is a control room: heartbeat-derived live runs, provider lanes, q
  assert.match(await text(a.page,'#lanes'),/Eşzamanlılık\s*\d\/2/);assert.ok(!(await text(a.page,'.strip')).includes('64'),'the ready=64 probe is not shown anywhere');
  await a.close();
  const off=await open(t,{tasks:['parallel','completed'],worker:'offline'},{hash:'#/overview'});
- assert.match(await text(off.page),/Worker çalışmıyor — görevler ilerleyemez/);assert.match(await text(off.page,'.strip'),/çevrimdışı/);assert.match(await text(off.page,'#active-runs'),/Canlı çalıştırma yok|Worker çalışmıyor/);assert.match(await text(off.page,'.top'),/Worker çevrimdışı/);assert.equal(await off.page.$$eval('#active-runs tbody tr',(r:any[])=>r.length),0,'persisted RUNNING nodes are not shown as live runs');
+ assert.match(await text(off.page),/Worker çalışmıyor — görevler ilerleyemez/);assert.match(await text(off.page,'.strip'),/çevrimdışı/);assert.match(await text(off.page,'#active-runs'),/Canlı çalıştırma yok|Worker çalışmıyor/);assert.match(await text(off.page,'.top'),/Servis çevrimdışı/);assert.equal(await off.page.$$eval('#active-runs tbody tr',(r:any[])=>r.length),0,'persisted RUNNING nodes are not shown as live runs');
  await off.close();
  const stale=await open(t,{tasks:['completed'],worker:'stale'},{hash:'#/overview'});assert.match(await text(stale.page,'.strip'),/nabız eski/);
  await stale.close();
@@ -437,10 +437,12 @@ test('settings: editable safety, quota and provider controls use purpose-built f
  assert.equal(await page.$('#view textarea'),null,'structured forms do not render an unseeded raw editor');
  assert.equal(await page.$eval('[data-k="sandboxMode"] select.config-input',(e:any)=>e.value),'enforce-agents');
  assert.equal(await page.$$eval('[data-k="sandboxMode"] select.config-input option',(e:any[])=>e.map(x=>x.value).join(',')),'enforce-agents','the panel cannot weaken the current sandbox floor');
- assert.ok(await page.isVisible('[data-k="sandboxMode"] button[data-act="config-setting"]'));
+ assert.equal(await page.locator('[data-k="sandboxMode"] button[data-act="config-setting"]').count(),1);assert.equal(await page.isVisible('[data-k="sandboxMode"] button[data-act="config-setting"]'),false,'Kaydet is hidden until the value is edited');
  await go(page,f.base,'#/settings/scheduler');assert.match(await text(page,'[data-k="schedulerMode"]'),/Çalışma modunu yönet/);assert.match(await text(page,'[data-k="schedulerMode"]'),/Olay güdümlü/);assert.equal(await page.$('[data-k="schedulerMode"] select.config-input'),null,'scheduler change stays on the guarded system screen');
- await go(page,f.base,'#/settings/quota');assert.match(await text(page,'[data-k="quotaRequireWeekly"]'),/Haftalık kotayı doğrula/);assert.match(await text(page,'[data-k="quotaRequireWeekly"]'),/Haftalık kota verisi yoksa sağlayıcıyı kullanma/);assert.ok(await page.isVisible('[data-k="quotaRequireWeekly"] input.config-input'));assert.ok(await page.isVisible('[data-k="quotaRequireWeekly"] button[data-act="config-setting"]'));assert.match(await text(page,'[data-k="requireKnownQuota"]'),/servis yeniden başlar/);
- await go(page,f.base,'#/settings/providers');assert.ok(await page.isVisible('[data-provider-policy] .provider-policy-enabled'));assert.ok(await page.isVisible('[data-provider-policy] .provider-policy-limit'));assert.ok(await page.isVisible('[data-provider-access] input[type="checkbox"]'));
+ await go(page,f.base,'#/settings/quota');assert.match(await text(page,'[data-k="quotaRequireWeekly"]'),/Haftalık kotayı doğrula/);assert.match(await text(page,'[data-k="quotaRequireWeekly"]'),/Haftalık kota verisi yoksa sağlayıcıyı kullanma/);assert.ok(await page.isVisible('[data-k="quotaRequireWeekly"] input.config-input'));assert.equal(await page.isVisible('[data-k="quotaRequireWeekly"] button[data-act="config-setting"]'),false);
+ await page.click('[data-k="quotaRequireWeekly"] input.config-input');assert.ok(await page.isVisible('[data-k="quotaRequireWeekly"] button[data-act="config-setting"]'),'editing reveals Kaydet');assert.ok(await page.isVisible('[data-k="quotaRequireWeekly"] button[data-act="settings-revert"]'),'and Vazgeç');
+ await page.click('[data-k="quotaRequireWeekly"] button[data-act="settings-revert"]');await page.waitForFunction(()=>!document.querySelector('[data-k="quotaRequireWeekly"] [data-act="config-setting"]:not([hidden])')||getComputedStyle(document.querySelector('[data-k="quotaRequireWeekly"] [data-act="config-setting"]')!).display==='none',null,{timeout:5000});assert.match(await text(page),/servis yeniden başlar/,'the restart notice is said once per group');
+ await go(page,f.base,'#/settings/providers');assert.equal(await page.isVisible('[data-provider-policy] .provider-policy-enabled'),false,'config-level controls are folded away');await page.locator('.provider-card details.fold > summary').first().click();assert.ok(await page.isVisible('[data-provider-policy] .provider-policy-enabled'));assert.ok(await page.isVisible('[data-provider-policy] .provider-policy-limit'));assert.ok(await page.isVisible('[data-provider-access] input[type="checkbox"]'));
  // preferences
  await go(page,f.base,'#/settings');await page.click('button[data-act="theme"][data-arg="light"]');assert.equal(await page.evaluate(()=>document.documentElement.getAttribute('data-theme')),'light');
  await page.click('button[data-act="density"][data-arg="comfortable"]');assert.equal(await page.evaluate(()=>document.documentElement.getAttribute('data-density')),'comfortable');
@@ -451,7 +453,7 @@ test('settings: editable safety, quota and provider controls use purpose-built f
 
 test('model Settings show installed CLI catalog and persist a safe new-task toggle without restart',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['completed']},{hash:'#/settings/models'});
- const body=await text(page);assert.match(body,/API kataloğunda bulunması/);assert.match(body,/sonnet/);assert.match(body,/gpt-6-luna/);assert.match(body,/Yeni görevlerde/);
+ const body=await text(page);assert.match(body,/hesabınızda erişilebilir olduğu anlamına gelmez/);assert.equal(await page.locator('[data-model-capability]').first().isVisible(),false,'capability/cost/tier editors are folded under Gelişmiş');assert.ok((await page.locator('.srow').count())<60,'the model page is no longer a wall of forms');assert.match(body,/sonnet/);assert.match(body,/gpt-6-luna/);assert.match(body,/Yeni görevlerde/);
  const grouped=page.locator('[data-model-group="gemini-3.8-flash"]');assert.equal(await grouped.count(),1,'Antigravity effort IDs appear as one human-facing model');assert.match(await grouped.innerText(),/3\/3 efor açık/);assert.equal(await grouped.locator('button[data-act="model-toggle"]').count(),3,'each exact effort remains independently configurable');
  const medium=grouped.locator('button[data-act="model-toggle"][aria-label*="orta"]');assert.equal(await medium.count(),1);const mediumArg=await medium.getAttribute('data-arg');assert.ok(decodeURIComponent(mediumArg!).endsWith('\ngemini-3.8-flash-medium'),'group action preserves exact internal model ID');
  const button=page.locator('button[data-act="model-toggle"]').first();const before=await button.getAttribute('data-enabled');assert.ok(before==='true'||before==='false');
@@ -465,7 +467,7 @@ test('model Settings show installed CLI catalog and persist a safe new-task togg
 
 test('Settings separate basic and advanced choices; saved task defaults persist and remain editable',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['completed']},{hash:'#/settings/tasks'});
- assert.equal(await page.getAttribute('.tabs[aria-label="Ayar düzeyi"] [data-tab="basic"]','aria-selected'),'true');
+ assert.equal(await page.getAttribute('.tabs[aria-label="Ayar bölümleri"] [data-tab="tasks"]','aria-selected'),'true');assert.equal(await page.$$eval('.tabs[role=tablist]',(l:any[])=>l.length),1,'one row of settings tabs');
  assert.ok(await page.isVisible('#task-default-form input[name="maxActiveAgents"]'),await text(page));
  await page.fill('#task-default-form input[name="maxActiveAgents"]','2');await page.fill('#task-default-form input[name="calls"]','12');await page.fill('#task-default-form input[name="durationMinutes"]','90');await page.fill('#task-default-form input[name="tokens"]','40000');
  await page.uncheck('#task-default-form input[name="allowedProviders"][value="claude"]');await page.uncheck('#task-default-form input[name="allowedProviders"][value="antigravity"]');
@@ -473,12 +475,12 @@ test('Settings separate basic and advanced choices; saved task defaults persist 
  const saved=f.store.taskDefaults() as any;assert.equal(saved.maxActiveAgents,2);assert.deepEqual(saved.allowedProviders,['codex']);assert.equal(saved.budget.calls,12);assert.equal(saved.budget.durationMs,5_400_000);assert.equal(saved.budget.tokens,40_000);
  await page.reload();await settle(page);assert.equal(await page.inputValue('#task-default-form input[name="calls"]'),'12','saved values reload from persistent settings');
  await go(page,f.base,'#/tasks');await page.click('button[data-act="new-task"]');await page.waitForSelector('.modal');await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('.modal input[aria-label="En çok sağlayıcı çağrısı"]')?.value==='12',null,{timeout:8000});assert.equal(await page.inputValue('.modal input[aria-label="En çok çalışma süresi (dakika)"]'),'90');assert.equal(await page.isChecked('.modal input[aria-label="Claude"]'),false);assert.equal(await page.isChecked('.modal input[aria-label="Codex"]'),true);await page.keyboard.press('Escape');
- await go(page,f.base,'#/settings/tasks');await page.click('.tabs[aria-label="Ayar düzeyi"] [data-tab="advanced"]');await settle(page);assert.match(await text(page),/Çalışma kapasitesi/);assert.equal(await page.getAttribute('.tabs[aria-label="Ayar düzeyi"] [data-tab="advanced"]','aria-selected'),'true');
+ await go(page,f.base,'#/settings/tasks');await page.click('.tabs[aria-label="Ayar bölümleri"] [data-tab="advanced"]');await settle(page);assert.match(await text(page),/Çalışma kapasitesi/);assert.equal(await page.getAttribute('.tabs[aria-label="Ayar bölümleri"] [data-tab="scheduler"]','aria-selected'),'true');assert.ok(await page.$('.tabs[aria-label="Ayar bölümleri"] [data-tab="basic"]'),'a way back to the basic settings');
 });
 
 test('provider Settings can safely disable routing while keeping CLI/account readiness distinct',{skip:SKIP},async t=>{
  const {page}=await open(t,{empty:true},{hash:'#/settings/providers'});const row=page.locator('#provider-use .srow[data-provider="codex"]'),toggle=row.locator('button[data-act="provider-toggle"]');assert.ok(await row.isVisible());assert.match(await row.textContent(),/CLI bulundu; hesap erişimi çağrı sırasında doğrulanır/);assert.equal(await toggle.getAttribute('aria-pressed'),'true');
- await toggle.click();await page.waitForFunction(()=>document.querySelector('#provider-use .srow[data-provider="codex"] button[data-act="provider-toggle"]')?.getAttribute('aria-pressed')==='false',{timeout:8000});assert.match(await row.textContent(),/kapalı/);
+ await toggle.click();await page.waitForFunction(()=>document.querySelector('#provider-use .srow[data-provider="codex"] button[data-act="provider-toggle"]')?.getAttribute('aria-pressed')==='false',{timeout:8000});assert.match(await row.textContent(),/Kapalı/);
 });
 
 test('projects: derived workspaces list and detail (tasks, git, memory, events, usage); "new task here" prefills the directory',{skip:SKIP},async t=>{
@@ -539,10 +541,10 @@ test('worker/panel connection loss is shown and recovered; the persisted session
  const port=await freePort();const dir=(await import('node:fs')).mkdtempSync(join((await import('node:os')).tmpdir(),'console-reconnect-'));
  const f1=await startFixture({tasks:['completed'],port,dir,sessionFile:true});
  const ctx=await browser.newContext({viewport:{width:1440,height:900}});t.after(()=>ctx.close());const page:Page=await ctx.newPage();
- await page.goto(loginUrl(f1.base));await page.waitForFunction(()=>(window as any).__consoleReady===true);await go(page,f1.base,'#/overview');await page.waitForFunction(()=>/Worker sağlıklı/.test(document.querySelector('.top')!.textContent||''),null,{timeout:8000});
+ await page.goto(loginUrl(f1.base));await page.waitForFunction(()=>(window as any).__consoleReady===true);await go(page,f1.base,'#/overview');await page.waitForFunction(()=>/Servis (sağlıklı|meşgul)/.test(document.querySelector('.rail')!.textContent||''),null,{timeout:8000});assert.doesNotMatch(await text(page,'.top'),/Servis|Worker/,'a healthy service shows no badge');
  await f1.close();await page.waitForFunction(()=>/Bağlantı koptu/.test(document.querySelector('.top')!.textContent||''),null,{timeout:15000});
  const f2=await startFixture({tasks:[],empty:true,port,dir,sessionFile:true});t.after(async()=>{await f2.close();(await import('node:fs')).rmSync(dir,{recursive:true,force:true});});
- await page.waitForFunction(()=>/Worker sağlıklı/.test(document.querySelector('.top')!.textContent||''),null,{timeout:20000});
+ await page.waitForFunction(()=>!/Bağlantı koptu/.test(document.querySelector('.top')!.textContent||'')&&/Servis (sağlıklı|meşgul)/.test(document.querySelector('.rail')!.textContent||''),null,{timeout:20000});
  assert.equal(await page.$('pre.raw:has-text("orchestrator panel")'),null,'no login screen: the persisted session was accepted');
  assert.ok((await text(page)).length>50);
 });
@@ -808,4 +810,50 @@ test('chat first screen: the message box leads; no technical lines, one primary 
  const fs=await page.evaluate(()=>parseFloat(getComputedStyle(document.querySelector('.chat-message .chat-markdown,.chat-message.user')||document.body).fontSize));assert.ok(fs>=15,'conversation text is at least 15 px, got '+fs);
  const w=await page.evaluate(()=>Math.round((document.querySelector('.chat-flow') as HTMLElement).getBoundingClientRect().width));assert.ok(w<=760,'reading column is limited to 760 px, got '+w);
  assert.deepEqual(errors,[],errors.join('\n'));
+});
+
+// ---- UI/UX round 3: navigation, tasks and settings ----
+test('navigation: four everyday destinations plus one Sistem section that keeps every operator page reachable',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{tasks:['completed']},{hash:'#/chat'});
+ assert.deepEqual(await page.$$eval('.rail a.nav',(a:any[])=>a.map(x=>x.textContent.trim())),['Sohbet','Görevler','Projeler','Ayarlar','Sistem']);
+ assert.equal(await page.$('.rail .grp'),null,'no "Gelişmiş" heading in the menu');
+ for(const [hash,label] of [['#/overview','Durum'],['#/runs','Çalıştırmalar'],['#/providers','Sağlayıcılar'],['#/system','Kaynaklar'],['#/security','Güvenlik'],['#/events','Olaylar']] as const){
+  await go(page,f.base,hash);assert.equal(await page.$eval('.rail a[aria-current="page"]',(a:any)=>a.textContent.trim()),'Sistem',hash+' highlights Sistem');
+  assert.equal(await page.$eval('.tabs[aria-label="Sistem bölümleri"] [aria-selected="true"]',(a:any)=>a.textContent.trim()),label);
+ }
+ await page.click('.tabs[aria-label="Sistem bölümleri"] [data-tab="security"]');await settle(page);assert.equal(await page.evaluate(()=>location.hash),'#/security','the tabs navigate between the operator pages');
+ await page.keyboard.press('Control+k');await page.keyboard.type('Güvenlik');await page.waitForSelector('.palette li.it:has-text("Güvenlik")');await page.keyboard.press('Escape');
+ await go(page,f.base,'#/chat');assert.equal(await page.$('header.top [data-act="new-task"]'),null,'no second "Yeni görev" in the chat');await go(page,f.base,'#/projects');assert.ok(await page.$('header.top [data-act="new-task"]'));
+});
+test('tasks: the list leads with status, result and progress; the task page has Genel · Dosyalar · Sonuç · Teknik with every evidence view under Teknik',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{tasks:['completed','parallel','budget','cleanup']},{hash:'#/tasks'});
+ assert.deepEqual(await page.$$eval('table.t thead th',(h:any[])=>h.map(x=>x.textContent.trim())),['Durum','Görev','Proje','İlerleme','Güncelleme'],'five columns instead of eight');
+ assert.equal(await page.isVisible('select[data-bind="provider"]'),false,'rarely used filters are folded');await page.click('details.more-filters summary');assert.ok(await page.isVisible('select[data-bind="provider"]'));
+ await page.selectOption('select[data-bind="provider"]','codex');await page.waitForTimeout(800);assert.match(await page.evaluate(()=>location.hash),/provider=codex/);
+ assert.equal(await page.locator('#view [data-act="new-task"]').count(),1,'one "Yeni görev" button on the page');
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.completed);
+ assert.deepEqual(await page.$$eval('.tabs[aria-label="Görev sekmeleri"] a',(a:any[])=>a.map(x=>x.textContent.replace(/\s+/g,' ').trim().replace(/[0-9⚠✔✖ ]+$/,''))),['Genel','Dosyalar','Sonuç','Teknik']);
+ assert.equal(await page.$('.tabs[aria-label="Teknik ayrıntılar"]'),null,'the technical sub-tabs only appear inside Teknik');
+ await page.click('.tabs[aria-label="Görev sekmeleri"] [data-tab="dag"]');await settle(page);
+ assert.deepEqual(await page.$$eval('.tabs[aria-label="Teknik ayrıntılar"] a',(a:any[])=>a.map(x=>x.textContent.replace(/\s+/g,' ').trim().replace(/[0-9⚠✔✖ ]+$/,''))),['Plan & DAG','Çalıştırmalar','Doğrulama','Güvenlik','Kullanım','Olaylar']);
+ for(const tab of ['dag','runs','verification','security','usage','events']){await go(page,f.base,`#/tasks/${f.seeded.ids.completed}/${tab}`);assert.equal(await page.getAttribute('.tabs[aria-label="Görev sekmeleri"] [data-tab="dag"]','aria-selected'),'true',tab+' belongs to Teknik');assert.ok(await page.$('[role=tabpanel]'),tab+' renders');}
+ await go(page,f.base,`#/tasks/${f.seeded.ids.completed}/files`);assert.match(await text(page,'.diff-view'),/retries/);
+});
+test('settings: providers need one switch; models need one list; expert controls stay reachable, folded; Kaydet appears after an edit; durations are seconds',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{empty:true},{hash:'#/settings/providers'});
+ assert.equal(await page.$$eval('.provider-card [data-act="provider-toggle"]',(b:any[])=>b.length),3,'one switch per provider');
+ assert.equal(await page.$$eval('#view .srow .save-btn',(b:any[])=>b.filter((x:any)=>x.offsetParent!==null).length),0,'no Kaydet button is visible before an edit');
+ await page.locator('.provider-card details.fold > summary').first().click();assert.ok(await page.isVisible('[data-provider-policy] .provider-policy-limit'));assert.ok(await page.isVisible('[data-provider-access] input[type=checkbox]'),'the two config-level controls remain, with their own save');
+ await page.fill('[data-provider-policy] .provider-policy-limit >> nth=0','3');assert.ok(await page.isVisible('[data-provider-policy] [data-act="provider-policy-save"] >> nth=0'));await page.click('[data-provider-policy] [data-act="settings-revert"] >> nth=0');await page.waitForTimeout(600);assert.equal(await page.inputValue('[data-provider-policy] .provider-policy-limit >> nth=0'),'','Vazgeç restores the saved value');
+ await page.locator('#provider-advanced > summary, details.fold:has-text("sessizlik süreleri") > summary').first().click();
+ assert.match(await text(page,'#view'),/Süre \(saniye\)/);const chatTimeout=page.locator('[data-k="chatTimeoutMs"] input.config-input');assert.equal(await chatTimeout.inputValue(),'240','240000 ms is shown as 240 seconds');assert.match(await text(page,'[data-k="chatTimeoutMs"]'),/saniye/);
+ await go(page,f.base,'#/settings/models');
+ assert.ok(await page.$('#quality-balance select[data-bind="quality-balance"]'));assert.equal(await page.locator('#quality-balance button').count(),0,'the routing balance saves on selection');
+ const before=await page.inputValue('#quality-balance select');const next=before==='economy'?'quality':'economy';await page.selectOption('#quality-balance select',next);await page.waitForFunction(()=>/Kalite\/maliyet dengesi kaydedildi/.test(document.body.textContent||''),null,{timeout:8000});
+ await go(page,f.base,'#/settings');await go(page,f.base,'#/settings/models');assert.equal(await page.inputValue('#quality-balance select'),next,'the routing balance persisted');
+ await page.locator('#model-advanced > summary, details.fold:has-text("Gelişmiş: varsayılan modeller") > summary').first().click();assert.ok(await page.isVisible('[data-model-capability] >> nth=0'),'capability, cost and tier editors are available under Gelişmiş');assert.ok(await page.isVisible('[data-default-model] >> nth=0'));assert.ok(await page.isVisible('[data-role-model-form] >> nth=0'));
+});
+test('a healthy background service shows no badge; a stopped one says so in the top bar',{skip:SKIP},async t=>{
+ const ok=await open(t,{empty:true});assert.doesNotMatch(await text(ok.page,'.top'),/Servis/);
+ const off=await open(t,{empty:true,worker:'offline'});await go(off.page,off.f.base,'#/tasks');assert.match(await text(off.page,'.top'),/Servis çevrimdışı/);
 });

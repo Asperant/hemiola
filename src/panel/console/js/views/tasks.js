@@ -39,8 +39,9 @@ export const tasksList={
       h('input',{type:'search','data-bind':'q',value:q.q||'',placeholder:'Ara: istem, dizin, kimlik…  ( / )','aria-label':'Görev ara',style:{maxWidth:'260px'}}),
       h('select',{'data-bind':'statuses','aria-label':'Durum filtresi'},h('option',{value:''},'Tüm durumlar'),STATUS_ORDER.map(s=>h('option',{value:s,selected:q.statuses===s||null},TASK_STATUS[s].label))),
       h('select',{'data-bind':'project','aria-label':'Proje filtresi'},h('option',{value:''},'Tüm projeler'),projects.map(p=>h('option',{value:p.root,selected:q.project===p.root||null},p.name))),
-      h('select',{'data-bind':'provider','aria-label':'Sağlayıcı filtresi'},h('option',{value:''},'Tüm sağlayıcılar'),['claude','codex','antigravity'].map(p=>h('option',{value:p,selected:q.provider===p||null},providerName(p)))),
-      h('select',{'data-bind':'win','aria-label':'Zaman filtresi'},h('option',{value:''},'Tüm zamanlar'),[['1h','Son 1 saat'],['24h','Son 24 saat'],['7d','Son 7 gün']].map(([v,l])=>h('option',{value:v,selected:q.win===v||null},l))),
+      h('details',{class:'more-filters','data-k':'more-filters',open:(q.provider||q.win)||null},h('summary',{class:'btn sm ghost'},'Daha fazla filtre'),h('div',{class:'row'},
+        h('select',{'data-bind':'provider','aria-label':'Sağlayıcı filtresi'},h('option',{value:''},'Tüm sağlayıcılar'),['claude','codex','antigravity'].map(p=>h('option',{value:p,selected:q.provider===p||null},providerName(p)))),
+        h('select',{'data-bind':'win','aria-label':'Zaman filtresi'},h('option',{value:''},'Tüm zamanlar'),[['1h','Son 1 saat'],['24h','Son 24 saat'],['7d','Son 7 gün']].map(([v,l])=>h('option',{value:v,selected:q.win===v||null},l))))),
       q.q||q.statuses||q.project||q.provider||q.win||q.view?h('button',{class:'btn sm ghost',type:'button','data-act':'clear'},'Filtreleri temizle'):null);
     const sort={key:q.sort||'updated',dir:q.dir||'desc'};
     let body;
@@ -49,17 +50,14 @@ export const tasksList={
       body=h('div',null,table({rows:d.items,key:t=>t.id,href:t=>link({route:'tasks',id:t.id}),caption:'Görevler',sort,
         empty:{title:d.total===0&&!(q.q||q.statuses||q.project||q.provider||q.win||q.view)?'Henüz görev yok':'Filtreyle eşleşen görev yok',detail:d.total===0&&!(q.q||q.statuses||q.project||q.provider||q.win||q.view)?'“Yeni görev” ile ilk görevi başlatın.':'Filtreleri temizleyip yeniden deneyin.'},
         cols:[{label:'Durum',sort:'status',render:t=>h('span',{class:'row nw'},statusBadge(t.status),t.pendingControl?toneBadge('warn',t.pendingControl==='pause'?'durdurma bekliyor':'iptal bekliyor','clock'):null)},
-          {label:'Görev',cls:'wrap',render:t=>h('div',{style:{minWidth:'220px',maxWidth:'420px'}},h('div',{class:'trunc',title:t.prompt},firstLine(t.prompt,110)),h('div',{class:'row'},h('div',{class:'faint mono'},shortId(t.id)+(t.priority?` · öncelik ${t.priority}`:'')),t.origin==='chat'?tag('Sohbet'):null))},
+          {label:'Görev',cls:'wrap',render:t=>h('div',{style:{minWidth:'220px',maxWidth:'460px'}},h('div',{class:'trunc',title:t.prompt},firstLine(t.prompt,110)),
+            h('div',{class:'row'},t.code?h('span',{class:'faint',title:stopInfo(t.code).explain},stopInfo(t.code).title):t.commitWithheld?toneBadge('warn','commit tutuldu','alert'):t.commit?h('span',{class:'faint mono'},'commit '+t.commit):h('span',{class:'faint mono'},shortId(t.id)),t.origin==='chat'?tag('Sohbet'):null))},
           {label:'Proje',hideM:true,render:t=>h('span',{title:t.project.root},midTrunc(t.project.name,24))},
-          {label:'Aşama',hideM:true,render:t=>h('div',null,phases(phaseOf(t)),t.nodes.total?h('div',{class:'faint'},`${t.nodes.done}/${t.nodes.total} düğüm tamam`):h('div',{class:'faint'},'plan yok'))},
-          {label:'Lider / model',hideM:true,render:t=>t.leader?`${providerName(t.leader.provider)}${t.leader.model?' · '+t.leader.model:''}`:'—'},
-          {label:'Süre',sort:'created',num:true,hideM:true,render:t=>h('span',{'data-live':'1'},fmtDur(t.elapsedMs))},
-          {label:'Bütçe',hideM:true,num:true,render:t=>t.calls?`${t.calls}${t.callLimit?' / '+t.callLimit:''} çağrı`:(t.callLimit?`0 / ${t.callLimit} çağrı`:'—')},
-          {label:'Sonuç / kod',render:t=>t.code?h('span',{title:stopInfo(t.code).explain},stopInfo(t.code).title):t.commitWithheld?toneBadge('warn','commit tutuldu','alert'):t.commit?h('span',{class:'mono'},t.commit):'—'},
+          {label:'İlerleme',hideM:true,render:t=>h('div',null,phases(phaseOf(t)),t.nodes.total?h('div',{class:'faint'},`${t.nodes.done}/${t.nodes.total} adım`):h('div',{class:'faint'},'plan yok'))},
           {label:'Güncelleme',sort:'updated',render:t=>h('span',{'data-tick':'ago','data-ts':t.updatedAt},fmtAgo(t.updatedAt,now))}]}),
         h('div',{class:'row',style:{padding:'8px 12px',borderTop:'1px solid var(--border)'}},h('span',{class:'muted'},d.total?`${off+1}–${Math.min(off+PAGE,d.total)} / ${d.total} görev`:'0 görev'),h('span',{class:'sp'}),
           btn('Önceki',{act:'page',arg:'prev',cls:'sm',disabled:off===0}),btn('Sonraki',{act:'page',arg:'next',cls:'sm',disabled:off+PAGE>=d.total})));}
-    return h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Görevler'),h('div',{class:'sub'},'Görevleri arayın, filtreleyin ve durumlarını takip edin.')),btn('Yeni görev',{act:'new-task',cls:'primary desktop-only',ic:'plus'})),
+    return h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Görevler')),btn('Yeni görev',{act:'new-task',cls:'primary desktop-only',ic:'plus'})),
       h('div',{class:'sec'},h('div',{class:'body',style:{padding:'8px 12px'}},filters),h('div',{class:'body flush'},body)));
   },
 };

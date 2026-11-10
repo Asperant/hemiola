@@ -1,7 +1,7 @@
 // Minimal keyed DOM morphing: update an existing tree in place so scroll position, focus, open <details>, selected rows, drawer and form input survive live refreshes.
 // Rule for authors: render functions are pure and may be re-run at any time; behaviour is attached by delegation (data-act / data-href), never by per-element listeners
 // (morphing keeps the OLD element, so a listener closure from a previous render would go stale).
-const PRESERVE_ATTR=new Set(['data-flash']);
+const PRESERVE_ATTR=new Set(['data-flash','data-dirty']);
 let ready=false;export const markReady=()=>{ready=true;};
 const compatible=(a,b)=>a.nodeType===b.nodeType&&(a.nodeType!==1||(a.localName===b.localName&&a.namespaceURI===b.namespaceURI));
 const keyOf=n=>n.nodeType===1?n.getAttribute('data-k'):null;

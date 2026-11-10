@@ -14,6 +14,7 @@ import {dagZoom,dagFit,dagActual} from '../ui/dag.js';
 import {toast} from '../ui/toast.js';
 import {confirmDialog} from '../ui/modal.js';
 
+export const TECH_TABS=['dag','runs','verification','security','usage','events'];
 export const TABS=[['overview','Genel'],['dag','Plan & DAG'],['runs','Çalıştırmalar'],['files','Dosyalar & Git'],['verification','Doğrulama'],['security','Güvenlik'],['usage','Kullanım'],['events','Olaylar'],['result','Sonuç']];
 const eventTabs={events:{},security:{category:'security,git'},verification:{type:'verification,verification_failure_typed,verification_refused'}};
 
@@ -74,9 +75,14 @@ export const taskDetail={
       h('div',{class:'row'},acts.map(a=>h('button',{class:['btn',a.tone],type:'button','data-act':'task-action','data-arg':`${t.id}:${a.id}`,disabled:!a.enabled||null,title:a.reason||null,'aria-disabled':a.enabled?null:'true'},a.label)),
         ['BLOCKED','FAILED','CANCELLED'].includes(t.status)?h('button',{class:'btn desktop-only',type:'button','data-act':'clone',title:'Aynı istek ve proje; yeni bütçeyle başlatılır'},icon('copy'),'Yeni görev olarak kopyala'):null));
     const band=decisionBand(dec,t,m.diff?.ok?m.diff.data:null,m.diff&&!m.diff.ok?m.diff.error:null);
-    const tabBar=tabs(TABS.map(([id,label])=>({id,label,href:link({route:'tasks',id:t.id,tab:id==='overview'?null:id}),badge:tabBadge(id,t,runs,m)})),tab,'Görev sekmeleri');
+    const technical=TECH_TABS.includes(tab);
+    const techWarn=TECH_TABS.map(id=>tabBadge(id,t,runs,m)).find(b=>typeof b==='string'&&b.startsWith('⚠'))||null;
+    const tabHref=id=>link({route:'tasks',id:t.id,tab:id==='overview'?null:id});
+    const tabBar=tabs([['overview','Genel'],['files','Dosyalar'],['result','Sonuç'],['dag','Teknik']].map(([id,label])=>({id,label,href:tabHref(id),badge:id==='files'?tabBadge('files',t,runs,m):id==='dag'?techWarn:null})),technical?'dag':tab,'Görev sekmeleri');
+    // the technical section keeps every evidence view (plan, runs, checks, protection, usage, events) one click away
+    const techBar=technical?tabs(TABS.filter(([id])=>TECH_TABS.includes(id)).map(([id,label])=>({id,label,href:tabHref(id),badge:tabBadge(id,t,runs,m)})),tab,'Teknik ayrıntılar'):null;
     const content=T.render(tab,{t,live,runs,m,route,ctx,now});
-    return h('div',null,header,band,tabBar,h('div',{class:'task-grid'},h('div',{class:'task-main',role:'tabpanel'},content),summaryRail(t,live,runs,now)));
+    return h('div',null,header,band,tabBar,techBar,h('div',{class:'task-grid'},h('div',{class:'task-main',role:'tabpanel'},content),summaryRail(t,live,runs,now)));
   },
 };
 function tabBadge(id,t,runs,m){

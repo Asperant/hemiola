@@ -39,7 +39,7 @@ function paintShell(){
   const r=page.route||parseHash();
   const crumbs=page.view&&page.view.crumbs?page.view.crumbs(r,page.model):[{label:ROUTE_TITLE[r.route]||'Sistem durumu'}];
   patch($('#rail-nav'),renderRail(r,state.prefs));patch($('#rail-foot'),frag(renderRailFoot(state,build)));
-  patch($('#top'),frag(renderTop(crumbs,state)));patch($('#bottom'),frag(renderBottom(r,state)));
+  patch($('#top'),frag(renderTop(crumbs,state,r)));patch($('#bottom'),frag(renderBottom(r,state)));
   app.setAttribute('data-rail',state.prefs.rail);
   app.setAttribute('data-route',r.route);app.setAttribute('data-chat-thread',r.route==='chat'&&r.id?'true':'false');
 }

@@ -1,4 +1,5 @@
 // Providers: each provider is ONE entity (availability, policy, capacity, quota + trend, usage, models, success data, adaptive state, reservations).
+import {systemTabs} from '../ui/shell.js';
 import {h} from '../core/dom.js';
 import {get,settle,qs} from '../core/api.js';
 import {section,table,badge,toneBadge,kv,quotaBar,spark,tag,mono,errBox,skeleton,empty,btn,fold,tick,rawBlock,meter} from '../ui/components.js';
@@ -29,7 +30,7 @@ export const providersList={
     const waiting=q?section('Kota nedeniyle bekleyen görevler',q.waiting.length?table({rows:q.waiting,key:w=>w.taskId,href:w=>link({route:'tasks',id:w.taskId}),caption:'Kota bekleyenler',cols:[{label:'Görev',cls:'wrap',render:w=>w.prompt?String(w.prompt).split('\n')[0].slice(0,80):mono(shortId(w.taskId))},{label:'Sonraki kontrol',render:w=>w.nextAt?h('span',{'data-tick':'until','data-ts':w.nextAt},fmtUntil(w.nextAt,now)):'—'},{label:'Bekleme sayısı',num:true,render:w=>String(w.waits)}]}):h('div',{class:'muted'},'Kota nedeniyle bekleyen görev yok.'),{flush:q.waiting.length>0,id:'qwait'}):null;
     const hand=q?section('Devredilen işler',q.transferred.length||q.pendingTransfer.length?table({rows:[...q.pendingTransfer.map(x=>({...x,pending:true})),...q.transferred],key:x=>x.taskId+x.node+(x.at||'p'),href:x=>link({route:'tasks',id:x.taskId}),caption:'Devirler',cols:[{label:'Düğüm',render:x=>mono(x.node)},{label:'Kimden',render:x=>providerName(x.from)},{label:'Kime',render:x=>x.to?providerName(x.to):toneBadge('warn','beklemede','clock')},{label:'Zaman',render:x=>x.at?fmtDateTime(x.at):'—'}]}):h('div',{class:'muted'},'Devredilen iş yok.'),{flush:q.transferred.length+q.pendingTransfer.length>0,id:'handoffs'}):null;
     const errs=q?section('Son sağlayıcı hataları',q.lastErrors.length?table({rows:q.lastErrors,key:e=>e.taskId+e.at,href:e=>link({route:'tasks',id:e.taskId}),caption:'Hatalar',cols:[{label:'Zaman',render:e=>h('span',{class:'mono'},fmtDateTime(e.at))},{label:'Sağlayıcı',render:e=>providerName(e.provider)},{label:'Tür',render:e=>e.kind||'—'},{label:'Ham mesaj',cls:'wrap',render:e=>h('span',{class:'faint wrap-any'},String(e.error||'').slice(0,200))}]}):h('div',{class:'muted'},'Kayıtlı hata yok.'),{flush:q.lastErrors.length>0,id:'errs'}):null;
-    return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Sağlayıcılar'),h('div',{class:'sub'},'Bağlantı, kota ve kullanım durumu.'))),section('Sağlayıcılar',body,{flush:true}),waiting,hand,errs);
+    return h('div',{class:'stack',style:{gap:'var(--gap)'}},systemTabs('providers'),h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Sağlayıcılar'),h('div',{class:'sub'},'Bağlantı, kota ve kullanım durumu.'))),section('Sağlayıcılar',body,{flush:true}),waiting,hand,errs);
   },
 };
 
