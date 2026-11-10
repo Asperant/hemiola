@@ -115,6 +115,12 @@ test('intent classification gives explicit negation priority and leaves ambiguit
   assert.equal(classifyUserIntent(''), 'unknown');
 });
 
+test('Turkish question particles are consistent with and without punctuation',()=>{
+  for(const text of ['Bunu düzeltebilir misin','Bu hatayı düzeltir misin','Ekler misin','Bu doğru mu','Bunu yapabilir misiniz','Bunu düzeltebilir misin?'])
+    assert.equal(classifyUserIntent(text),'question',text);
+  assert.equal(classifyUserIntent('Bugün bu dosyayı düzelt.'),'change','Unicode question matching does not turn ordinary Turkish words into questions');
+});
+
 test('English negation and missing authorization never authorize a model-proposed task', () => {
   const denied = [
     'Do not add files.',
