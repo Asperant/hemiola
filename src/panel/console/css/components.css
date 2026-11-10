@@ -104,7 +104,9 @@ button.chip{cursor:pointer}button.chip[aria-pressed="true"]{background:var(--acc
 .modal>footer{display:flex;gap:var(--s-4);justify-content:flex-end;align-items:center;padding:var(--s-5) var(--s-6);border-top:var(--bw) solid var(--border);background:var(--surface-2)}
 .impact{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:var(--s-3)}
 .impact li{display:grid;grid-template-columns:96px 1fr;gap:var(--s-4)}.impact li b{color:var(--text-2);font-weight:600}
-#toasts{position:fixed;right:var(--s-6);bottom:var(--s-6);display:flex;flex-direction:column;gap:var(--s-3);z-index:var(--z-toast);max-width:min(420px,calc(100vw - 32px))}
+/* notifications sit at the top, below the bar: at the bottom they covered the composer's send button and the dialogs' confirm buttons */
+#toasts{position:fixed;right:var(--s-6);top:calc(var(--top-h) + var(--s-4));display:flex;flex-direction:column;gap:var(--s-3);z-index:var(--z-toast);max-width:min(420px,calc(100vw - 32px));pointer-events:none}/* text only: clicks always reach the controls underneath */
+@media (max-width:767px){#toasts{left:var(--s-4);right:var(--s-4);max-width:none}}
 .toast{background:var(--text);color:var(--text-inverse);padding:var(--s-4) var(--s-5);border-radius:var(--r-2);display:flex;gap:var(--s-4);align-items:flex-start}
 .toast.bad{background:var(--bad);color:var(--text-inverse)}
 .palette{width:min(620px,100%);background:var(--surface);border:var(--bw) solid var(--control-border);border-radius:var(--r-3);overflow:hidden}
@@ -121,3 +123,5 @@ button.chip{cursor:pointer}button.chip[aria-pressed="true"]{background:var(--acc
 pre.raw{margin:0;padding:var(--s-4);background:var(--surface-2);border:var(--bw) solid var(--border);border-radius:var(--r-1);font:var(--fs-sm)/1.4 var(--mono);overflow:auto;max-height:340px;white-space:pre-wrap;overflow-wrap:anywhere}
 .tag{display:inline-block;padding:0 var(--s-3);border:var(--bw) solid var(--border);border-radius:var(--r-1);font-size:var(--fs-xs);color:var(--text-2);background:var(--surface-2);white-space:nowrap}
 .lg{display:flex;gap:var(--s-5);flex-wrap:wrap;font-size:var(--fs-xs);color:var(--text-2)}
+/* a title followed by tabs / stack gap should not add three margins on top of each other */
+.stack>.page-h{margin-bottom:0}.page-h+.tabs,.stack>.tabs{margin-top:0}

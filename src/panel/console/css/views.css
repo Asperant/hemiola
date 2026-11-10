@@ -48,11 +48,11 @@
 .dag-node.st-ok .box{fill:var(--ok-bg);stroke:var(--ok)}.dag-node.st-info .box{fill:var(--info-bg);stroke:var(--info)}.dag-node.st-unk .box{fill:var(--surface);stroke:var(--unk)}
 .dag-node.crit .box{stroke-width:2.4}.dag-node.sel .box{stroke:var(--accent);stroke-width:3}
 .dag-node:focus-visible .box{stroke:var(--focus);stroke-width:3}
-.dag-node text{font:11px var(--font);fill:var(--text)}.dag-node .k{font-weight:700;font-family:var(--mono)}.dag-node .g,.dag-node .m,.dag-node .st{fill:var(--text-2)}.dag-node .rw{font-weight:700;fill:var(--text-2)}
+.dag-node text{font:12px var(--font);fill:var(--text)}.dag-node .k{font-weight:700;font-family:var(--mono)}.dag-node .g,.dag-node .m,.dag-node .st{fill:var(--text-2)}.dag-node .rw{font-weight:700;fill:var(--text-2)}
 .dag-node .m .redirected{fill:var(--warn)}
 /* ---- Gantt ---- */
 .gantt-box{overflow:auto;border:var(--bw) solid var(--border);border-radius:var(--r-2);background:var(--surface-2)}
-.gantt-svg{display:block;min-width:640px}.gantt-svg text{font:11px var(--font);fill:var(--text-2)}.gantt-svg .gl{fill:var(--text)}.gantt-svg .gx{stroke:var(--border);stroke-dasharray:2 3}.gantt-svg .gh{stroke:var(--border)}
+.gantt-svg{display:block;min-width:640px}.gantt-svg text{font:12px var(--font);fill:var(--text-2)}.gantt-svg .gl{fill:var(--text)}.gantt-svg .gx{stroke:var(--border);stroke-dasharray:2 3}.gantt-svg .gh{stroke:var(--border)}
 .gbar{cursor:pointer}.gbar .gb{fill:var(--unk-bg);stroke:var(--unk);stroke-width:1.2}.gbar.st-ok .gb{fill:var(--ok-bg);stroke:var(--ok)}.gbar.st-info .gb{fill:var(--info-bg);stroke:var(--info)}.gbar.st-warn .gb{fill:var(--warn-bg);stroke:var(--warn)}.gbar.st-bad .gb{fill:var(--bad-bg);stroke:var(--bad)}
 .gbar.live .gb{stroke-dasharray:5 2}.gbar .gbt{fill:var(--text);font-weight:600}.gbar .gbs{fill:var(--ok);font-weight:700}.gbar .gwait{fill:var(--surface-3);stroke:var(--border-strong);stroke-dasharray:2 2}
 .gbar:focus-visible .gb{stroke:var(--focus);stroke-width:3}
@@ -78,6 +78,7 @@
  textarea{font-size:16px}
  .srow>input,.srow>select{width:100%;flex:none}
  label.check{min-height:44px}
+ .rail a.nav{height:44px}
  input[type=checkbox],input[type=radio]{width:22px;height:22px}
  .tabs{flex-wrap:wrap;overflow:visible}
  .tabs a{height:44px}

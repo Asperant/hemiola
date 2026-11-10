@@ -874,3 +874,11 @@ test('type scale: no visible text below 12 px on the main screens, body text is 
  await go(page,f.base,'#/tasks/'+f.seeded.ids.parallel);await page.click('button[data-arg$=":cancel"]');await page.waitForSelector('.modal.danger');const danger=await page.evaluate(()=>({border:getComputedStyle(document.querySelector('.modal')!).borderTopColor,btn:getComputedStyle(document.querySelector('.modal footer .danger')!).backgroundColor}));
  assert.notEqual(danger.border,'rgb(0, 0, 0)');assert.notEqual(danger.btn,'rgba(0, 0, 0, 0)','the destructive confirm button is filled, not a plain outline');
 });
+
+test('a notification never covers the controls the person needs next: it appears below the top bar, not over the send button',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Toast'});await go(page,f.base,'#/chat/'+c.id);
+ await page.locator('.chat-manage summary').click();await page.click('[data-act="rename-chat"]');await page.fill('.modal input','Yeni ad');await page.click('.modal footer .primary');await page.waitForSelector('#toasts > *');
+ const covered=await page.evaluate(()=>{const b=document.querySelector('button[data-act="send-chat"]')!.getBoundingClientRect();const el=document.elementFromPoint(b.x+b.width/2,b.y+b.height/2);return !el||!el.closest('button[data-act="send-chat"]');});assert.equal(covered,false,'the toast does not sit on top of the send button');
+ await page.fill('.chat-input','Hemen gönder');await page.click('button[data-act="send-chat"]',{timeout:3000});await page.waitForFunction(()=>document.querySelector('.chat-message.user'));
+ const top=await page.$eval('#toasts',(e:any)=>e.getBoundingClientRect().top);assert.ok(top<120,'toasts are at the top of the page, got '+top);assert.equal(await page.$eval('#toasts',(e:any)=>getComputedStyle(e).pointerEvents),'none','a notification never intercepts a click (it is text only)');
+});
