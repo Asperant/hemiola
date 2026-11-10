@@ -152,6 +152,7 @@ function onKey(e){
 let bindTimer=null;
 function onInput(e){
   const el=e.target.closest&&e.target.closest('[data-bind]');if(!el||!page.view||!page.view.acts||!page.view.acts.bind)return;
+  if(el.tagName==='SELECT')return;// a select fires input AND change; onChange handles it once (otherwise a save would be sent twice and the second would conflict)
   clearTimeout(bindTimer);const apply=()=>page.view.acts.bind(el.dataset.bind,el.value,el,ctx());
   if(el.tagName==='INPUT'&&el.type==='search')bindTimer=setTimeout(apply,300);else apply();
 }

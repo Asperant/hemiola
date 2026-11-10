@@ -92,7 +92,7 @@ function files({t,m}){
   const trustBox=h('div',{class:'stack'},toneBadge(trust[0],trust[1],trust[0]==='ok'?'check':'alert'),gt.root?h('div',null,'Depo kökü: ',mono(gt.root)):null,gt.untrusted?h('div',{class:'tone-bad'},'⚠ Depo kontrol dosyaları görev sırasında değişti ya da sonradan depo oluşturuldu: bu depoda Git güvenlik nedeniyle çalıştırılmadı.'):null);
   const own=[];for(const n of t.nodes)for(const sp of n.scopes)own.push({scope:sp,node:n.key,ro:n.readOnly,status:n.status});
   const diff=m.diff?.ok?m.diff.data:null;
-  const diffBox=m.diff&&!m.diff.ok?errBox(m.diff.error):diff?h('div',{class:'stack'},
+  const diffBox=m.diff&&!m.diff.ok?(m.diff.status===409?h('div',{class:'muted',role:'status'},'Dosya farkı gösterilemiyor: '+m.diff.error):errBox(m.diff.error)):diff?h('div',{class:'stack'},
     h('div',{class:'row'},h('span',{class:'muted'},diff.commit?`${diff.files.length} dosya · commit ${String(diff.commit).slice(0,12)}`:`${diff.files.length} dosya · anlık çalışma ağacı farkı`),diff.omittedFiles?h('span',{class:'faint'},`${diff.omittedFiles} gizli/özel dosya gösterilmedi`):null,
       diff.revertAvailable?btn('Güvenli geri al',{act:'revert-task',arg:`${t.id}:${diff.commit}:${diff.head}`,cls:'danger'}):null),
     diff.note?h('div',{class:'muted'},diff.note):null,diff.revertReason?h('div',{class:'muted'},diff.revertReason):null,

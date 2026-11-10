@@ -66,10 +66,10 @@ export function writeHeartbeat(dir:string,o:{at?:number;pid?:number;state?:'runn
 }
 export type Seeded={ids:Record<string,string>;cwd:string;calls:any[]};
 /** Seed the representative scenarios. `cwd` must be an existing directory (task creation validates it elsewhere; here rows are written directly). */
-export function seed(store:Store,dataDir:string,cwd:string,sc:Scenario={}):Seeded{
+export function seed(store:Store,dataDir:string,cwd:string,sc:Scenario={},repo?:{commit:string;pin:any}):Seeded{
  const now=Date.now();const ids:Record<string,string>={};const want=new Set(sc.tasks??['completed']);let calls:any[]=[];
  if(want.has('completed')){
-  const id=taskRow(store,{prompt:'Add retry with backoff to the sync client and cover it with tests.\nKeep the public API unchanged.',cwd,status:'COMPLETED',createdAt:now-50*60_000,updatedAt:now-40*60_000,payload:{phase:'done',leader:{provider:'claude',model:'sonnet',effort:'medium'},validated:true,commit:'a3d84472acb8f1e0c2b7d9a4e5f60718293a4b5c',gitPin:{top:cwd,gitDir:cwd+'/.git',commonDir:cwd+'/.git',control:'x',at:now-50*60_000},result:'Retry added. 12 tests pass.',report:{counts:{verified:4,implemented:0,partial:0,blocked:0,not_attempted:0},nodes:['a','b','c','d'].map(k=>({key:k,status:'verified'}))}}});ids.completed=id;
+  const id=taskRow(store,{prompt:'Add retry with backoff to the sync client and cover it with tests.\nKeep the public API unchanged.',cwd,status:'COMPLETED',createdAt:now-50*60_000,updatedAt:now-40*60_000,payload:{phase:'done',leader:{provider:'claude',model:'sonnet',effort:'medium'},validated:true,commit:repo?.commit??'a3d84472acb8f1e0c2b7d9a4e5f60718293a4b5c',gitPin:repo?.pin??{top:cwd,gitDir:cwd+'/.git',commonDir:cwd+'/.git',control:'x',at:now-50*60_000},result:'Retry added. 12 tests pass.',report:{counts:{verified:4,implemented:0,partial:0,blocked:0,not_attempted:0},nodes:['a','b','c','d'].map(k=>({key:k,status:'verified'}))}}});ids.completed=id;
   const ks=['a','b','c','d'];ks.forEach((k,i)=>store.saveNode(id,node(id,k,{deps:i===3?['a','b','c']:[],scopes:[`src/${k}.py`],ro:false})));
   const t=now-49*60_000;addRun(store,{taskId:id,node:'plan',role:'plan',provider:'claude',model:'sonnet',start:t,dur:12_000,sandbox:'proven',n:1});
   ks.forEach((k,i)=>addRun(store,{taskId:id,node:k,role:'node',provider:i%2?'codex':'antigravity',model:i%2?'gpt-6.1-sol':'gemini-3.8-flash-low',start:t+15_000+i*2_000,dur:60_000+i*9_000,sandbox:'proven',n:2+i}));

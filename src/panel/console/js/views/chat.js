@@ -35,7 +35,7 @@ export default {
   return {list,projects,prefs,models,worker,security,config,detail,taskCards};
  },
  acts:{
-  bind(name,value,el,ctx){if(name==='search')setQuery({q:value||null});if(name==='model-pref')saveConversationModel(value,el,ctx);rememberApprovalDraft(name,value);},
+  bind(name,value,el,ctx){if(name==='search')setQuery({q:value||null});if(name==='thread-model')saveConversationModel(value,el,ctx);rememberApprovalDraft(name,value);},
   async 'new-chat'(arg,el,ctx){const current=ctx.route.id?ctx.model?.detail?.ok?ctx.model.detail.data.conversation:null:null;if(ctx.route.id&&!current){toast('Açık sohbetin proje ve model bağlamı okunamadı; yeni sohbet açılmadı.',{tone:'bad'});return;}const root=current?current.project_root:document.querySelector('[data-bind="new-project"]')?.value||null;const model=current?(current.model_pref?parseModelPref(current.model_pref):null):parseModel(document.querySelector('[data-bind="new-model"]')?.value||'auto');el.disabled=true;try{const r=await post('/api/conversations',{...(root?{projectRoot:root}:{}),modelPref:model});location.hash='#/chat/'+encodeURIComponent(r.conversation.id);}catch(e){toast(e.message||'Sohbet açılamadı.',{tone:'bad'});el.disabled=false;}},
   'toggle-archived'(arg){setQuery({archived:arg==='1'?null:'1',q:null});},
   'open-task-drawer'(arg){if(/^[0-9a-f-]{36}$/i.test(String(arg)))setQuery({drawer:'task:'+arg});},
@@ -76,7 +76,7 @@ function modelsOf(result){return result?.ok?enabledChatModels(result.data.models
 function modelSelect(models,value,name,revision=null){return h('select',{class:'input','data-bind':name,'data-revision':revision==null?null:String(revision),'data-saved-value':modelKey(value),'aria-label':'Sohbet modeli'},h('option',{value:'auto',selected:!value},'Otomatik'),models.flatMap(m=>{
  const efforts=m.effortOptions?.length?m.effortOptions:[null];return efforts.map(e=>{const option={provider:m.provider,model:m.model,effort:e};return h('option',{value:modelKey(option),selected:modelKey(value)===modelKey(option)},`${providerName(m.provider)} · ${m.label||m.model}${e?' · '+effortName(e):''}`);});
  }));}
-function projectSelect(items,name){return h('select',{class:'input','data-bind':name,'aria-label':'Proje seçimi'},h('option',{value:''},'Projesiz sohbet'),items.map(p=>h('option',{value:p.root},p.name+' · '+p.root)));}
+function projectSelect(items,name){return h('select',{class:'input','data-bind':name,'data-user-state':'','aria-label':'Proje seçimi'},h('option',{value:''},'Projesiz sohbet'),items.map(p=>h('option',{value:p.root},p.name+' · '+p.root)));}
 function effortName(e){return ({low:'düşük',medium:'orta',high:'yüksek',xhigh:'çok yüksek',max:'en yüksek'})[e]||e;}
 async function saveConversationModel(value,el,ctx){if(!ctx.route.id)return;let model;try{model=parseModel(value);}catch{return;}const form=document.querySelector('[data-chat-composer]'),previous=form?._chatSelectedModel??null,previousSelectValue=el.dataset.savedValue??'auto';updateChatComposerModel(form,model);const revision=Number(el.dataset.revision);el.disabled=true;try{const saved=await post('/api/conversations/'+escPath(ctx.route.id),{modelPref:model,revision});if(Number.isSafeInteger(saved?.conversation?.updated_at))el.dataset.revision=String(saved.conversation.updated_at);el.dataset.savedValue=el.value;el.disabled=false;}catch(e){updateChatComposerModel(form,previous);el.value=previousSelectValue;toast(e.status===409?'Sohbet başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Model tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;}}
 function sandboxWarning(result){if(!result?.ok)return null;const mode=result.data.posture?.sandbox?.mode;if(mode&&mode!=='off')return null;return h('p',{class:'chat-warning',role:'status'},'Sandbox kapalı. Salt okunur sohbet yanıtları güvenlik nedeniyle başlatılmaz. Güvenlik ayarlarını kontrol edin.');}
@@ -85,7 +85,7 @@ async function loadTaskCards(detail){
  for(const action of detail.actions||[])if(action.task_id)linked.add(action.task_id);
  const wanted=new Set(linked);
  for(const action of detail.actions||[]){const target=action.payload?.action?.task;if(action.kind==='suggest_revert'&&linked.has(target))wanted.add(target);}
- const pairs=await Promise.all([...wanted].slice(0,30).map(async id=>{const [task,live,diff]=await Promise.all([settle(get('/api/tasks/'+escPath(id))),settle(get('/api/tasks/'+escPath(id)+'/live')),settle(get('/api/tasks/'+escPath(id)+'/diff'))]);return [id,{task,live,diff}];}));
+ const pairs=await Promise.all([...wanted].slice(0,30).map(async id=>{const task=await settle(get('/api/tasks/'+escPath(id)));/* a task that has not started has no pinned repository or baseline yet: asking for its diff is a guaranteed 409, so it is not requested */const started=!task.ok||task.data.status!=='READY';const [live,diff]=await Promise.all([settle(get('/api/tasks/'+escPath(id)+'/live')),started?settle(get('/api/tasks/'+escPath(id)+'/diff')):Promise.resolve({ok:false,error:'Görev henüz başlamadı; dosya farkı yok.',status:409})]);return [id,{task,live,diff}];}));
  return Object.fromEntries(pairs);
 }
 function renderThread({m,detail,available,ctx,route}){

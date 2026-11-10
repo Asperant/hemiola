@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {mkdirSync,writeFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -190,7 +191,7 @@ test('projects are derived from the pinned Git root, else the nearest .git ances
  const plain=join(f.dir,'plain');mkdirSync(plain);taskRow(f.store,{prompt:'plain dir task',cwd:plain,status:'READY',createdAt:Date.now()-500});
  f.store.db.prepare('INSERT INTO project_memory(project,topic,content,source_task,verified,created_at,kind,status) VALUES(?,?,?,?,?,?,?,?)').run(f.cwd,'arch','uses sqlite',null,1,Date.now(),'architecture','current');
  const list=(await get(f.base,s,'/api/projects')).body.items;
- const root=list.find((p:any)=>p.root===f.cwd);assert.ok(root,'git root found by walking up from a sub directory');assert.equal(root.isGit,true);assert.equal(root.tasks.total,3);assert.equal(root.memory.n,1);assert.ok(root.lastCommit.hash.startsWith('a3d84472'));
+ const root=list.find((p:any)=>p.root===f.cwd);assert.ok(root,'git root found by walking up from a sub directory');assert.equal(root.isGit,true);assert.equal(root.tasks.total,3);assert.equal(root.memory.n,1);assert.ok(root.lastCommit.hash.startsWith(execFileSync('git',['rev-parse','--short=8','HEAD'],{cwd:f.cwd,encoding:'utf8'}).trim()),'last commit is the fixture repository HEAD');
  const pl=list.find((p:any)=>p.root===plain);assert.equal(pl.isGit,false);assert.equal(pl.tasks.waiting,1);
  assert.deepEqual(projectOf(sub,null).root,f.cwd);assert.equal(projectOf(plain,null).isGit,false);assert.equal(projectOf('/nonexistent/dir/x',null).isGit,false);
  const d=(await get(f.base,s,'/api/projects/detail?root='+encodeURIComponent(f.cwd))).body;

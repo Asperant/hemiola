@@ -4,11 +4,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {startFixture,loginUrl,type FixtureOpts} from './console-fixture-server.js';
 import {ChatStore} from '../src/chat/store.js';
+import {capturePin} from '../src/execution/git-pin.js';
 import {confirmChatAction,recordAssistantAction} from '../src/chat/action-service.js';
 
 const PW=process.env.PLAYWRIGHT_CORE||join(homedir(),'.local/share/ai-orchestrator/tools/playwright/node_modules/playwright-core');
@@ -25,7 +27,9 @@ async function open(t:any,fx:FixtureOpts={},o:{w?:number;h?:number;scheme?:'ligh
  const f=await startFixture(fx);let fixtureClosing:Promise<void>|null=null;const closeFixture=()=>fixtureClosing??(fixtureClosing=f.close());t.after(()=>closeFixture());
  const ctx=await browser.newContext({viewport:{width:o.w??1440,height:o.h??900},colorScheme:o.scheme??'dark'});let closing:Promise<void>|null=null;const close=()=>closing??(closing=(async()=>{try{await ctx.close();}finally{await closeFixture();}})());t.after(()=>close());
  const page:Page=await ctx.newPage();const errors:string[]=[];
- page.on('pageerror',(e:any)=>errors.push('PAGEERROR '+e.message));page.on('console',(m:any)=>{if(m.type()==='error')errors.push('CONSOLE '+m.text());});page.on('requestfailed',(r:any)=>{if(!/\/api\/stream/.test(r.url()))errors.push('REQFAIL '+new URL(r.url()).pathname);});page.on('response',(r:any)=>{if(r.status()>=400)errors.push(`HTTP ${r.status()} ${new URL(r.url()).pathname}`);});
+ page.on('pageerror',(e:any)=>errors.push('PAGEERROR '+e.message));// GET /api/tasks/:id/diff answers 409 by contract when a task has no pinned repository/commit (never started, withheld, non-git): that is an expected "diff unavailable" state, not a fault.
+ const diffUnavailable=(u:string)=>/\/api\/tasks\/[0-9a-f-]{36}\/diff$/.test(new URL(u).pathname);
+ page.on('console',(m:any)=>{if(m.type()==='error'&&!(/status of 409/.test(m.text())&&diffUnavailable(m.location().url||'http://x/')))errors.push('CONSOLE '+m.text());});page.on('requestfailed',(r:any)=>{if(!/\/api\/stream/.test(r.url()))errors.push('REQFAIL '+new URL(r.url()).pathname);});page.on('response',(r:any)=>{if(r.status()>=400&&!(r.status()===409&&diffUnavailable(r.url())))errors.push(`HTTP ${r.status()} ${new URL(r.url()).pathname}`);});
  await page.goto(loginUrl(f.base));
  try{await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});}
  catch(error){let pageState:any={};try{pageState=await page.evaluate(()=>({readyState:document.readyState,consoleReady:(window as any).__consoleReady===true,title:document.title,body:document.body.innerText.slice(0,500),scripts:[...document.scripts].map(s=>s.src?new URL(s.src).pathname:'inline')}));}catch{/* page may already be closed */}console.error(`# console readiness failed: ${JSON.stringify({message:error instanceof Error?error.message:String(error),path:new URL(page.url()).pathname,pageState,errors})}`);throw error;}
@@ -48,7 +52,7 @@ test('chat home and conversation: searchable route, safe Markdown text, composer
  const chat=new ChatStore(f.store.db),conversation=chat.createConversation({title:'Safe preview'});const sent=chat.sendMessage(conversation.id,'Question',Date.now(),'44444444-4444-4444-8444-444444444444')!;
  f.store.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,?,'assistant','text',?,'{}',?)").run(conversation.id,sent.turnId,'**Safe** <img src=x onerror=alert(1)> [bad](javascript:alert(1))',Date.now());
  await go(page,f.base,'#/chat/'+conversation.id);assert.match(await text(page),/Safe preview/);assert.ok(await page.$('.chat-input'));assert.ok(await page.$('button[data-act="send-chat"]'));
- assert.equal(await page.$eval('.chat-markdown img',()=>true).catch(()=>false),false,'hostile HTML stays text');assert.match(await text(page,'.chat-markdown'),/onerror=alert/);
+ assert.equal(await page.$eval('.chat-markdown img',()=>true).catch(()=>false),false,'hostile HTML stays text');assert.match(await text(page,'.chat-message.assistant .chat-markdown'),/onerror=alert/);
  const dims=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,layout:document.querySelector('.chat-layout')?.getBoundingClientRect().width}));assert.equal(dims.scroll,dims.width,'no horizontal page overflow at 390 px');assert.ok((dims.layout||0)<=dims.width);
  assert.equal(await page.isVisible('.bottom-nav'),false,'conversation uses the full phone viewport');assert.ok(await page.$('a.chat-back'));
  assert.deepEqual(errors,[],errors.join('\n'));
@@ -85,6 +89,8 @@ test('chat confirmation edits preserve drafts across polling and submit only the
  const bodies=await page.evaluate(()=>(window as any).__approvalRequests);assert.deepEqual(bodies[1],{expectStatus:'needs_confirmation',title:'Approved without supplemental goal'},'blank goal is omitted from the request');
  const blankRow=storeRow(f.store,blank.actionId),blankPayload=JSON.parse(blankRow.payload),blankTask=f.store.get(blankRow.task_id)!;assert.equal(Object.hasOwn(blankPayload,'approvedGoal'),false);assert.doesNotMatch(blankTask.prompt,/BLANK_MODEL_GOAL/);
  const queuedProposal=createProposal('Queued proposal title','MODEL_QUEUED_GOAL'),active=f.store.submit('Active fixture task',f.cwd);f.store.db.prepare("UPDATE tasks SET status='RUNNING' WHERE id=?").run(active);
+ // queueing is per conversation: the running task must have been started from THIS chat
+ f.store.db.prepare("INSERT INTO chat_actions(conversation_id,turn_id,kind,status,payload,task_id,created_at) VALUES(?,NULL,'start_task','started','{}',?,?)").run(queuedProposal.conversation.id,active,Date.now());
  const queued=confirmChatAction(f.store,{actionId:queuedProposal.actionId,expectStatus:'needs_confirmation',sandboxReady:true,workerReady:true,title:'Approved queued title',goal:'Edited approved goal\nsecond line',now:Date.now()});assert.equal(queued.status,'queued');
  await go(page,f.base,'#/chat/'+queuedProposal.conversation.id);const queuedCard=page.locator(`#message-${queuedProposal.messageId}`);await queuedCard.locator('.chat-approved-goal summary').click();assert.match(await queuedCard.locator('.chat-approved-goal').innerText(),/Edited approved goal\nsecond line/);assert.doesNotMatch(await queuedCard.locator('.chat-approved-goal').innerText(),/MODEL_QUEUED_GOAL/);
  const unscoped=chat.createConversation({title:'Project selection required'}),unscopedTurn=chat.sendMessage(unscoped.id,userRequest,Date.now())!;
@@ -113,16 +119,16 @@ test('chat: project/model context, first-message title, archive management and t
  await page.click('.chat-row:has-text("Manual before message")');await settle(page);await page.locator('.chat-manage summary').click();page.once('dialog',(dialog:any)=>dialog.accept());await page.click('.chat-manage-menu [data-act="delete-chat"]');await page.waitForFunction(()=>location.hash==='#/chat');assert.equal(chat.conversation(manual.id),undefined,'confirmed delete removes the conversation');
  const cardConversation=chat.createConversation({projectRoot:f.cwd,title:'Task card'});f.store.db.prepare("INSERT INTO messages(conversation_id,role,kind,content,meta,task_id,created_at) VALUES(?,'event','task_card','Task linked','{}',?,?)").run(cardConversation.id,f.seeded.ids.completed,Date.now());
  await go(page,f.base,'#/chat/'+cardConversation.id);await page.click('button[data-act="open-task-drawer"]');await page.waitForSelector('#drawer:not([hidden])');assert.match(await text(page,'#drawer-b'),/Add retry with backoff/);assert.equal(await page.$eval('#drawer',(e:any)=>getComputedStyle(e).position),'fixed');assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'task drawer fits the phone viewport');
- await page.click('#drawer button[data-act="close-drawer"]');await page.waitForSelector('#drawer[hidden]');await page.click('.chat-live-task a');await page.waitForFunction(()=>location.hash.includes('/tasks/'));assert.ok(await page.$('.task-grid'),'full task detail remains reachable from the chat card');
+ await page.click('#drawer button[data-act="close-drawer"]');await page.waitForSelector('#drawer[hidden]',{state:'attached'});await page.click('.chat-live-task a');await page.waitForFunction(()=>location.hash.includes('/tasks/'));await settle(page);assert.ok(await page.$('.task-grid'),'full task detail remains reachable from the chat card');
  assert.deepEqual(errors,[],errors.join('\n'));
 });
 
 test('chat attachments: client size cap gives a clear message; flagged secret-like content is excluded and explained',{skip:SKIP},async t=>{
  const {f,page,errors}=await open(t,{empty:true});const chat=new ChatStore(f.store.db),conversation=chat.createConversation({title:'Attachment safety'});await go(page,f.base,'#/chat/'+conversation.id);
- await page.locator('[data-chat-files]').setInputFiles({name:'too-large.txt',mimeType:'text/plain',buffer:Buffer.alloc(2_000_001,0x61)});await page.waitForFunction(()=>document.querySelector('[data-chat-upload-status]')?.textContent?.includes('boyut sınırı'));
+ await page.locator('[data-chat-files]').setInputFiles({name:'too-large.txt',mimeType:'text/plain',buffer:Buffer.alloc(2_000_001,0x61)});await page.waitForFunction(()=>document.querySelector('[data-chat-upload-status]')?.textContent?.includes('boyutu sınırı'));
  assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM attachments').get() as any).n,0,'client limit prevents an unnecessary upload request');
  await page.locator('[data-chat-files]').setInputFiles({name:'credentials.txt',mimeType:'text/plain',buffer:Buffer.from('api_key=abcdefghijklmnopqrstuvwxyz012345')});await page.waitForFunction(()=>document.querySelector('[data-chat-upload-status]')?.textContent?.includes('gönderilmeyecek'));
- assert.match(await text(page,'.chat-attachment-list'),/olası gizli bilgi saptandı; içeriği gönderilmiyor/);await page.fill('.chat-input','Please summarize the attachment');await page.click('button[data-act="send-chat"]');await page.waitForSelector('.chat-message.user .chat-warning');assert.match(await text(page,'.chat-message.user .chat-warning'),/Tarama her sırrı bulmayı garanti etmez/);
+ assert.match(await text(page,'.chat-attachment-list'),/olası gizli bilgi saptandı; içeriği gönderilmiyor/);await page.fill('.chat-input','Please summarize the attachment');await page.click('button[data-act="send-chat"]');await page.waitForSelector('.chat-message.user .chat-warning');assert.match(await text(page,'.chat-message.user .chat-warning'),/göreve gönderilmedi/);assert.match(await text(page,'.chat-attachment-note'),/tarama her sırrı bulmayı garanti etmez/);
  assert.deepEqual(errors,[],errors.join('\n'));
 });
 
@@ -269,14 +275,15 @@ test('tablet (1024): collapsed rail, drawer overlays the content with a scrim, w
 });
 
 test('no page-level horizontal overflow on key pages at 1920, 1440, 1024 and 390 px (long titles, paths and hashes included)',{skip:SKIP},async t=>{
- const sizes=[[1920,1080],[1440,900],[1024,768],[390,844]] as const;
+ const sizes=[[1920,1080],[1440,900],[1024,768],[390,844]] as const;const overflows:string[]=[];
  for(const [w,h] of sizes){
   const {page,f,close}=await open(t,{tasks:['completed','parallel','budget','cleanup','large','hostile']},{w,h});
   const ids=f.seeded.ids;
   for(const hh of ['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.cleanup,'#/tasks/'+ids.large+'/dag','#/runs','#/providers/codex','#/system','#/security','#/events','#/projects','#/settings/safety','#/settings/models','#/settings/providers','#/settings/quota','#/settings/tasks','#/settings/taskPolicy','#/settings/updates']){
-   await go(page,f.base,hh);const over=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);assert.ok(over<=1,`${w}px ${hh}: page overflows by ${over}px`);}
+   await go(page,f.base,hh);const info=await page.evaluate(()=>{const over=document.documentElement.scrollWidth-window.innerWidth;const culprits=over<=1?[]:[...document.querySelectorAll('#view *')].filter(e=>e.getBoundingClientRect().right>window.innerWidth+1).slice(0,4).map(e=>e.tagName.toLowerCase()+(e.className&&typeof e.className==='string'?'.'+e.className.split(' ')[0]:''));return {over,culprits};});overflows.push(...(info.over<=1?[]:[`${w}px ${hh}: page overflows by ${info.over}px (${info.culprits.join(', ')})`]));}
   await close();
  }
+ assert.deepEqual(overflows,[],overflows.join('\n'));
 });
 
 test('DAG: 60 nodes render quickly and remain usable — keyboard, zoom, fit, table alternative, node drawer, writer/read-only never by colour alone',{skip:SKIP},async t=>{
@@ -284,7 +291,8 @@ test('DAG: 60 nodes render quickly and remain usable — keyboard, zoom, fit, ta
  const t0=Date.now();await go(page,f.base,`#/tasks/${f.seeded.ids.large}/dag`);await page.waitForSelector('.dag-node');const ms=Date.now()-t0;assert.ok(ms<4000,'rendered in '+ms+' ms');
  assert.equal(await page.$$eval('.dag-node',(n:any[])=>n.length),60);
  assert.ok(await page.$$eval('.dag-node.ro',(n:any[])=>n.length)>0&&await page.$$eval('.dag-node.wr',(n:any[])=>n.length)>0);
- assert.ok(await page.$$eval('.dag-node',(ns:any[])=>ns.every(n=>/^(R|W)/.test(n.querySelector('.rw').textContent))),'every node carries an R/W glyph, not only a colour');
+ assert.ok(await page.$$eval('.dag-node',(ns:any[])=>ns.every(n=>/(Salt okunur|Dosya değiştirir)/.test(n.getAttribute('aria-label')||''))),'every node names read-only vs writer in text, not only a colour');
+ assert.ok(await page.$$eval('.dag-node.wr .bar',(bs:any[])=>bs.length>0&&bs.every(b=>Number(b.getAttribute('width'))>0))&&await page.$$eval('.dag-node.ro .bar',(bs:any[])=>bs.every(b=>Number(b.getAttribute('width'))===0)),'compact nodes mark writers with a shape (edge bar), not only a colour');
  assert.ok(await page.$$eval('.dag-node',(ns:any[])=>ns.every(n=>n.getAttribute('aria-label')&&n.getAttribute('tabindex')==='0')),'nodes are focusable and named');
  const w0=await page.$eval('.dag-svg',(s:any)=>Number(s.getAttribute('width')));await page.click('button[data-act="dag-zoom"][data-arg="in"]');const w1=await page.$eval('.dag-svg',(s:any)=>Number(s.getAttribute('width')));assert.ok(w1>w0);
  await page.click('button[data-act="dag-fit"]');const w2=await page.$eval('.dag-svg',(s:any)=>Number(s.getAttribute('width')));assert.ok(w2<=await page.$eval('.dag-box',(b:any)=>b.clientWidth));
@@ -303,8 +311,8 @@ test('DAG: 60 nodes render quickly and remain usable — keyboard, zoom, fit, ta
 });
 
 test('DAG: a live node duration ticks every second and stays attached to the node',{skip:SKIP},async t=>{
- const {page,f}=await open(t,{tasks:['parallel']});await go(page,f.base,`#/tasks/${f.seeded.ids.parallel}/dag`);await page.waitForSelector('.dag-node .m [data-tick="elapsed"]');
- const clock=page.locator('.dag-node .m [data-tick="elapsed"]').first();const label=clock.locator('..');const before=(await clock.textContent())||'';const providerLabel=(await label.textContent())?.replace(before,'')||'';await page.waitForTimeout(1200);const after=(await clock.textContent())||'';assert.notEqual(after,before,'the local ticker advances while the task response stays the same');assert.equal((await label.textContent())?.replace(after,''),providerLabel,'live ticking preserves provider/model metadata');
+ const {page,f}=await open(t,{tasks:['parallel']});await go(page,f.base,`#/tasks/${f.seeded.ids.parallel}/dag`);await page.waitForSelector('.dag-node [data-tick="elapsed"]');
+ const clock=page.locator('.dag-node [data-tick="elapsed"]').first();const node=clock.locator('xpath=ancestor::*[contains(@class,"dag-node")][1]');const route=node.locator('.m');const before=(await clock.textContent())||'';const providerLabel=(await route.textContent())||'';assert.ok(providerLabel.trim().length>0,'the node shows its provider/model');await page.waitForTimeout(1200);const after=(await clock.textContent())||'';assert.notEqual(after,before,'the local ticker advances while the task response stays the same');assert.equal(await route.textContent(),providerLabel,'live ticking preserves provider/model metadata');
 });
 
 test('Gantt: parallel live runs overlap and the live bars keep growing; protection is announced in text',{skip:SKIP},async t=>{
@@ -392,8 +400,8 @@ test('runs: global table opens a lifecycle drawer at #/runs/<callId>; the drawer
 test('providers: list → detail as one entity; read-only note; estimate only with enough data and labelled Tahmini; no write controls',{skip:SKIP},async t=>{
  const {page,f,close}=await open(t,{tasks:['completed']},{hash:'#/providers'});
  assert.equal(await page.$$eval('#view tbody tr',(r:any[])=>r.length),3);await page.click('#view tr[data-href] >> nth=1');await settle(page);assert.match(await page.evaluate(()=>location.hash),/^#\/providers\/(claude|codex|antigravity)$/);
- const body=await text(page);for(const s of ['Durum ve politika','Kota','Kullanım (son 24 saat)','Modeller ve yetenek','Adaptif eşzamanlılık durumu','Rezervasyonlar','Son hatalar'])assert.ok(body.includes(s),s);
- assert.match(body,/Salt okunur görünüm/);assert.match(body,/Eğilim için yeterli veri yok/);assert.ok(!/Tahmini tükenme/.test(body),'no estimate without data');assert.match(body,/Doğrulanmıyor/);
+ const body=await text(page);for(const s of ['Durum ve politika','Kota','Kullanım (son 24 saat)','Modeller','Adaptif eşzamanlılık durumu','Rezervasyonlar','Son hatalar'])assert.ok(body.includes(s),s);
+ assert.match(body,/salt okunurdur/);assert.match(body,/Eğilim için yeterli veri yok/);assert.ok(!/Tahmini tükenme/.test(body),'no estimate without data');assert.match(body,/Doğrulanmıyor/);
  assert.equal(await page.$('#view button[data-act="toggle"], #view input[type=checkbox]'),null,'no enable/disable control');
  const now=Date.now();for(let i=0;i<12;i++)f.store.db.prepare('INSERT INTO quota_snapshots(provider,payload,created_at) VALUES(?,?,?)').run('codex',JSON.stringify({provider:'codex',window:'five_hour',remaining:90-i*4,resetsAt:now+3*3600e3,fetchedAt:now-(12-i)*5*60_000-1000,freshness:'fresh',source:'observed'}),now-(12-i)*5*60_000-1000);
  f.store.db.prepare("DELETE FROM quota_snapshots WHERE provider='codex' AND json_extract(payload,'$.window')='five_hour' AND created_at>?").run(now-60_000);
@@ -440,16 +448,16 @@ test('settings: editable safety, quota and provider controls use purpose-built f
 
 test('model Settings show installed CLI catalog and persist a safe new-task toggle without restart',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['completed']},{hash:'#/settings/models'});
- const body=await text(page);assert.match(body,/API kataloğunda bulunması/);assert.match(body,/sonnet/);assert.match(body,/gpt-6-luna/);assert.match(body,/adapter desteği yok/);
+ const body=await text(page);assert.match(body,/API kataloğunda bulunması/);assert.match(body,/sonnet/);assert.match(body,/gpt-6-luna/);assert.match(body,/Yeni görevlerde/);
  const grouped=page.locator('[data-model-group="gemini-3.8-flash"]');assert.equal(await grouped.count(),1,'Antigravity effort IDs appear as one human-facing model');assert.match(await grouped.innerText(),/3\/3 efor açık/);assert.equal(await grouped.locator('button[data-act="model-toggle"]').count(),3,'each exact effort remains independently configurable');
- const medium=grouped.locator('button[data-act="model-toggle"][aria-label*="medium"]');assert.equal(await medium.count(),1);const mediumArg=await medium.getAttribute('data-arg');assert.ok(decodeURIComponent(mediumArg!).endsWith('\ngemini-3.8-flash-medium'),'group action preserves exact internal model ID');
+ const medium=grouped.locator('button[data-act="model-toggle"][aria-label*="orta"]');assert.equal(await medium.count(),1);const mediumArg=await medium.getAttribute('data-arg');assert.ok(decodeURIComponent(mediumArg!).endsWith('\ngemini-3.8-flash-medium'),'group action preserves exact internal model ID');
  const button=page.locator('button[data-act="model-toggle"]').first();const before=await button.getAttribute('data-enabled');assert.ok(before==='true'||before==='false');
  await button.click();await page.waitForFunction((prior:string)=>{const b=document.querySelector('button[data-act="model-toggle"]');return !!b&&b.getAttribute('data-enabled')!==prior;},before,{timeout:8000});
  await go(page,f.base,'#/settings');await go(page,f.base,'#/settings/models');
  const after=await page.locator('button[data-act="model-toggle"]').first().getAttribute('data-enabled');assert.notEqual(after,before,'the preference survives a new settings load');
- const effort=page.locator('select[aria-label*="gpt-6.1-sol"]');assert.equal(await effort.count(),1,'effort control is shown only for model-specific CLI metadata');
- await effort.selectOption('high');await page.waitForFunction(()=>document.querySelector<HTMLOptionElement>('select[aria-label*="gpt-6.1-sol"] option:checked')?.value==='high',{timeout:8000});
- await go(page,f.base,'#/settings');await go(page,f.base,'#/settings/models');assert.equal(await page.locator('select[aria-label*="gpt-6.1-sol"]').inputValue(),'high','saved preference survives reload');
+ const effort=page.locator('select[aria-label$="çaba düzeyi"][aria-label*="gpt-6.1-sol"]');assert.equal(await effort.count(),1,'effort control is shown only for model-specific CLI metadata');
+ await effort.selectOption('high');await page.waitForFunction(()=>document.querySelector<HTMLOptionElement>('select[aria-label$="çaba düzeyi"][aria-label*="gpt-6.1-sol"] option:checked')?.value==='high',{timeout:8000});
+ await go(page,f.base,'#/settings');await go(page,f.base,'#/settings/models');assert.equal(await page.locator('select[aria-label$="çaba düzeyi"][aria-label*="gpt-6.1-sol"]').inputValue(),'high','saved preference survives reload');
 });
 
 test('Settings separate basic and advanced choices; saved task defaults persist and remain editable',{skip:SKIP},async t=>{
@@ -462,12 +470,12 @@ test('Settings separate basic and advanced choices; saved task defaults persist 
  const saved=f.store.taskDefaults() as any;assert.equal(saved.maxActiveAgents,2);assert.deepEqual(saved.allowedProviders,['codex']);assert.equal(saved.budget.calls,12);assert.equal(saved.budget.durationMs,5_400_000);assert.equal(saved.budget.tokens,40_000);
  await page.reload();await settle(page);assert.equal(await page.inputValue('#task-default-form input[name="calls"]'),'12','saved values reload from persistent settings');
  await go(page,f.base,'#/tasks');await page.click('button[data-act="new-task"]');await page.waitForSelector('.modal');await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('.modal input[aria-label="En çok sağlayıcı çağrısı"]')?.value==='12',null,{timeout:8000});assert.equal(await page.inputValue('.modal input[aria-label="En çok çalışma süresi (dakika)"]'),'90');assert.equal(await page.isChecked('.modal input[aria-label="Claude"]'),false);assert.equal(await page.isChecked('.modal input[aria-label="Codex"]'),true);await page.keyboard.press('Escape');
- await go(page,f.base,'#/settings/tasks');await page.click('.tabs[aria-label="Ayar düzeyi"] [data-tab="advanced"]');await settle(page);assert.match(await text(page),/Eşzamanlılık/);assert.equal(await page.getAttribute('.tabs[aria-label="Ayar düzeyi"] [data-tab="advanced"]','aria-selected'),'true');
+ await go(page,f.base,'#/settings/tasks');await page.click('.tabs[aria-label="Ayar düzeyi"] [data-tab="advanced"]');await settle(page);assert.match(await text(page),/Çalışma kapasitesi/);assert.equal(await page.getAttribute('.tabs[aria-label="Ayar düzeyi"] [data-tab="advanced"]','aria-selected'),'true');
 });
 
 test('provider Settings can safely disable routing while keeping CLI/account readiness distinct',{skip:SKIP},async t=>{
- const {page}=await open(t,{empty:true},{hash:'#/settings/providers'});const row=page.locator('#provider-use [data-provider="codex"]');assert.ok(await row.isVisible());assert.match(await row.textContent(),/CLI bulundu; hesap erişimi çağrı sırasında doğrulanır/);assert.equal(await row.locator('button').getAttribute('aria-pressed'),'true');
- await row.locator('button').click();await page.waitForFunction(()=>document.querySelector('#provider-use [data-provider="codex"] button')?.getAttribute('aria-pressed')==='false',{timeout:8000});assert.match(await row.textContent(),/kapalı/);
+ const {page}=await open(t,{empty:true},{hash:'#/settings/providers'});const row=page.locator('#provider-use .srow[data-provider="codex"]'),toggle=row.locator('button[data-act="provider-toggle"]');assert.ok(await row.isVisible());assert.match(await row.textContent(),/CLI bulundu; hesap erişimi çağrı sırasında doğrulanır/);assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+ await toggle.click();await page.waitForFunction(()=>document.querySelector('#provider-use .srow[data-provider="codex"] button[data-act="provider-toggle"]')?.getAttribute('aria-pressed')==='false',{timeout:8000});assert.match(await row.textContent(),/kapalı/);
 });
 
 test('projects: derived workspaces list and detail (tasks, git, memory, events, usage); "new task here" prefills the directory',{skip:SKIP},async t=>{
@@ -583,4 +591,87 @@ test('attention centre: bell count, drawer list, local dismiss and restore',{ski
  await page.click('#drawer button[data-act="dismiss"] >> nth=0');await page.waitForTimeout(300);assert.equal(Number(await page.$eval('button[data-act="attention"] .count',(c:any)=>c.textContent)),n0-1);
  await page.click('button[data-act="restore-dismissed"]');await page.waitForTimeout(300);assert.equal(Number(await page.$eval('button[data-act="attention"] .count',(c:any)=>c.textContent)),n0);
  await page.keyboard.press('Escape');await page.waitForSelector('#drawer',{state:'hidden'});
+});
+
+// ---- Real-user acceptance flows (temporary fixture project with a REAL git repository; no provider, no live data) ----
+
+test('diff and safe revert on the Files tab (desktop 1440): the real task commit is shown, the confirmed revert creates a new commit, and the control then disappears',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{tasks:['completed']},{w:1440,h:900});
+ const run=(args:string[])=>execFileSync('git',args,{cwd:f.cwd,encoding:'utf8'}).trim();
+ await go(page,f.base,`#/tasks/${f.seeded.ids.completed}/files`);
+ const body=await text(page);assert.match(body,/src\/retry\.ts/);assert.match(await text(page,'.diff-view'),/export const retries = 3/);
+ const revert=page.locator('button[data-act="revert-task"]');assert.equal(await revert.count(),1,'a revert control is offered for the clean, current task commit');
+ let asked='';page.once('dialog',(d:any)=>{asked=d.message();void d.dismiss();});await revert.click();await page.waitForTimeout(400);
+ assert.match(asked,/geri alan yeni bir commit/);assert.equal(existsSync(join(f.cwd,'src/retry.ts')),true,'dismissing the confirmation changes nothing');
+ page.once('dialog',(d:any)=>{void d.accept();});await revert.click();await page.waitForFunction(()=>document.querySelector('.toast')?.textContent?.includes('Geri alma commit'),null,{timeout:10000});
+ assert.equal(existsSync(join(f.cwd,'src/retry.ts')),false,'the task change is gone from the working tree');assert.match(run(['log','-1','--format=%s']),/^Revert/);assert.equal(run(['status','--porcelain']),'','the repository stays clean');
+ await page.waitForFunction(()=>!document.querySelector('button[data-act="revert-task"]'),null,{timeout:10000});
+ assert.deepEqual(errors,[],errors.join('\n'));
+});
+
+test('guided recovery of a blocked task (desktop 1440): changed files come from real git, nothing is sent until the confirmation, and only the selected path is requested',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{empty:true},{w:1440,h:900});
+ const run=(args:string[])=>execFileSync('git',args,{cwd:f.cwd,encoding:'utf8'}).trim();
+ const pin=capturePin(f.cwd);writeFileSync(join(f.cwd,'repair.ts'),'work in progress\n');
+ const id=f.store.submit('repair this',f.cwd);f.store.db.prepare('UPDATE tasks SET status=?,payload=? WHERE id=?').run('BLOCKED',JSON.stringify({policy:{budget:{}},outcome:{code:'node_failed',retrySafe:true,cleanupVerified:true,reconcilable:null},gitPin:pin,baseline:{version:2,root:(pin as any).top,head:run(['rev-parse','HEAD']),dirty:{}}}),id);
+ await go(page,f.base,'#/tasks/'+id);
+ const box=page.locator('.task-recovery');assert.equal(await box.count(),1,'the recovery box is offered for a blocked task: '+(await text(page,'.band')).slice(0,200));
+ await box.locator('summary').click();assert.match(await text(page,'.task-recovery'),/repair\.ts/);assert.match(await text(page,'.task-recovery .diff-view'),/work in progress/,'the real working-tree diff is shown before approval');
+ const requests:any[]=[];page.on('request',(r:any)=>{if(/\/api\/tasks\/[0-9a-f-]{36}\/recovery$/.test(r.url())&&r.method()==='POST')requests.push(JSON.parse(r.postData()||'{}'));});
+ await box.locator('button[data-arg="expand_repair_scope"]').click();await page.waitForFunction(()=>document.querySelector('.toast')?.textContent?.includes('Önce değişiklik listesinden'),null,{timeout:5000});assert.equal(requests.length,0,'no file selected: nothing is sent');
+ await box.locator('.recovery-scope[value="repair.ts"]').check();await page.click('h1');await page.waitForTimeout(4500);assert.equal(await box.locator('.recovery-scope[value="repair.ts"]').isChecked(),true,'a selected file stays selected across live refreshes');
+ let asked='';page.once('dialog',(d:any)=>{asked=d.message();void d.dismiss();});await box.locator('button[data-arg="expand_repair_scope"]').click();await page.waitForTimeout(400);assert.match(asked,/1 dosya/);assert.equal(requests.length,0,'dismissed confirmation sends nothing');
+ page.once('dialog',(d:any)=>{void d.accept();});await box.locator('button[data-arg="expand_repair_scope"]').click();try{await page.waitForFunction(()=>/Kurtarma isteği kuyruğa alındı|Kurtarma başlatılamadı/.test(document.body.textContent||''),null,{timeout:10000});}catch(e){throw new Error('no recovery outcome shown; requests='+JSON.stringify(requests)+' toasts='+JSON.stringify(await page.$$eval('.toast',(n:any[])=>n.map(x=>x.textContent)))+' status='+f.store.get(id)!.status+' recovery box='+(await text(page,'.task-recovery')).slice(0,200));}
+ assert.equal(requests.length,1);assert.deepEqual(requests[0].paths,['repair.ts']);assert.equal(requests[0].expectStatus,'BLOCKED');assert.equal(requests[0].action,'expand_repair_scope');
+ assert.equal(f.store.get(id)!.status,'READY','the task is queued again');assert.deepEqual(JSON.parse(f.store.get(id)!.payload).recovery.repairScopes,['repair.ts']);
+});
+
+test('chat on desktop (1440): choose a project and model, send, attach a file, remove it, search the list',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{empty:true},{w:1440,h:900});
+ f.store.addWorkspace(f.cwd,true);f.store.syncModelCatalog([{provider:'codex',model:'gpt-6.1-sol',supported:true}]);f.store.setModelEnabled('codex','gpt-6.1-sol',true);
+ const chat=new ChatStore(f.store.db);await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await go(page,f.base,'#/chat');// projects and models are read when the console loads
+ const project=page.locator('[data-bind="new-project"]');assert.equal(await project.count(),1,'project selector is on the chat home');await project.selectOption(f.cwd);
+ await page.click('button[data-act="new-chat"]');await page.waitForFunction(()=>/^#\/chat\/[0-9a-f-]{36}/.test(location.hash));
+ const id=decodeURIComponent(await page.evaluate(()=>location.hash.split('/')[2]));assert.equal(chat.conversation(id)?.project_root,f.cwd,'the chosen project is attached to the new chat');
+ await settle(page);const model=page.locator('[data-bind="thread-model"]');assert.ok(await model.count()===1,'model selector is on the thread');
+ const option=await model.locator('option').evaluateAll((os:any[])=>os.map(o=>o.value).find(v=>/gpt-6\.1-sol/.test(v)));assert.ok(option,'the enabled model is offered');await model.selectOption(option);
+ await page.waitForFunction((cid:string)=>true,id);await page.waitForTimeout(600);assert.match(String(chat.conversation(id)?.model_pref||''),/gpt-6\.1-sol/,'model choice persists on the conversation');
+ await page.locator('[data-chat-files]').setInputFiles({name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('hello attachment\n')});
+ await page.waitForFunction(()=>document.querySelector('[data-chat-upload-status]')?.textContent?.includes('Dosyalar eklendi'),null,{timeout:10000});
+ assert.match(await text(page,'.chat-attachment-list'),/notes\.txt/);assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM attachments WHERE conversation_id=?').get(id) as any).n,1);
+ await page.click('.chat-attachment-chip button[data-act="remove-chat-attachment"]');await page.waitForFunction(()=>!document.querySelector('.chat-attachment-chip'),null,{timeout:10000});
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM attachments WHERE conversation_id=? AND delete_pending=0').get(id) as any).n,0,'removing the chip deletes the upload');
+ await page.locator('[data-chat-files]').setInputFiles({name:'keep.md',mimeType:'text/markdown',buffer:Buffer.from('# keep\n')});await page.waitForFunction(()=>document.querySelector('[data-chat-upload-status]')?.textContent?.includes('Dosyalar eklendi'),null,{timeout:10000});
+ await page.fill('.chat-input','Please read the attached notes and explain them');await page.click('.chat-thread-head h1');await page.waitForTimeout(4500);
+ assert.equal(await page.inputValue('.chat-input'),'Please read the attached notes and explain them','an unsent draft survives live refreshes while the textarea is not focused');
+ await page.press('.chat-input','Enter');
+ await page.waitForFunction(()=>document.querySelector('.chat-message.user')?.textContent?.includes('Please read the attached notes'),null,{timeout:10000});
+ assert.match(await text(page,'.chat-message.user'),/keep\.md/,'sent message shows its attachment');assert.equal((f.store.db.prepare("SELECT COUNT(*) n FROM chat_turns WHERE conversation_id=?").get(id) as any).n,1);
+ assert.equal(await page.inputValue('.chat-input'),'','composer clears after sending');
+ await go(page,f.base,'#/chat?q=attached');assert.match(await text(page,'.chat-list'),/Please read/,'search finds the conversation by its first message');await go(page,f.base,'#/chat?q=zzzz-no-match');assert.doesNotMatch(await text(page,'.chat-list'),/Please read/);
+ const dims=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:innerWidth}));assert.ok(dims.scroll<=dims.width,'no horizontal overflow on desktop chat');
+ assert.deepEqual(errors,[],errors.join('\n'));
+});
+
+test('phone (390): chat model and attachment controls, diff/revert and recovery are reachable without horizontal scrolling',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{tasks:['completed']},{w:390,h:844});
+ f.store.addWorkspace(f.cwd,true);f.store.syncModelCatalog([{provider:'codex',model:'gpt-6.1-sol',supported:true}]);f.store.setModelEnabled('codex','gpt-6.1-sol',true);
+ const chat=new ChatStore(f.store.db),conv=chat.createConversation({projectRoot:f.cwd,title:'Phone flow'});
+ await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});
+ const fits=async(sel:string,what:string)=>{const box=await page.locator(sel).first().boundingBox();assert.ok(box,what+' is rendered');assert.ok(box!.x>=-1&&box!.x+box!.width<=391,`${what} fits the 390 px width (x=${box!.x}, w=${box!.width})`);};
+ await go(page,f.base,'#/chat/'+conv.id);
+ for(const [sel,what] of [['[data-bind="thread-model"]','model selector'],['.chat-input','message box'],['button[data-act="send-chat"]','send button'],['button[data-act="choose-chat-files"]','attach button'],['.chat-manage summary','manage menu']] as const)await fits(sel,what);
+ const option=await page.locator('[data-bind="thread-model"] option').evaluateAll((os:any[])=>os.map(o=>o.value).find(v=>/gpt-6\.1-sol/.test(v)));await page.selectOption('[data-bind="thread-model"]',option);await page.waitForTimeout(600);
+ assert.match(String(chat.conversation(conv.id)?.model_pref||''),/gpt-6\.1-sol/,'model choice persists from the phone layout');
+ await page.locator('[data-chat-files]').setInputFiles({name:'phone.txt',mimeType:'text/plain',buffer:Buffer.from('hi\n')});await page.waitForFunction(()=>document.querySelector('[data-chat-upload-status]')?.textContent?.includes('Dosyalar eklendi'),null,{timeout:10000});await fits('.chat-attachment-chip','attachment chip');
+ await page.fill('.chat-input','From the phone');await page.click('button[data-act="send-chat"]');await page.waitForFunction(()=>document.querySelector('.chat-message.user')?.textContent?.includes('From the phone'),null,{timeout:10000});
+ // files tab: patch is scrollable inside its own box, the revert control is reachable
+ await go(page,f.base,`#/tasks/${f.seeded.ids.completed}/files`);await fits('.diff-view','diff view');await fits('button[data-act="revert-task"]','revert button');
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'no horizontal page overflow on the phone files tab');
+ // recovery box
+ const run=(args:string[])=>execFileSync('git',args,{cwd:f.cwd,encoding:'utf8'}).trim();const pin=capturePin(f.cwd);writeFileSync(join(f.cwd,'phone-repair.ts'),'wip\n');
+ const id=f.store.submit('repair on phone',f.cwd);f.store.db.prepare('UPDATE tasks SET status=?,payload=? WHERE id=?').run('BLOCKED',JSON.stringify({policy:{budget:{}},outcome:{code:'node_failed',retrySafe:true,cleanupVerified:true,reconcilable:null},gitPin:pin,baseline:{version:2,root:(pin as any).top,head:run(['rev-parse','HEAD']),dirty:{}}}),id);
+ await go(page,f.base,'#/tasks/'+id);await page.locator('.task-recovery summary').click();await fits('.task-recovery .recovery-scope','recovery checkbox');await fits('.task-recovery button[data-arg="expand_repair_scope"]','recovery button');
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'no horizontal page overflow on the phone recovery box');
+ assert.deepEqual(errors,[],errors.join('\n'));
 });

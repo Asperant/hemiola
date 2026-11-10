@@ -16,7 +16,8 @@ function syncAttrs(a,b){
   for(const {name,value} of [...b.attributes]){if(name==='style'||keep.includes(name))continue;if(a.tagName==='DETAILS'&&name==='open')continue;if(a.getAttribute(name)!==value)a.setAttribute(name,value);}
   for(const {name} of [...a.attributes]){if(name==='style'||PRESERVE_ATTR.has(name)||keep.includes(name))continue;if(a.tagName==='DETAILS'&&name==='open')continue;if(!b.hasAttribute(name))a.removeAttribute(name);}
   const tag=a.tagName;
-  if((tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')&&document.activeElement!==a){
+  // data-user-state: the element's value/checked state belongs to the user (a draft, a selection awaiting confirmation); a live refresh must never reset it while the element is not focused
+  if((tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')&&document.activeElement!==a&&!a.hasAttribute('data-user-state')){
     if(a.type==='checkbox'||a.type==='radio'){if(a.checked!==b.checked)a.checked=b.checked;}
     else if('value' in b&&a.value!==b.value)a.value=b.value;
   }

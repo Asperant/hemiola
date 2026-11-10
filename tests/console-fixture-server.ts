@@ -1,5 +1,7 @@
 // A real panel (real server, real SQLite store) over a temporary data directory filled with fixture scenarios. Used by browser tests and for visual validation.
-import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {capturePin} from '../src/execution/git-pin.js';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,13 +17,22 @@ const caps:Capability[]=[
  {provider:'claude',available:true,version:'2.1.0',efforts:['low','medium','high'],models:['sonnet','opus'],fullAccess:true,health:'healthy'},
  {provider:'codex',available:true,version:'0.9.3',efforts:['low','medium','high'],models:['gpt-6-luna','gpt-6.1-sol'],metadata:{'gpt-6.1-sol':{efforts:['low','medium','high']}},fullAccess:true,health:'healthy'},
  {provider:'antigravity',available:true,version:'1.4.2',efforts:[],models:['gemini-3.8-flash-low','gemini-3.8-flash-medium','gemini-3.8-flash-high','gpt-oss-120b-medium'],fullAccess:true,health:'healthy'}];
+/** A REAL temporary git repository (base commit + one "task" commit), so diff/files/revert are exercised against real git, never against a fake `.git` directory. */
+function initFixtureRepo(cwd:string){
+ const run=(args:string[])=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false',...args],{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+ if(existsSync(join(cwd,'.git')))return {commit:run(['rev-parse','HEAD']),pin:capturePin(cwd)};// restarted fixture over the same directory
+ run(['init','--quiet']);writeFileSync(join(cwd,'README.md'),'base\n');run(['add','.']);run(['commit','--quiet','-m','base']);
+ const pin=capturePin(cwd);
+ mkdirSync(join(cwd,'src'));writeFileSync(join(cwd,'src','retry.ts'),'export const retries = 3;\n');run(['add','.']);run(['commit','--quiet','-m','Add retry with backoff']);
+ return {commit:run(['rev-parse','HEAD']),pin};
+}
 export type FixtureOpts=Scenario&{port?:number;rootUi?:'legacy'|'console';empty?:boolean;sessionFile?:boolean;configOverrides?:Record<string,unknown>;dir?:string};
 export async function startFixture(o:FixtureOpts={}){
- const dir=o.dir??mkdtempSync(join(tmpdir(),'orchestrator-console-'));const data=join(dir,'state');const cwd=join(dir,'project');mkdirSync(cwd,{recursive:true});mkdirSync(join(cwd,'.git'),{recursive:true});
+ const dir=o.dir??mkdtempSync(join(tmpdir(),'orchestrator-console-'));const data=join(dir,'state');const cwd=join(dir,'project');mkdirSync(cwd,{recursive:true});const repo=initFixtureRepo(cwd);
  const store=new Store(join(data,'state.sqlite3'));
  const sc:Scenario={quota:'normal',worker:'healthy',...o};
  seedQuota(store,sc.quota!);
- const seeded=o.empty?{ids:{},cwd,calls:[]}:seed(store,data,cwd,{...sc,tasks:o.tasks??ALL_TASKS});
+ const seeded=o.empty?{ids:{},cwd,calls:[]}:seed(store,data,cwd,{...sc,tasks:o.tasks??ALL_TASKS},repo);
  const alive=sc.worker!=='offline';
  const beat=()=>{if(sc.worker==='offline'||sc.worker==='stale')return;writeHeartbeat(data,{calls:seeded.calls.map(c=>({...c})),providerUnavailable:sc.providerUnavailable,sandbox:sc.sandboxProbe!==false,effective:sc.effective!==false});};
  if(sc.worker==='offline')writeHeartbeat(data,{at:Date.now()-5*60_000,pid:999999,calls:seeded.calls,sandbox:sc.sandboxProbe!==false,effective:sc.effective!==false});

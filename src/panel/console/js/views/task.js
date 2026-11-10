@@ -115,7 +115,7 @@ function recoveryBox(t,diff,diffError){
   options.increaseCalls?btn('Çağrı bütçesini artır ve sürdür',{act:'guided-recovery',arg:'increase_calls',cls:'primary'}):null,
   options.projectRepair?btn('Bu görevde proje kapsamında onar',{act:'guided-recovery',arg:'project_repair'}):null,
   files.length?h('details',null,h('summary',null,'Belirli dosyaları onarıma ekle'),h('div',{class:'stack',style:{marginTop:'8px'}},
-   files.map(f=>h('label',{class:'row wrap-any'},h('input',{type:'checkbox',class:'recovery-scope',value:f.path}),mono(f.path))),
+   files.map(f=>h('label',{class:'row wrap-any'},h('input',{type:'checkbox',class:'recovery-scope','data-user-state':'',value:f.path}),mono(f.path))),
    diff?h('div',{class:'stack'},h('b',null,'Dosya farkı'),diff.patch?h('pre',{class:'raw diff-view',tabindex:'0','aria-label':'Kurtarma öncesi dosya farkı'},diff.patch):h('div',{class:'muted'},'Gösterilecek metin farkı yok.'),diff.note?h('div',{class:'faint'},diff.note):null):diffError?errBox(diffError,false):h('div',{class:'muted'},'Dosya farkı henüz belirlenemedi.'),
    btn('Seçilen dosyalarla sürdür',{act:'guided-recovery',arg:'expand_repair_scope'}))):null,
   h('div',{class:'faint'},'Seçiminiz yalnızca bu göreve uygulanır. Sandbox, korumalı yollar ve global sınırlar değişmez.')),{id:'recovery'});

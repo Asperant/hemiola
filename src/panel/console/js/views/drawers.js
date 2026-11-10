@@ -11,7 +11,7 @@ import {dismissed} from '../core/store.js';
 
 export async function loadDrawer(kind,key,route){
   if(kind==='run')return settle(get('/api/runs/'+encodeURIComponent(key)));
-  if(kind==='task'&&/^[0-9a-f-]{36}$/i.test(key))return settle(Promise.all([get('/api/tasks/'+encodeURIComponent(key)),get('/api/tasks/'+encodeURIComponent(key)+'/live'),get('/api/tasks/'+encodeURIComponent(key)+'/diff')]).then(([task,live,diff])=>({task,live,diff})));
+  if(kind==='task'&&/^[0-9a-f-]{36}$/i.test(key)){const base='/api/tasks/'+encodeURIComponent(key);return settle((async()=>{const task=await settle(get(base));const started=!task.ok||task.data.status!=='READY';const [live,diff]=await Promise.all([settle(get(base+'/live')),started?settle(get(base+'/diff')):Promise.resolve({ok:false,error:'Görev henüz başlamadı; dosya farkı yok.',status:409})]);return {task,live,diff};})());}// each piece settles on its own: a failing diff or live call must not hide the task
   if(kind==='event')return settle(get('/api/events/'+encodeURIComponent(key)));
   if(kind==='provider')return settle(Promise.all([get('/api/providers/'+encodeURIComponent(key)),get('/api/quota')]).then(([p,q])=>({p,quota:q})));
   if(kind==='node'&&route.route==='tasks'&&route.id)return settle(get('/api/runs'+qs({task:route.id,limit:100})));
