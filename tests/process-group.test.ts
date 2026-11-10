@@ -29,9 +29,9 @@ test('browser preflight ignores embedded Chromium crash handlers but detects bro
 });
 
 test('browser scope fails closed before PID saturation or after a rejected fork',()=>{
- assert.deepEqual(browserResourceDecision({pidsCurrent:95,pidsMax:128,pidsEventsMax:0}),{stop:false,reason:null});
- assert.deepEqual(browserResourceDecision({pidsCurrent:96,pidsMax:128,pidsEventsMax:0}),{stop:true,reason:'PID use reached 75% of its cgroup limit'});
- assert.deepEqual(browserResourceDecision({pidsCurrent:10,pidsMax:128,pidsEventsMax:1}),{stop:true,reason:'the cgroup has already rejected a process creation'});
+ assert.deepEqual(browserResourceDecision({pidsCurrent:143,pidsMax:192,pidsEventsMax:0}),{stop:false,reason:null});
+ assert.deepEqual(browserResourceDecision({pidsCurrent:144,pidsMax:192,pidsEventsMax:0}),{stop:true,reason:'PID use reached 75% of its cgroup limit'});
+ assert.deepEqual(browserResourceDecision({pidsCurrent:10,pidsMax:192,pidsEventsMax:1}),{stop:true,reason:'the cgroup has already rejected a process creation'});
  assert.equal(browserResourceDecision({pidsCurrent:1,pidsMax:0}).stop,true);
 });
 

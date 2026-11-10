@@ -10,6 +10,6 @@ try{
  const cpus=status.match(/^Cpus_allowed_list:\s*(.+)$/m)?.[1]?.trim();
  if(limit('memory.max')!==2*1024**3)fail('memory cap missing');
  if(limit('memory.swap.max')!==512*1024**2)fail('swap cap missing');
- if(limit('pids.max')!==128)fail('process cap missing');
+ if(limit('pids.max')!==192)fail('process cap missing');
  if(!/^\d+$/.test(cpus||''))fail(`single-CPU affinity missing (${cpus||'unknown'})`);
 }catch(error){fail(error.message||String(error));}

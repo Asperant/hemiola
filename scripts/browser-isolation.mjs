@@ -15,7 +15,7 @@ function allowedCpus(){
  return {cpu,line};
 }
 function scopedArgs(unit,cpu,command,args){
- return ['--user','--scope','--quiet','--collect',`--unit=${unit}`,'--property=MemoryMax=2G','--property=MemorySwapMax=512M','--property=TasksMax=128','--property=CPUAccounting=yes','--','/usr/bin/taskset','-c',String(cpu),'/usr/bin/nice','-n','19',command,...args];
+ return ['--user','--scope','--quiet','--collect',`--unit=${unit}`,'--property=MemoryMax=2G','--property=MemorySwapMax=512M','--property=TasksMax=192','--property=CPUAccounting=yes','--','/usr/bin/taskset','-c',String(cpu),'/usr/bin/nice','-n','19',command,...args];
 }
 function scopePath(unit){
  const self=readFileSync('/proc/self/cgroup','utf8').split('\n').find(row=>row.startsWith('0::'));
@@ -94,9 +94,17 @@ export async function runBrowserScope(command,args,{timeoutMs=600_000,stdio='inh
   try{process.kill(-child.pid,'SIGKILL');}catch(error){if(error.code!=='ESRCH')throw error;}
   return emptied;
  })());
- const observed={peakPids:0,peakMemory:0,peakSwap:0,cpuUsageUsec:0,pidsEventsMax:0,taskCounts:{},processCount:0};
+ const observed={peakPids:0,peakMemory:0,peakSwap:0,cpuUsageUsec:0,pidsEventsMax:0,peakProcessCount:0,taskCounts:{},peakTaskCounts:{}};
+ const recordTaskCounts=counts=>{
+  observed.taskCounts=counts;
+  for(const [name,count] of Object.entries(counts)){
+   const peak=observed.peakTaskCounts[name]??={processes:0,tasks:0};
+   peak.processes=Math.max(peak.processes,count.processes);peak.tasks=Math.max(peak.tasks,count.tasks);
+  }
+ };
  const monitor=(async()=>{
   const started=Date.now();
+  let lastProcessSample=0;
   while(!finished){
    let snapshot;
    try{snapshot=scopeSnapshot(path);}catch(error){
@@ -109,9 +117,14 @@ export async function runBrowserScope(command,args,{timeoutMs=600_000,stdio='inh
    observed.peakSwap=Math.max(observed.peakSwap,snapshot.memorySwapCurrent);
    observed.cpuUsageUsec=snapshot.cpuUsageUsec??observed.cpuUsageUsec;
    observed.pidsEventsMax=Math.max(observed.pidsEventsMax,pidsEventsMax);
+   observed.peakProcessCount=Math.max(observed.peakProcessCount,snapshot.processCount);
+   if(Date.now()-lastProcessSample>=1000){
+    lastProcessSample=Date.now();
+    try{recordTaskCounts(scopeSnapshot(path,{includeTasks:true}).taskCounts);}catch{/* a process may exit while sampled */}
+   }
    const decision=browserResourceDecision({pidsCurrent:snapshot.pidsCurrent,pidsMax:snapshot.pidsMax,pidsEventsMax});
    if(decision.stop){
-    try{Object.assign(observed,scopeSnapshot(path,{includeTasks:true}));}catch{/* retain the last valid aggregate */}
+    try{const final=scopeSnapshot(path,{includeTasks:true});observed.peakPids=Math.max(observed.peakPids,final.pidsCurrent);observed.peakMemory=Math.max(observed.peakMemory,final.memoryPeak,final.memoryCurrent);observed.peakSwap=Math.max(observed.peakSwap,final.memorySwapCurrent);observed.pidsEventsMax=Math.max(observed.pidsEventsMax,final.pidsEvents.max??0);observed.peakProcessCount=Math.max(observed.peakProcessCount,final.processCount);recordTaskCounts(final.taskCounts);}catch{/* retain the last valid aggregate */}
     resourceStop=decision.reason;
     console.error(`# browser scope stopped: ${JSON.stringify({reason:resourceStop,...observed})}`);
     await stop();return;
@@ -130,7 +143,7 @@ export async function runBrowserScope(command,args,{timeoutMs=600_000,stdio='inh
   if(timedOut||signal)cleanupOk=await stop();
   else if(!(await scopeEmpty(unit)))cleanupOk=await stop();
   if(!cleanupOk)throw new Error(`Could not confirm that systemd scope ${unit} is empty.`);
-  console.log(`# browser cgroup observed: peak_pids=${observed.peakPids}, peak_memory=${observed.peakMemory}, peak_swap=${observed.peakSwap}, pids_events_max=${observed.pidsEventsMax}, cpu_usec=${observed.cpuUsageUsec}`);
+  console.log(`# browser cgroup observed: ${JSON.stringify(observed)}`);
   if(resourceStop)throw new Error(`Browser scope ended for safety: ${resourceStop}.`);
   return {...result,timedOut,interrupted:signal,groupGone:true,unit};
  }finally{
@@ -148,7 +161,7 @@ export async function proveBrowserIsolation(){
  if(code!==0)throw new Error(`Could not run the cgroup isolation probe (exit ${code}).`);
  const record=output.trim().split('\n').map(line=>{try{return JSON.parse(line);}catch{return null;}}).find(Boolean);
  if(!record)throw new Error('The cgroup isolation probe returned no measurements.');
- const expected={memoryMax:2*1024**3,memorySwapMax:512*1024**2,pidsMax:128,cpuAllowed:String(cpu)};
+ const expected={memoryMax:2*1024**3,memorySwapMax:512*1024**2,pidsMax:192,cpuAllowed:String(cpu)};
  for(const [key,value] of Object.entries(expected))if(record[key]!==value)throw new Error(`Browser cgroup limit ${key} did not apply (expected ${value}, got ${record[key]}).`);
  return record;
 }
