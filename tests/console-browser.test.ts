@@ -857,3 +857,20 @@ test('a healthy background service shows no badge; a stopped one says so in the 
  const ok=await open(t,{empty:true});assert.doesNotMatch(await text(ok.page,'.top'),/Servis/);
  const off=await open(t,{empty:true,worker:'offline'});await go(off.page,off.f.base,'#/tasks');assert.match(await text(off.page,'.top'),/Servis çevrimdışı/);
 });
+
+// ---- UI/UX round 4: readable type, clear hierarchy ----
+test('type scale: no visible text below 12 px on the main screens, body text is 14 px, page titles lead, dangerous actions look different',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{tasks:['completed','parallel','budget']});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Tipografi'});chat.sendMessage(c.id,'Merhaba',Date.now(),'77777777-7777-4777-8777-777777777777');
+ for(const scheme of ['light','dark'] as const){
+  await page.emulateMedia({colorScheme:scheme});
+  for(const hash of ['#/chat','#/chat/'+c.id,'#/tasks','#/tasks/'+f.seeded.ids.completed,'#/projects','#/settings','#/settings/models','#/overview','#/security','#/events']){
+   await go(page,f.base,hash);
+   const tiny=await page.evaluate(()=>[...document.querySelectorAll('#app *')].filter((e:any)=>{const r=e.getBoundingClientRect();if(!r.width||!r.height||e.closest('svg'))return false;if(![...e.childNodes].some((n:any)=>n.nodeType===3&&n.textContent.trim().length>1))return false;return parseFloat(getComputedStyle(e).fontSize)<11.99;}).map((e:any)=>(e.textContent||'').trim().slice(0,30)+':'+getComputedStyle(e).fontSize));
+   assert.deepEqual(tiny,[],`${scheme} ${hash}: text below 12 px`);
+  }
+ }
+ await go(page,f.base,'#/tasks');assert.equal(await page.evaluate(()=>getComputedStyle(document.body).fontSize),'14px');
+ const h1=await page.evaluate(()=>parseFloat(getComputedStyle(document.querySelector('#view h1')!).fontSize));assert.ok(h1>=22,'page title is clearly larger than body text, got '+h1);
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.parallel);await page.click('button[data-arg$=":cancel"]');await page.waitForSelector('.modal.danger');const danger=await page.evaluate(()=>({border:getComputedStyle(document.querySelector('.modal')!).borderTopColor,btn:getComputedStyle(document.querySelector('.modal footer .danger')!).backgroundColor}));
+ assert.notEqual(danger.border,'rgb(0, 0, 0)');assert.notEqual(danger.btn,'rgba(0, 0, 0, 0)','the destructive confirm button is filled, not a plain outline');
+});

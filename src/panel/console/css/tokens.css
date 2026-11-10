@@ -18,20 +18,20 @@
  /* typography */
  --font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
- --fs-xs:11px;--fs-sm:12px;--fs-md:13px;--fs-lg:15px;--fs-xl:18px;--fs-2xl:22px;
+ --fs-xs:12px;--fs-sm:13px;--fs-md:14px;--fs-lg:16px;--fs-xl:20px;--fs-2xl:26px;--fs-title:22px;
  --fs-chat:15px;
- --lh:1.45;
+ --lh:1.5;
  /* spacing / shape */
  --s-1:2px;--s-2:4px;--s-3:6px;--s-4:8px;--s-5:12px;--s-6:16px;--s-7:24px;--s-8:32px;
  --r-1:3px;--r-2:5px;--r-3:8px;
  --bw:1px;
  /* layout */
- --rail-w:208px;--rail-w-collapsed:56px;--top-h:44px;--drawer-w:440px;--bottom-h:52px;
+ --rail-w:216px;--rail-w-collapsed:56px;--top-h:48px;--drawer-w:460px;--bottom-h:56px;
  /* density: compact (default) */
- --row-h:30px;--pad-x:10px;--pad-y:5px;--gap:12px;
+ --row-h:36px;--pad-x:12px;--pad-y:6px;--gap:16px;
  --z-top:20;--z-drawer:30;--z-modal:50;--z-toast:60;
 }
-:root[data-density="comfortable"]{--row-h:38px;--pad-x:12px;--pad-y:8px;--gap:16px;}
+:root[data-density="comfortable"]{--row-h:44px;--pad-x:14px;--pad-y:9px;--gap:20px;}
 :root[data-theme="dark"]{
  color-scheme:dark;
  --bg:#0d1117;--surface:#141a22;--surface-2:#101620;--surface-3:#1b232e;--overlay:rgba(0,0,0,.6);

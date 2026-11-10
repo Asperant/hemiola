@@ -20,7 +20,7 @@ export default {
     if(!m.sec.ok)return section('Güvenlik',errBox(m.sec.error));
     const s=m.sec.data;const p=s.posture;const now=ctx.serverNow();
     return h('div',{class:'stack',style:{gap:'var(--gap)'}},
-      systemTabs('security'),h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Güvenlik'),h('div',{class:'sub'},'Ajanlar korunuyor mu? Kanıt: ayarlar, sandbox probe sonucu ve gerçek çağrıların olay kayıtları. Bu sürümde güvenlik ayarları arayüzden değiştirilemez.'))),
+      systemTabs('security'),h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Güvenlik'),h('div',{class:'sub'},'Ajanların korunma durumu ve kanıtları. Güvenlik ayarları bu ekrandan değiştirilemez.'))),
       s.source!=='worker'?h('div',{class:'band warn',role:'status'},icon('alert',{cls:'ic'}),h('div',null,h('h2',null,'Worker etkin ayarlarını bildirmiyor'),h('div',null,'Aşağıdaki ayarlar panelin okuduğu yapılandırma dosyasından geliyor; çalışan worker farklı olabilir. Probe sonuçları bilinmiyor.')),h('span')):null,
       s.drift.length?h('div',{class:'band warn',role:'status'},icon('clock',{cls:'ic'}),h('div',null,h('h2',null,'Dosyadaki güvenlik ayarı çalışan worker’dan farklı'),h('div',null,'Yeniden başlatma bekleyen ayar: '+s.drift.join(', '))),h('span')):null,
       posture(p,s),coverage(s,route),

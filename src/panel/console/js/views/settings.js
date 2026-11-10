@@ -237,7 +237,7 @@ function general(ctx){
   const hid=dismissed().size;
   return section('Görünüm',h('div',{class:'stack'},
     h('div',{class:'srow'},h('div',null,h('b',null,'Tema'),h('div',{class:'muted'},'Açık, koyu veya sistem tercihi.')),seg('theme',p.theme,[['auto','Otomatik'],['light','Açık'],['dark','Koyu']])),
-    h('div',{class:'srow'},h('div',null,h('b',null,'Bilgi yoğunluğu'),h('div',{class:'muted'},'Kompakt: ~30 px satır; rahat: ~38 px satır.')),seg('density',p.density,[['compact','Kompakt'],['comfortable','Rahat']])),
+    h('div',{class:'srow'},h('div',null,h('b',null,'Bilgi yoğunluğu'),h('div',{class:'muted'},'Tablolardaki satır yüksekliği.')),seg('density',p.density,[['compact','Kompakt'],['comfortable','Rahat']])),
     h('div',{class:'srow'},h('div',null,h('b',null,'Gizlenen uyarılar'),h('div',{class:'muted'},`Bu tarayıcıda gizlediğiniz uyarılar: ${hid}. Gizleme yalnızca bu tarayıcıyı etkiler.`)),btn('Geri getir',{act:'restore-dismissed',cls:'sm',disabled:!hid})),
     h('div',{class:'srow'},h('div',null,h('b',null,'Erişim'),h('div',{class:'muted'},'Panel yalnızca bu bilgisayardan (127.0.0.1) açılır; uzaktan erişim bu sürümde yoktur.')),tag('yalnız loopback'))),{id:'general',sub:'Tarayıcı tercihleri bu tarayıcıda saklanır'});
 }

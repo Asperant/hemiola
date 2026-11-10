@@ -41,7 +41,7 @@ export default {
         q.follow==='1'?null:btn('Yenile',{act:'refresh',cls:'sm',ic:'refresh'})));
     const body=!r.ok?errBox(r.error):h('div',null,eventTable(d.items,route,{empty:{title:'Olay yok',detail:any?'Bu filtreyle eşleşen olay bulunamadı.':'Henüz kayıtlı olay yok.'}}),
       h('div',{class:'row',style:{padding:'8px 12px',borderTop:'1px solid var(--border)'}},h('span',{class:'muted'},`${d.items.length} olay${f?` · son 24 saatte toplam ${f.total}`:''}`),h('span',{class:'sp'}),q.before?btn('En yeniye dön',{act:'newest',cls:'sm'}):null,d.next?btn('Daha eski',{act:'older',arg:d.next,cls:'sm'}):null));
-    return h('div',null,systemTabs('events'),h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Olaylar'),h('div',{class:'sub'},'Salt-eklemeli olay günlüğü: kategori ve önem sunucudaki kataloğa göre atanır. Bir olaya tıklayınca insan-okur özet ve ham JSON (Gelişmiş) yan panelde açılır.'))),
+    return h('div',null,systemTabs('events'),h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Olaylar'),h('div',{class:'sub'},'Sistem olayları. Ayrıntı için bir satıra tıklayın.'))),
       h('div',{class:'sec'},h('div',{class:'body',style:{padding:'8px 12px'}},filters),h('div',{class:'body flush'},body)));
   },
 };
