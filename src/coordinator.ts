@@ -229,21 +229,23 @@ export class Coordinator {
    incompatible:(p,m)=>this.compatBlock(p as Provider,m),effortRequired:(p,m)=>this.compat(p as Provider,m)?.kind==='effort-required',
    active:p=>(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0),success:p=>{const s=this.state(p);return s.verifiedTotal?s.verifiedPasses/s.verifiedTotal:.5;},...extra};
  }
- async invokeChat(i:{conversationId:string;turnId:string;cwd:string;prompt:string;pref?:{provider:string;model:string;effort?:string|null}|null;sessionId?:string;sessionProvider?:string;scratchDir?:string;signal?:AbortSignal}):Promise<ChatReply>{
+ async invokeChat(i:{conversationId:string;turnId:string;cwd:string;prompt:string;pref?:{provider:string;model:string;effort?:string|null}|null;sessionId?:string;sessionProvider?:string;scratchDir?:string;hasImages?:boolean;allowUnverifiedImageInput?:boolean;signal?:AbortSignal}):Promise<ChatReply>{
   if(this.stopping)throw new ChatDeferred('worker stopping');
   if(this.config.sandboxMode==='off')throw new ChatUnavailable('sandbox_required','Read-only chat requires an enforced sandbox.');
   if(i.signal?.aborted)throw new ProviderAborted(true,null,0,null);
   if(this.chatActive>=this.chatConcurrency)throw new ChatDeferred('chat capacity is full');
   const profile:TaskProfile={kind:'research',complexity:1,reasons:['read-only conversation'],source:'heuristic'};
   const configDisabled=this.caps.filter(c=>!this.config.providers.includes(c.provider)||this.config.providerPolicy[c.provider]?.enabled===false).map(c=>c.provider);
-  const pool=this.caps.filter(c=>this.config.providers.includes(c.provider));
+  const pool=this.caps.filter(c=>this.config.providers.includes(c.provider)).map(c=>({...c,imageInput:c.provider==='claude'?'file-read' as const:'unverified' as const}));
   const common=this.routeOptions('chat',profile,{model:i.pref?.model,effort:i.pref?.effort??'low',disabledProviders:[...new Set([...this.store.disabledProviderKeys(),...configDisabled])],active:p=>(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0)});
   const preferredResult=rankProviders(pool,this.quota,p=>this.state(p),common);
   const preferred=preferredResult.ranked;
   const auto=this.routeOptions('chat',profile,{effort:'low',disabledProviders:[...new Set([...this.store.disabledProviderKeys(),...configDisabled])],active:p=>(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0)});
-  const automaticResult=rankProviders(pool,this.quota,p=>this.state(p),auto);
+  // Automatic routing never assumes consent from a saved preference or session.
+  const automaticPool=i.hasImages?pool.filter(c=>c.imageInput==='file-read'):pool;
+  const automaticResult=rankProviders(automaticPool,this.quota,p=>this.state(p),auto);
   const automatic=automaticResult.ranked;
-  const preferredChoice=i.pref?preferred.find(c=>c.provider===i.pref!.provider&&c.model===i.pref!.model&&(!i.pref!.effort||c.effort===i.pref!.effort)):undefined;
+  const preferredChoice=i.pref?preferred.find(c=>c.provider===i.pref!.provider&&c.model===i.pref!.model&&(!i.pref!.effort||c.effort===i.pref!.effort)&&(!i.hasImages||c.provider==='claude'||i.allowUnverifiedImageInput===true)):undefined;
   if(i.sessionId&&!preferredChoice)throw new ChatUnavailable('session_not_found','The saved provider session no longer matches the selected model.');
   const ranked=i.sessionId&&preferredChoice?[preferredChoice]:preferredChoice?[preferredChoice,...automatic.filter(c=>!(c.provider===preferredChoice.provider&&c.model===preferredChoice.model))]:automatic;
   let attempted=0,hadCapacity=false,quotaDenied=false;const failures:string[]=[];

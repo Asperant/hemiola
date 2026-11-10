@@ -7,7 +7,7 @@ import type {Provider} from '../quota/cclimits-adapter.js';
 import {checkContract,type ContractResult} from '../providers/contract.js';
 /** Verified CLI-provided facts about one model (never guessed): description text, per-model reasoning levels, catalog priority. */
 export type ModelMeta={description?:string;efforts?:string[];priority?:number;/** Antigravity 3p catalog entries are retained for visibility but never routed. */routing?:'eligible'|'disabled'};
-export type Capability={provider:Provider;available:boolean;version:string;efforts:string[];models:string[];fullAccess:boolean;health:'healthy'|'unknown'|'unavailable';metadata?:Record<string,ModelMeta>;/** Result of the local non-interactive contract check (absent when not checked). */contract?:ContractResult;/** Why the provider is unavailable when that is a contract failure (`provider_contract: ...`). */reason?:string};
+export type Capability={provider:Provider;available:boolean;version:string;efforts:string[];models:string[];fullAccess:boolean;health:'healthy'|'unknown'|'unavailable';metadata?:Record<string,ModelMeta>;imageInput?:'file-read'|'none'|'unverified';/** Result of the local non-interactive contract check (absent when not checked). */contract?:ContractResult;/** Why the provider is unavailable when that is a contract failure (`provider_contract: ...`). */reason?:string};
 export type ContractMode='off'|'warn'|'enforce';
 const ROUTABLE_EFFORTS=new Set(['low','medium','high','xhigh','max']);
 /** The current adapter contract only routes Gemini models; other CLI catalog entries stay visible as unsupported. */

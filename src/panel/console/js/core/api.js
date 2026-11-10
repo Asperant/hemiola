@@ -11,6 +11,7 @@ async function request(path,opts){
 }
 export const get=(path,opts)=>request(path,{signal:opts&&opts.signal});
 export const post=(path,body={})=>request(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)});
+export const upload=(path,file)=>request(path,{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream','X-CSRF-Token':csrf},body:file});
 export async function init(){csrf=(await get('/api/session')).csrf;}
 export const qs=obj=>{const p=new URLSearchParams();for(const [k,v] of Object.entries(obj||{}))if(v!==undefined&&v!==null&&v!==''&&!(Array.isArray(v)&&!v.length))p.set(k,Array.isArray(v)?v.join(','):String(v));const s=p.toString();return s?'?'+s:'';};
 /** Settle a request into a panel result so one failing endpoint never blanks the page. */

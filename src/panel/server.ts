@@ -1,6 +1,6 @@
 import {createServer,type IncomingMessage,type ServerResponse,type Server} from 'node:http';
 import {randomBytes,timingSafeEqual,createHash} from 'node:crypto';
-import {readFileSync,readdirSync,writeFileSync,renameSync,existsSync,lstatSync,realpathSync,statSync} from 'node:fs';
+import {readFileSync,readdirSync,writeFileSync,renameSync,existsSync,lstatSync,realpathSync,statSync,mkdirSync,chmodSync,unlinkSync} from 'node:fs';
 import {join,extname,sep,isAbsolute} from 'node:path';
 import type {Store} from '../queue/task-store.js';
 import type {Config} from '../../config/schema.js';
@@ -23,6 +23,7 @@ import {schema} from '../../config/schema.js';
 import {parseTaskPolicy} from '../policy.js';
 import {projectOf} from './projects-api.js';
 import {createChatApi} from './chat-api.js';
+import {readBoundedUpload,AttachmentTooLarge,ChatAttachments} from '../chat/attachments.js';
 
 export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:number;token:string;config:Config;resources:()=>unknown;sessionFile?:string;capabilities:()=>Promise<Capability[]>;now?:()=>number;/** scheduler management; production uses systemctl --user + the maintenance lock, tests inject fakes */isAlive?:(pid:number)=>boolean;scheduler?:Partial<Pick<AdminDeps,'configPath'|'restartWorker'|'lock'|'sleep'|'verifyTimeoutMs'>>;
  /** which UI `/` serves: the legacy panel (default) or the operations console. The other one stays reachable at `/legacy/` resp. `/next/`. */rootUi?:'legacy'|'console';
@@ -32,9 +33,19 @@ const SESSION_MS=12*3600*1000;
 
 const same=(a:string,b:string)=>{const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);};
 
+/** Prevents a second panel process from sweeping/serving the same attachment store concurrently. */
+export function acquirePanelSingleton(dataDir:string){
+ mkdirSync(dataDir,{recursive:true,mode:0o700});chmodSync(dataDir,0o700);const lock=join(dataDir,'panel.pid'),token=`${process.pid}:${randomBytes(12).toString('hex')}`;
+ // Never reclaim an existing lock by PID inspection: between the check and unlink,
+ // another process could replace a stale lock with its fresh live lock.
+ try{writeFileSync(lock,token,{flag:'wx',mode:0o600});return ()=>{try{if(readFileSync(lock,'utf8')===token)unlinkSync(lock);}catch{}};}
+ catch(e:any){if(e.code==='EEXIST')throw new Error('Panel singleton lock already exists; refusing to sweep shared data. Remove it only after confirming no panel process is running.');throw e;}
+}
+
 /** Local-only control panel. Binds to loopback; authenticated by a local session cookie + CSRF token + Origin/Host checks. */
 export function createPanel(opts:PanelOptions){
  const {store}=opts;const now=opts.now??Date.now;const startedAt=now();const rootUi=opts.rootUi??'legacy';
+ const releasePanelLock=acquirePanelSingleton(opts.dataDir);
  const startupConfig=opts.config;
  // Config freshness: the worker reads its config once at start; the panel must not judge quota/safety with a stale copy of its own.
  let cfgCache:{at:number;value:Config;error:string|null}={at:-1e15,value:startupConfig,error:null};
@@ -59,7 +70,9 @@ export function createPanel(opts:PanelOptions){
  const workerH=()=>L.workerHealth(heartbeat(),now(),opts.isAlive);
  const admin=createSchedulerAdmin({configPath:opts.scheduler?.configPath??configPath,dataDir:opts.dataDir,store,quotaRows:()=>q.quotaStatus(store,policy(),now()) as any,now,...opts.scheduler});
  const consoleApi=createConsoleApi({store,dataDir:opts.dataDir,sourceDir:opts.sourceDir,now,heartbeat,workerH,config:()=>fresh().value,configError:()=>fresh().error,policy,caps,admin,resources:opts.resources,resourceHistory:()=>resHistory,panel:()=>({pid:process.pid,startedAt,port,sessions:sessions.size,rootUi})});
- const chatApi=createChatApi({store,now,sandboxReady:()=>fresh().error===null&&fresh().value.sandboxMode==='enforce-agents',workerReady:()=>workerH().canProgress,modelEnabled:model=>{const row=store.db.prepare('SELECT enabled,supported FROM model_preferences WHERE provider=? AND model=?').get(model.provider,model.model) as {enabled:number;supported:number}|undefined;return !!row&&row.enabled===1&&row.supported===1;},revertTask:(taskId,expect)=>withMaintenance(opts.dataDir,async()=>revertTaskCommit(store,taskId,expect))});
+ try{const attachmentStore=new ChatAttachments(store.db,opts.dataDir);attachmentStore.recoverPendingDeletes();attachmentStore.sweepOrphans();}// one startup pass before this panel begins accepting upload requests; turn handling never sweeps
+ catch(e){releasePanelLock();throw e;}
+ const chatApi=createChatApi({store,dataDir:opts.dataDir,attachmentMaxBytes:()=>fresh().value.chatAttachmentMaxBytes,sandboxReady:()=>fresh().error===null&&fresh().value.sandboxMode==='enforce-agents',workerReady:()=>workerH().canProgress,modelEnabled:model=>{const row=store.db.prepare('SELECT enabled,supported FROM model_preferences WHERE provider=? AND model=?').get(model.provider,model.model) as {enabled:number;supported:number}|undefined;return !!row&&row.enabled===1&&row.supported===1;},revertTask:(taskId,expect)=>withMaintenance(opts.dataDir,async()=>revertTaskCommit(store,taskId,expect))});
 
  const headers={'Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'};
  const send=(res:ServerResponse,status:number,body:unknown,type='application/json; charset=utf-8',extra:Record<string,string>={})=>{res.writeHead(status,{...headers,'Content-Type':type,...extra});res.end(typeof body==='string'||Buffer.isBuffer(body)?body:redact(JSON.stringify(body)));};
@@ -67,13 +80,14 @@ export function createPanel(opts:PanelOptions){
  const cookie=(req:IncomingMessage,name:string)=>{for(const part of (req.headers.cookie||'').split(';')){const [k,...v]=part.trim().split('=');if(k===name)return v.join('=');}return null;};
  const session=(req:IncomingMessage)=>{const id=cookie(req,'panel_session');if(!id)return null;const key=sid(id);const s=sessions.get(key);if(!s||s.expires<now()){sessions.delete(key);return null;}return s;};
  const body=(req:IncomingMessage)=>new Promise<any>((resolve,reject)=>{let size=0;const chunks:Buffer[]=[];req.on('data',c=>{size+=c.length;if(size>65536){reject(new ControlError('İstek çok büyük.',413));req.destroy();}else chunks.push(c);});req.on('end',()=>{try{resolve(chunks.length?JSON.parse(Buffer.concat(chunks).toString('utf8')):{});}catch{reject(new ControlError('Geçersiz JSON.',400));}});req.on('error',reject);});
+ const rawAttachmentBody=async(req:IncomingMessage,maxBytes:number)=>{try{return await readBoundedUpload(req,maxBytes);}catch(e){if(e instanceof AttachmentTooLarge)throw new ControlError(e.message,413);throw e;}};
 
  const health=async()=>{const c=await caps();return {capabilities:c.map(x=>({provider:x.provider,available:x.available,version:x.version,health:x.health,models:x.models,efforts:x.efforts,fullAccess:x.fullAccess})),state:q.overview(store,heartbeat(),opts.resources(),now(),policy()).providers,checkedAt:capsCache?.at??null};};
  const revision=()=>{const r=store.db.prepare("SELECT (SELECT COALESCE(MAX(id),0) FROM events) e,(SELECT COALESCE(MAX(updated_at),0) FROM tasks) t,(SELECT COALESCE(MAX(id),0) FROM quota_snapshots) q,(SELECT COALESCE(MAX(id),0) FROM updates) u,(SELECT COUNT(*) FROM task_controls) c").get() as any;const hb=heartbeat();const calls=Array.isArray(hb?.activity?.calls)?hb.activity.calls:[];return `${r.e}.${r.t}.${r.q}.${r.u}.${r.c}.${L.workerHealth(hb,now(),opts.isAlive).state}.${calls.map((c:any)=>`${c.callId?.slice(-6)}${c.stop?.termination??''}`).join(',')}`;};
 
  async function api(req:IncomingMessage,res:ServerResponse,url:URL,s:{csrf:string}){
   const path=url.pathname;const method=req.method||'GET';
-  const chat=await chatApi(method,path,url,()=>body(req));if(chat)return send(res,chat.status,chat.body);
+  const chat=await chatApi(method,path,url,()=>{if(path!=='/api/chat/attachments')return body(req);let prefMax=config.chatAttachmentMaxBytes;try{const row=store.db.prepare('SELECT payload FROM chat_preferences WHERE id=1').get() as {payload:string}|undefined;const value=row?JSON.parse(row.payload):{};if(Number.isInteger(value.attachmentMaxBytes))prefMax=Math.min(prefMax,value.attachmentMaxBytes);}catch{}const kindMax=String(req.headers['content-type']||'').startsWith('image/')?10_000_000:2_000_000;return rawAttachmentBody(req,Math.min(prefMax,kindMax));});if(chat)return send(res,chat.status,(chat as any).body,(chat as any).type??'application/json; charset=utf-8',(chat as any).headers??{});
   if(method==='GET'){
    if(path==='/api/session')return send(res,200,{csrf:s.csrf,port});
    if(path==='/api/overview'){const ov:any=q.overview(store,heartbeat(),opts.resources(),now(),policy());ov.service.worker=workerH();return send(res,200,ov);}
@@ -225,7 +239,9 @@ export function createPanel(opts:PanelOptions){
     if(req.method==='POST'){
      const origin=req.headers.origin;if(!origin||!origins.has(origin))return fail(res,403,'Geçersiz Origin.');
      if(!same(String(req.headers['x-csrf-token']||''),s.csrf))return fail(res,403,'Geçersiz CSRF anahtarı.');
-     if(!String(req.headers['content-type']||'').startsWith('application/json'))return fail(res,415,'application/json gerekli.');
+     const rawUpload=url.pathname==='/api/chat/attachments'&&String(req.headers['content-type']||'').length<=100;
+     if(rawUpload&&String(req.headers['content-type']||'')!==url.searchParams.get('type'))return fail(res,415,'MIME türü URL ile eşleşmiyor.');
+     if(!rawUpload&&!String(req.headers['content-type']||'').startsWith('application/json'))return fail(res,415,'application/json gerekli.');
     }else if(req.method!=='GET')return fail(res,405,'Yöntem desteklenmiyor.');
     return await api(req,res,url,s);
    }
@@ -250,6 +266,6 @@ export function createPanel(opts:PanelOptions){
    return fail(res,500,'Sunucu hatası.');
   }
  });
- server.on('close',()=>{clearInterval(timer);clearInterval(resTimer);});
- return {server,sessions,address:()=>server.address() as {address:string;port:number},listen:()=>new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(opts.port,'127.0.0.1',()=>{allow((server.address() as any).port);resolve();});}),close:()=>new Promise<void>(resolve=>{for(const r of streams)r.end();clearInterval(timer);clearInterval(resTimer);server.close(()=>resolve());server.closeAllConnections?.();})};
+ server.on('close',()=>{clearInterval(timer);clearInterval(resTimer);releasePanelLock();});
+ return {server,sessions,address:()=>server.address() as {address:string;port:number},listen:()=>new Promise<void>((resolve,reject)=>{server.once('error',error=>{releasePanelLock();reject(error);});server.listen(opts.port,'127.0.0.1',()=>{allow((server.address() as any).port);resolve();});}),close:()=>new Promise<void>(resolve=>{for(const r of streams)r.end();clearInterval(timer);clearInterval(resTimer);if(!server.listening){releasePanelLock();resolve();return;}server.close(()=>resolve());server.closeAllConnections?.();})};
 }

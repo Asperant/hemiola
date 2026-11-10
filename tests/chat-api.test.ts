@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,rmSync,existsSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Store} from '../src/queue/task-store.js';
@@ -12,11 +12,12 @@ import {recordUsage,usageRecords} from '../src/quota/usage-ledger.js';
 async function setup(t:any){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-chat-api-')),root=join(dir,'project');mkdirSync(root);
  const store=new Store(join(dir,'state.sqlite3'));store.addWorkspace(root,true);store.syncModelCatalog([{provider:'codex',model:'gpt-test',supported:true}]);
- const api=createChatApi({store,now:()=>1000,modelEnabled:m=>m.provider==='codex'&&m.model==='gpt-test'});
+ const api=createChatApi({store,dataDir:join(dir,'data'),attachmentMaxBytes:()=>10_000_000,now:()=>1000,modelEnabled:m=>m.provider==='codex'&&m.model==='gpt-test'});
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
- return {api,store,root};
+ return {api,store,root,dir};
 }
 async function call(api:any,method:string,path:string,body?:unknown){const u=new URL(path,'http://local');try{return await api(method,u.pathname,u,async()=>body);}catch(e:any){return {status:e.status??500,body:{error:e.message}};}}
+const requireMode=(path:string)=>statSync(path).mode;
 
 test('conversation API validates project roots, persists messages idempotently and supports search/pages',async t=>{
  const {api,root}=await setup(t);
@@ -41,6 +42,29 @@ test('conversation API validates project roots, persists messages idempotently a
  assert.equal((await call(api,'POST',`/api/conversations/${id}`,{title:'bad',extra:true})).status,400);
 });
 
+test('image-provider confirmation is bound to an exact enabled provider/model/effort on the current message',async t=>{
+ const {api,store}=await setup(t),chat=new ChatStore(store.db),conversation=chat.createConversation({});
+ const invalid=await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'Describe this image',unverifiedImageModel:true});assert.equal(invalid.status,400);
+ const accepted=await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'Describe this image',unverifiedImageModel:{provider:'codex',model:'gpt-test',effort:'low'}});assert.equal(accepted.status,202);
+ const claimed=chat.claimNext('image-test',Date.now()+1,0);assert.deepEqual(claimed?.unverified_image_model,{provider:'codex',model:'gpt-test',effort:'low'});
+});
+
+test('pending attachment delete frees a slot, preserves shared digests, and rejects bound or foreign rows',async t=>{
+ const {api,store,dir}=await setup(t),chat=new ChatStore(store.db),conversation=chat.createConversation({}),other=chat.createConversation({});
+ const add=async(name:string,text:string)=>{const r=await call(api,'POST',`/api/chat/attachments?conversation=${conversation.id}&name=${name}&type=text%2Fplain`,Buffer.from(text));assert.equal(r.status,201);return (r.body as any).attachment.id as string;};
+ const sharedA=await add('a.txt','same bytes'),sharedB=await add('b.txt','same bytes'),row=store.db.prepare('SELECT sha256 FROM attachments WHERE id=?').get(sharedA) as any,path=join(dir,'data','attachments',conversation.id,row.sha256);
+ assert.equal((await call(api,'POST',`/api/chat/attachments/${sharedA}/delete`,{conversationId:other.id})).status,409);assert.equal(existsSync(path),true);
+ assert.equal((await call(api,'POST',`/api/chat/attachments/${sharedA}/delete`,{conversationId:conversation.id})).status,200);assert.equal(existsSync(path),true,'shared digest remains for the second pending reference');
+ const rest:string[]=[];for(let i=0;i<8;i++)rest.push(await add(`r${i}.txt`,`row ${i}`));assert.equal((await call(api,'POST',`/api/chat/attachments/${sharedB}/delete`,{conversationId:conversation.id})).status,200);assert.equal(existsSync(path),false);
+ const one=await add('one.txt','one'),two=await add('two.txt','two');assert.ok(one&&two);
+ assert.equal((await call(api,'POST',`/api/chat/attachments?conversation=${conversation.id}&name=blocked.txt&type=text%2Fplain`,Buffer.from('blocked'))).status,400,'ten pending attachments enforce the limit');
+ assert.equal((await call(api,'POST',`/api/chat/attachments/${one}/delete`,{conversationId:conversation.id})).status,200);
+ const replacement=await add('replacement.txt','replacement');assert.ok(replacement);
+ const sent=await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'bind it',attachmentIds:[replacement]});assert.equal(sent.status,202);
+ assert.equal((await call(api,'POST',`/api/chat/attachments/${replacement}/delete`,{conversationId:conversation.id})).status,409,'bound attachment cannot be deleted through pending cleanup');
+ assert.equal(rest.length,8);
+});
+
 test('chat preferences are revisioned, bounded, and reject stale writes',async t=>{
  const {api,store}=await setup(t),initial=await call(api,'GET','/api/chat/preferences');
  assert.equal((initial.body as any).revision,0);
@@ -51,6 +75,27 @@ test('chat preferences are revisioned, bounded, and reject stale writes',async t
  assert.equal((await call(api,'POST','/api/chat/preferences',{revision:1000,values:{secret:'bad'}})).status,400);
  const conversation=new ChatStore(store.db).createConversation({}),chat=new ChatStore(store.db);chat.setProviderSession(conversation.id,{provider:'codex',sessionId:'private-session-id'},1000);
  const cleared=await call(api,'POST','/api/chat/preferences',{revision:1000,values:{sessionReuse:false}});assert.equal(cleared.status,200);assert.equal(chat.providerSession(conversation.id),null,'disabling reuse clears persisted provider session IDs immediately');
+});
+
+test('chat attachments validate content, bind to one conversation message, redact secrets from task exposure, and clean up',async t=>{
+ const {api,store,dir}=await setup(t),chat=new ChatStore(store.db),conversation=chat.createConversation({}),other=chat.createConversation({});
+ const upload=async(name:string,type:string,bytes:Buffer)=>call(api,'POST',`/api/chat/attachments?conversation=${conversation.id}&name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,bytes);
+ assert.equal((await upload('../../notes.txt','text/plain',Buffer.from('hello world'))).status,201);
+ const text=(await upload('notes.txt','text/plain',Buffer.from('hello world'))).body as any;
+ assert.equal(text.attachment.name,'notes.txt');assert.equal(text.attachment.secretFlag,false);
+ const secret=(await upload('secret.txt','text/plain',Buffer.from('api_key=abcdefghijklmnopqrstuvwxyz012345'))).body as any;
+ assert.equal(secret.attachment.secretFlag,true);
+ assert.equal((await upload('fake.png','image/png',Buffer.from('not png'))).status,400);
+ assert.equal((await upload('script.exe','application/octet-stream',Buffer.from('x'))).status,400);
+ assert.equal((await upload('bad.txt','text/plain',Buffer.from([0xff,0xfe]))).status,400);
+ const file=(store.db.prepare('SELECT * FROM attachments WHERE id=?').get(text.attachment.id) as any);
+ assert.equal((requireMode(join(dir,'data','attachments',conversation.id,file.sha256))&0o777),0o600);
+ const sent=await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'Review these notes',attachmentIds:[text.attachment.id,secret.attachment.id]});assert.equal(sent.status,202);
+ assert.equal((await call(api,'POST',`/api/conversations/${other.id}/messages`,{content:'steal',attachmentIds:[text.attachment.id]})).status,409);
+ assert.equal((await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'reuse',attachmentIds:[text.attachment.id]})).status,409);
+ const detail=(await call(api,'GET',`/api/conversations/${conversation.id}`)).body as any;assert.equal(detail.messages[0].attachments.length,2);assert.equal(detail.messages[0].attachments.find((a:any)=>a.id===secret.attachment.id).secret_flag,1);
+ const downloaded=await call(api,'GET',`/api/chat/attachments/${text.attachment.id}?conversation=${conversation.id}`);assert.equal((downloaded as any).type,'text/plain');
+ assert.equal((await call(api,'POST',`/api/conversations/${conversation.id}/delete`,{})).status,200);assert.equal(existsSync(join(dir,'data','attachments',conversation.id)),false);
 });
 
 test('New Context clears private provider session while preserving transcript and exposes conversation ledger totals',async t=>{

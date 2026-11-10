@@ -5,7 +5,7 @@ import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {redact} from '../security.js';
 export type Task={id:string;prompt:string;cwd:string;status:string;priority:number;parent_task:string|null;payload:string;next_at:number;created_at:number;updated_at:number};
-export const SCHEMA_VERSION=12;
+export const SCHEMA_VERSION=13;
 export class Store {
  db:Database.Database;
  constructor(file:string){mkdirSync(dirname(file),{recursive:true,mode:0o700});this.db=new Database(file);chmodSync(file,0o600);this.db.pragma('journal_mode = WAL');this.db.pragma('busy_timeout = 5000');this.db.pragma('foreign_keys = ON');
@@ -116,6 +116,7 @@ export class Store {
     secret_flag INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS chat_preferences(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL,updated_at INTEGER NOT NULL);`);
    record.run(12,'chat',Date.now());
+   this.addColumn('attachments','delete_pending','INTEGER NOT NULL DEFAULT 0 CHECK(delete_pending IN (0,1))');record.run(13,'attachments.delete_pending',Date.now());
    const cur=Number(this.db.pragma('user_version',{simple:true}));if(cur<SCHEMA_VERSION)this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
   }).immediate();// serialised: the worker and the panel may open (and migrate) the same database at the same moment
  }

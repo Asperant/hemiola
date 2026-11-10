@@ -14,7 +14,8 @@ function clarificationContext(db:Database.Database,conversationId:string){
 }
 
 /** Build a bounded prompt from curated memory and recent transcript only; never concatenate project files. */
-export function chatContext(db:Database.Database,input:{conversationId:string;cwd:string;userMessage:string}){
+export type ChatPromptAttachment={name:string;path:string;mime:string;kind:'text'|'image'|'binary';text:string};
+export function chatContext(db:Database.Database,input:{conversationId:string;cwd:string;userMessage:string;attachments?:ChatPromptAttachment[];secretAttachmentsOmitted?:boolean;projectFileHints?:string[]}){
  const conversation=db.prepare('SELECT summary,summary_upto FROM conversations WHERE id=?').get(input.conversationId) as {summary:string|null;summary_upto:number|null}|undefined;
  const rows=db.prepare(`SELECT id,role,kind,content,task_id FROM messages WHERE conversation_id=? AND id>COALESCE(?,0) AND kind IN ('text','task_card','action_card','task_result','error') ORDER BY id DESC LIMIT 200`).all(input.conversationId,conversation?.summary_upto??null) as {id:number;role:string;kind:string;content:string;task_id:string|null}[];
  let remaining=24_000;const bounded:{role:string;content:string}[]=[];
@@ -27,5 +28,5 @@ export function chatContext(db:Database.Database,input:{conversationId:string;cw
  const citations=extractChatCitations(db.prepare("SELECT content FROM messages WHERE conversation_id=? AND role='assistant' AND kind='text' ORDER BY id DESC LIMIT 200").all(input.conversationId).map((r:any)=>String(r.content)).join('\n'),input.cwd);
  const summaryUpto=conversation?.summary_upto??0;const summaryEvent=db.prepare("SELECT type,payload FROM events WHERE task_id=? AND type IN ('chat_summary_failed','chat_summary_updated') ORDER BY id DESC LIMIT 1").get(`chat:${input.conversationId}`) as {type:string;payload:string}|undefined;let summaryIncomplete=false;
  if(summaryEvent?.type==='chat_summary_failed'){try{summaryIncomplete=JSON.parse(summaryEvent.payload).baseUpto===summaryUpto;}catch{/* malformed event is ignored */}}
- return {transcript,memory:memory.slice(0,6000),summary:redact(conversation?.summary||'').slice(0,6000),summaryUpto,summaryIncomplete,tasks:taskContext,citations,projectFiles,userMessage:input.userMessage.slice(0,20_000),clarification:clarificationContext(db,input.conversationId)};
+ return {transcript,memory:memory.slice(0,6000),summary:redact(conversation?.summary||'').slice(0,6000),summaryUpto,summaryIncomplete,tasks:taskContext,citations,projectFiles,userMessage:input.userMessage.slice(0,20_000),clarification:clarificationContext(db,input.conversationId),attachments:(input.attachments??[]).slice(0,10),secretAttachmentsOmitted:!!input.secretAttachmentsOmitted,projectFileHints:(input.projectFileHints??[]).slice(0,20)};
 }

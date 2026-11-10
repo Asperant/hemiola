@@ -9,7 +9,7 @@ import {ChatStore} from '../src/chat/store.js';
 
 function fixture(t: any){const dir=mkdtempSync(join(tmpdir(),'orchestrator-chat-store-'));const store=new Store(join(dir,'state.sqlite3'));t.after(()=>{try{store.close();}catch{}rmSync(dir,{recursive:true,force:true});});return {dir,store,chat:new ChatStore(store.db)};}
 
-test('v11 databases migrate additively and repeated opens preserve tasks, events and integrity',t=>{
+test('v11 databases migrate additively through durable attachment cleanup state',t=>{
  const f=fixture(t),task=f.store.submit('Existing work','/tmp/project');f.store.event(task,'legacy_event',{kept:true});f.store.close();
  const raw=new Database(join(f.dir,'state.sqlite3'));
  raw.exec(`DROP TABLE chat_preferences; DROP TABLE attachments; DROP TABLE chat_actions; DROP TABLE chat_turns; DROP TABLE messages_fts; DROP TABLE messages; DROP TABLE conversations;
@@ -18,9 +18,12 @@ test('v11 databases migrate additively and repeated opens preserve tasks, events
  assert.equal(migrated.db.pragma('user_version',{simple:true}),SCHEMA_VERSION);
  assert.equal(migrated.get(task)?.prompt,'Existing work');assert.equal(migrated.events(task).length,2,'legacy event history is retained');
  assert.equal((migrated.db.prepare('SELECT name FROM schema_migrations WHERE version=12').get() as any).name,'chat');
+ assert.equal((migrated.db.prepare('SELECT name FROM schema_migrations WHERE version=13').get() as any).name,'attachments.delete_pending');
+ assert.equal((migrated.db.prepare("SELECT COUNT(*) n FROM pragma_table_info('attachments') WHERE name='delete_pending'").get() as any).n,1);
  assert.equal(migrated.db.pragma('foreign_keys',{simple:true}),1);
  migrated.close();const repeated=new Store(join(f.dir,'state.sqlite3'));
  assert.equal((repeated.db.prepare('SELECT COUNT(*) n FROM schema_migrations WHERE version=12').get() as any).n,1);
+ assert.equal((repeated.db.prepare('SELECT COUNT(*) n FROM schema_migrations WHERE version=13').get() as any).n,1);
  assert.equal(repeated.get(task)?.prompt,'Existing work');assert.equal((repeated.db.prepare('PRAGMA integrity_check').get() as any).integrity_check,'ok');
  repeated.close();
 });

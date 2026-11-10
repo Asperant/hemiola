@@ -1,18 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,mkdirSync} from 'node:fs';
+import {mkdtempSync,rmSync,mkdirSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import Database from 'better-sqlite3';
 import {Store} from '../src/queue/task-store.js';
 import {ChatStore} from '../src/chat/store.js';
-import {ChatRunner} from '../src/chat/runner.js';
+import {ChatRunner,confirmedImageModelMatches} from '../src/chat/runner.js';
 import {Coordinator} from '../src/coordinator.js';
 import {schema} from '../config/schema.js';
 import type {Capability} from '../src/claw/capability-check.js';
 import type {Snapshot} from '../src/quota/cclimits-adapter.js';
 import type {Invocation,Executor} from '../src/claw/claw-client.js';
 import {ProviderAborted} from '../src/claw/claw-client.js';
+import {ChatAttachments} from '../src/chat/attachments.js';
 
 function rig(t:any,opts:{sandboxMode?:'off'|'enforce-readonly';executor?:Executor;disabled?:boolean}={}){
  const dir=mkdtempSync(join(tmpdir(),'chat-runner-test-')),cwd=join(dir,'project');mkdirSync(cwd);
@@ -36,6 +37,13 @@ test('chat runner invokes only in the enforced read-only path and persists reply
  const detail=f.chat.detail(f.conversation.id)!;assert.equal(detail.messages.at(-1)?.content,'Read-only answer');assert.equal(detail.messages.at(-1)?.meta.provider,'codex');assert.equal(detail.messages.at(-1)?.meta.durationMs>0,true);
  assert.equal((f.store.db.prepare("SELECT COUNT(*) n FROM usage_events WHERE task_id=?").get(`chat:${f.conversation.id}`) as any).n,2);
  assert.equal((f.store.db.prepare('SELECT status FROM quota_reservations ORDER BY id DESC LIMIT 1').get() as any).status,'completed');
+});
+
+test('chat runner copies verified attachments to per-call scratch, includes bounded text, and omits secret attachments',async t=>{
+ let captured:Invocation|undefined;let ordinaryId='';const executor:Executor=async input=>{captured=input;const match=/scratch file: \$ORCHESTRATOR_SCRATCH\/(attachment-[0-9a-f-]+\.txt)/.exec(input.prompt);assert.ok(match);assert.equal(readFileSync(join(input.scratchDir!,match[1]!), 'utf8'),'Only this excerpt.');assert.ok(existsSync(input.scratchDir!));return {text:'Read-only answer'};};
+ const f=rig(t,{executor}),dataDir=join(f.dir,'data');f.chat.requestCancel(f.turn.turnId!);const attachments=new ChatAttachments(f.store.db,dataDir);const ordinary=attachments.add({conversationId:f.conversation.id,name:'../../notes.txt',mime:'text/plain',data:Buffer.from('Only this excerpt.'),configuredMax:10_000_000});ordinaryId=ordinary.id;const secret=attachments.add({conversationId:f.conversation.id,name:'credentials.txt',mime:'text/plain',data:Buffer.from('api_key=abcdefghijklmnopqrstuvwxyz012345'),configuredMax:10_000_000});const turn=f.chat.sendMessage(f.conversation.id,'Summarize these files',Date.now(),'22222222-2222-4222-8222-222222222222',[ordinary.id,secret.id])!;
+ await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10,dataDir);void runner.start();try{await wait(()=>f.chat.detail(f.conversation.id)?.turns.find(x=>x.id===turn.turnId)?.status==='DONE');}finally{await runner.stop();}
+ assert.ok(captured?.prompt.includes(`notes.txt (text/plain; text); scratch file: $ORCHESTRATOR_SCRATCH/attachment-${ordinaryId}.txt`));assert.ok(captured?.prompt.includes('Only this excerpt.'));assert.equal(captured?.prompt.includes('credentials.txt'),false);assert.equal(captured?.prompt.includes('abcdefghijklmnopqrstuvwxyz012345'),false);
 });
 
 test('autoStart=false keeps normal chat replies enabled and does not create tasks without enforced agent sandbox',async t=>{
@@ -102,6 +110,43 @@ test('disabled model is not invoked through automatic chat routing',async t=>{
  let calls=0;const f=rig(t,{disabled:true,executor:async()=>{calls++;return {text:'must not run'};}});await f.coordinator.refreshQuota();
  await assert.rejects(f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello'}),/No enabled provider\/model/);
  assert.equal(calls,0);
+});
+
+test('automatic image routing excludes unverified providers while explicit user choice remains possible',async t=>{
+ let calls=0;const f=rig(t,{executor:async()=>{calls++;return {text:'ok'};}});await f.coordinator.refreshQuota();
+ await assert.rejects(f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'image prompt',hasImages:true}),/No enabled provider\/model/);assert.equal(calls,0);
+ await assert.rejects(f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'image prompt',pref:{provider:'codex',model:'supported',effort:'low'},hasImages:true}),/No enabled provider\/model/);assert.equal(calls,0,'a preferred model does not imply confirmation');
+ await assert.rejects(f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'image prompt',pref:{provider:'codex',model:'supported',effort:'low'},sessionId:'saved-codex-session',hasImages:true}),/saved provider session/);assert.equal(calls,0,'a saved Codex session does not imply confirmation');
+ const explicit=await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'image prompt',pref:{provider:'codex',model:'supported',effort:'low'},hasImages:true,allowUnverifiedImageInput:true});assert.equal(explicit.routed.provider,'codex');assert.equal(calls,1,'explicit current-turn confirmation allows the selected unverified provider');
+});
+
+test('current-turn image confirmation reaches the selected unverified provider',async t=>{
+ let captured:Invocation|undefined;const f=rig(t,{executor:async input=>{captured=input;return {text:'image received'};}}),dataDir=join(f.dir,'image-data');
+ f.chat.requestCancel(f.turn.turnId!);f.store.db.prepare('UPDATE conversations SET model_pref=? WHERE id=?').run(JSON.stringify({provider:'codex',model:'supported',effort:'low'}),f.conversation.id);
+ const image=new ChatAttachments(f.store.db,dataDir).add({conversationId:f.conversation.id,name:'photo.png',mime:'image/png',data:Buffer.from([137,80,78,71,13,10,26,10,1]),configuredMax:10_000_000});
+ const turn=f.chat.sendMessage(f.conversation.id,'Describe this image',Date.now(),'55555555-5555-4555-8555-555555555555',[image.id],{provider:'codex',model:'supported',effort:'low'})!;await f.coordinator.refreshQuota();
+ const runner=new ChatRunner(f.store.db,f.coordinator,10,dataDir);void runner.start();try{await wait(()=>f.chat.detail(f.conversation.id)?.turns.find(x=>x.id===turn.turnId)?.status==='DONE');}finally{await runner.stop();}
+ assert.equal(captured?.model,'supported');assert.equal(f.chat.detail(f.conversation.id)?.messages.at(-1)?.content,'image received');
+});
+
+test('runner never sends an attachment flagged for deletion, even if a legacy race bound it',async t=>{
+ let captured:Invocation|undefined;const f=rig(t,{executor:async input=>{captured=input;return {text:'answer'};}}),dataDir=join(f.dir,'delete-race-data'),attachments=new ChatAttachments(f.store.db,dataDir);
+ f.chat.requestCancel(f.turn.turnId!);const file=attachments.add({conversationId:f.conversation.id,name:'private-delete.txt',mime:'text/plain',data:Buffer.from('must not reach provider'),configuredMax:1_000_000});
+ const turn=f.chat.sendMessage(f.conversation.id,'Reply without deleted files',Date.now(),'99999999-9999-4999-8999-999999999999')!;
+ f.store.db.prepare('UPDATE attachments SET message_id=?,delete_pending=1 WHERE id=?').run(turn.messageId,file.id);
+ await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10,dataDir);void runner.start();try{await wait(()=>f.chat.detail(f.conversation.id)?.turns.find(x=>x.id===turn.turnId)?.status==='DONE');}finally{await runner.stop();}
+ assert.ok(captured);assert.equal(captured.prompt.includes('private-delete.txt'),false);assert.equal(captured.prompt.includes('must not reach provider'),false);
+});
+
+test('retrying an image turn with a different model cannot reuse old image consent',t=>{
+ const f=rig(t);f.chat.requestCancel(f.turn.turnId!);const consent={provider:'codex',model:'supported',effort:'low'};
+ const id='66666666-6666-4666-8666-666666666666';f.chat.sendMessage(f.conversation.id,'Describe image',Date.now(),id,[],consent);
+ f.store.db.prepare("UPDATE chat_turns SET status='FAILED' WHERE id=?").run(id);
+ assert.equal(f.chat.retryTurn(id,{provider:'codex',model:'different',effort:'low'},'FAILED'),true);
+ const claimed=f.chat.claimNext('retry-test',Date.now()+1,0)!;assert.deepEqual(claimed.unverified_image_model,consent);
+ assert.equal(confirmedImageModelMatches(claimed.unverified_image_model,claimed.model_pref),false);
+ assert.equal(confirmedImageModelMatches(consent,{provider:'codex',model:'supported',effort:'low'}),true);
+ assert.equal(confirmedImageModelMatches(consent,{provider:'codex',model:'supported',effort:'high'}),false);
 });
 
 test('running turns are interrupted on restart and are not replayed',t=>{

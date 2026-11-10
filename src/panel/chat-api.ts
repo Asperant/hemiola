@@ -5,13 +5,16 @@ import {ChatStore,type ChatModel} from '../chat/store.js';
 import {cancelChatAction,confirmChatAction,dismissChatAction,revertChatAction} from '../chat/action-service.js';
 import {ControlError} from './control.js';
 import {usageTotals} from '../quota/usage-ledger.js';
+import {ChatAttachments} from '../chat/attachments.js';
+import {trustedProjectFiles} from './project-files-api.js';
 
 const ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const object=(v:any):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const strict=(v:Record<string,any>,allowed:string[])=>Object.keys(v).every(k=>allowed.includes(k));
 
-export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(model:ChatModel)=>boolean;sandboxReady?:()=>boolean;workerReady?:()=>boolean;revertTask?:(taskId:string,expect:{expectCommit:unknown;expectHead:unknown})=>Promise<unknown>}){
+export function createChatApi(deps:{store:Store;dataDir?:string;attachmentMaxBytes?:()=>number;now?:()=>number;modelEnabled?:(model:ChatModel)=>boolean;sandboxReady?:()=>boolean;workerReady?:()=>boolean;revertTask?:(taskId:string,expect:{expectCommit:unknown;expectHead:unknown})=>Promise<unknown>}){
  const data=new ChatStore(deps.store.db),now=deps.now??Date.now;
+ const attachments=deps.dataDir?new ChatAttachments(deps.store.db,deps.dataDir):null;
  const checkModel=(value:any):ChatModel|null=>{
   if(value===null)return null;
   if(!object(value)||!strict(value,['provider','model','effort'])||typeof value.provider!=='string'||!['claude','codex','antigravity'].includes(value.provider)||typeof value.model!=='string'||!value.model||value.model.length>160||(value.effort!==undefined&&value.effort!==null&&(typeof value.effort!=='string'||!['low','medium','high','xhigh','max'].includes(value.effort))))throw new ControlError('Sohbet modeli geçersiz.',400);
@@ -28,6 +31,12 @@ export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(m
  };
  return async function handle(method:string,path:string,url:URL,readBody:()=>Promise<any>):Promise<{status:number;body:unknown}|undefined>{
   const sp=url.searchParams;
+  const uploadMatch=/^\/api\/chat\/attachments$/.exec(path);
+  if(method==='POST'&&uploadMatch){if(!attachments)throw new ControlError('Ek servisi kullanılamıyor.',503);const conversationId=decodeId(sp.get('conversation')||'');const contentType=sp.get('type')||'';const name=sp.get('name')||'';const bytes=await readBody();if(!Buffer.isBuffer(bytes))throw new ControlError('Ham dosya gövdesi gerekli.',400);try{const prefs=data.preferences().values as any;return {status:201,body:{attachment:attachments.add({conversationId,name,mime:contentType,data:bytes,configuredMax:deps.attachmentMaxBytes?.()??10_000_000,preferenceMax:prefs.attachmentMaxBytes,now:now()})}};}catch(e:any){const message=String(e?.message||'');throw new ControlError(message==='Sohbet bulunamadı.'?message:message||'Dosya eki reddedildi.',message==='Sohbet bulunamadı.'?404:400);}}
+  const attachmentMatch=/^\/api\/chat\/attachments\/([0-9a-f-]{36})$/.exec(path);
+  const pendingDeleteMatch=/^\/api\/chat\/attachments\/([0-9a-f-]{36})\/delete$/.exec(path);
+  if(method==='POST'&&pendingDeleteMatch){if(!attachments)throw new ControlError('Ek servisi kullanılamıyor.',503);const b=await readBody();if(!object(b)||!strict(b,['conversationId'])||typeof b.conversationId!=='string')throw new ControlError('Ek silme isteği geçersiz.',400);const conversationId=decodeId(b.conversationId),result=attachments.deletePending(conversationId,pendingDeleteMatch[1]!);if(!result.deleted)throw new ControlError('Ek artık beklemede değil veya bu sohbete ait değil.',409,'attachment_conflict');return {status:200,body:{deleted:true,cleanupPending:result.cleanupPending}};}
+  if(method==='GET'&&attachmentMatch){if(!attachments)throw new ControlError('Ek servisi kullanılamıyor.',503);const conversationId=decodeId(sp.get('conversation')||'');const row=attachments.get(conversationId,attachmentMatch[1]!);if(!row)throw new ControlError('Dosya eki bulunamadı.',404);let bytes:Buffer;try{bytes=attachments.readVerified(row);}catch{throw new ControlError('Dosya eki doğrulanamadı.',409);}return {status:200,body:bytes,type:row.mime,headers:{'X-Content-Type-Options':'nosniff','Content-Disposition':`attachment; filename="attachment"; filename*=UTF-8''${encodeURIComponent(row.name)}`}} as any;}
   if(method==='GET'&&path==='/api/conversations'){
    const archived=sp.has('archived')?sp.get('archived')==='1':false;
    const root=sp.has('project')?project(sp.get('project')):undefined;
@@ -35,6 +44,7 @@ export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(m
    if(before!==undefined&&(!Number.isSafeInteger(before)||before<1))throw new ControlError('Sayfalama imleci geçersiz.',400);
    return {status:200,body:{items:data.list({projectRoot:root,query:sp.get('q')||'',archived,before,limit:bounded(sp.get('limit'),50,100)})}};
   }
+  if(method==='GET'&&path==='/api/projects/files'){const rootValue=sp.get('root');const root=project(rootValue);if(!root)throw new ControlError('Kayıtlı Git projesi gerekli.',400);const query=sp.get('q')||'';if(query.length>120)throw new ControlError('Dosya araması çok uzun.',400);return {status:200,body:{root,items:trustedProjectFiles(deps.store,root,query)}};}
   if(method==='GET'&&path==='/api/chat/preferences')return {status:200,body:data.preferences()};
   if(method==='POST'&&path==='/api/conversations'){
    const b=await readBody();if(!object(b)||!strict(b,['projectRoot','title','modelPref']))throw new ControlError('Sohbet isteği geçersiz.',400);
@@ -75,7 +85,7 @@ export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(m
    }
   }
   const deleteMatch=/^\/api\/conversations\/([^/]+)\/delete$/.exec(path);
-  if(method==='POST'&&deleteMatch){const id=decodeId(deleteMatch[1]!);if(!data.deleteConversation(id))throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:{deleted:true}};}
+  if(method==='POST'&&deleteMatch){const id=decodeId(deleteMatch[1]!);if(!data.deleteConversation(id))throw new ControlError('Sohbet bulunamadı.',404);const cleaned=attachments?.deleteConversation(id)??true;return {status:200,body:{deleted:true,cleanupPending:!cleaned}};}
   const cancelMatch=/^\/api\/chat\/turns\/([^/]+)\/cancel$/.exec(path);
   if(method==='POST'&&cancelMatch){const id=decodeId(cancelMatch[1]!);if(!data.requestCancel(id))throw new ControlError('Etkin sohbet turu bulunamadı.',404);return {status:202,body:{cancelRequested:true}};}
   const retryMatch=/^\/api\/chat\/turns\/([^/]+)\/retry$/.exec(path);
@@ -84,10 +94,11 @@ export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(m
   if(method==='POST'&&actionMatch){const actionId=Number(actionMatch[1]),operation=actionMatch[2]!,b=await readBody();const allowed=operation==='revert'?['expectStatus','expectCommit','expectHead']:['expectStatus'];if(!Number.isSafeInteger(actionId)||actionId<1||!object(b)||!strict(b,allowed)||typeof b.expectStatus!=='string'||operation==='revert'&&(typeof b.expectCommit!=='string'||typeof b.expectHead!=='string'))throw new ControlError('Sohbet eylemi isteği geçersiz.',400);const result=operation==='confirm'?confirmChatAction(deps.store,{actionId,expectStatus:b.expectStatus,sandboxReady:deps.sandboxReady?.()??false,workerReady:deps.workerReady?.()??false,now:now()}):operation==='dismiss'?dismissChatAction(deps.store,actionId,b.expectStatus,now()):operation==='cancel'?cancelChatAction(deps.store,actionId,b.expectStatus,now()):await revertChatAction(deps.store,{actionId,expectStatus:b.expectStatus,expectCommit:b.expectCommit,expectHead:b.expectHead,revert:async(taskId,expect)=>{if(!deps.revertTask)throw new ControlError('Geri alma servisi kullanılamıyor.',503);return deps.revertTask(taskId,expect);},now:now()});return {status:200,body:result};}
   const messageMatch=/^\/api\/conversations\/([^/]+)\/messages$/.exec(path);
   if(method==='POST'&&messageMatch){const id=decodeId(messageMatch[1]!),b=await readBody();
-   if(!object(b)||!strict(b,['content','turnId','attachmentIds'])||typeof b.content!=='string'||b.content.trim().length<1||b.content.length>20_000)throw new ControlError('Mesaj 1–20.000 karakter olmalıdır.',400);
-   if(b.attachmentIds!==undefined&&(!Array.isArray(b.attachmentIds)||b.attachmentIds.length>8||b.attachmentIds.length))throw new ControlError('Dosya ekleri bu sürümde henüz kullanılamıyor.',400);
+   if(!object(b)||!strict(b,['content','turnId','attachmentIds','unverifiedImageModel'])||typeof b.content!=='string'||b.content.trim().length<1||b.content.length>20_000)throw new ControlError('Mesaj 1–20.000 karakter olmalıdır.',400);
+   const unverifiedImageModel=b.unverifiedImageModel===undefined?null:checkModel(b.unverifiedImageModel);if(b.unverifiedImageModel!==undefined&&!unverifiedImageModel)throw new ControlError('Görsel model onayı geçersiz.',400);
+   if(b.attachmentIds!==undefined&&(!Array.isArray(b.attachmentIds)||b.attachmentIds.length>10||b.attachmentIds.some((x:any)=>typeof x!=='string'||!ID.test(x))))throw new ControlError('Dosya ekleri geçersiz; en fazla 10 dosya eklenebilir.',400);
    if(b.turnId!==undefined&&!ID.test(b.turnId))throw new ControlError('Mesaj kimliği geçersiz.',400);
-   const result=data.sendMessage(id,b.content.trim(),now(),b.turnId);if(!result)throw new ControlError('Sohbet bulunamadı.',404);if('conflict'in result)throw new ControlError('Bu mesaj kimliği başka bir sohbette kullanılmış.',409,'idempotency_conflict');return {status:result.duplicate?200:202,body:result};
+   let result:any;try{result=data.sendMessage(id,b.content.trim(),now(),b.turnId,b.attachmentIds??[],unverifiedImageModel);}catch{throw new ControlError('Dosya eki başka bir mesaja bağlı veya artık kullanılamıyor.',409,'attachment_conflict');}if(!result)throw new ControlError('Sohbet bulunamadı.',404);if(result.attachmentConflict)throw new ControlError('Dosya ekleri geçersiz veya tekrarlı.',400);if('conflict'in result)throw new ControlError('Bu mesaj kimliği başka bir sohbette kullanılmış.',409,'idempotency_conflict');return {status:result.duplicate?200:202,body:result};
   }
   return undefined;
  };

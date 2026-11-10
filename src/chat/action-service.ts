@@ -11,7 +11,7 @@ import {classifyUserIntent,type UserIntent} from './intent.js';
 import {scanChatRisk,type ChatRisk} from './risk.js';
 import type {ChatAction} from './actions.js';
 
-type StoredPayload={action:ChatAction;userRequest:string;intent:UserIntent;risks:ChatRisk[];attempt:number;parentTask?:string|null;parentUserRequest?:string|null;parentQuestion?:string|null;parentResult?:string|null};
+type StoredPayload={action:ChatAction;userRequest:string;attachmentSummary?:string;intent:UserIntent;risks:ChatRisk[];attempt:number;parentTask?:string|null;parentUserRequest?:string|null;parentQuestion?:string|null;parentResult?:string|null};
 type ActionRow={id:number;conversation_id:string;turn_id:string|null;kind:string;status:string;reason:string|null;payload:string;task_id:string|null;parent_task:string|null;after_task:string|null;created_at:number;decided_at:number|null};
 const TERMINAL=new Set(['COMPLETED','FAILED','BLOCKED','CANCELLED']);
 const ACTIVE=new Set(['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES','RUNNING','RECOVERING','PAUSED']);
@@ -78,7 +78,7 @@ function currentContext(store:Store,conversationId:string,attempt:number,sandbox
 }
 
 /** Records a parsed assistant action and, only after a deterministic gate, creates or queues a task. Caller wraps this in the turn-finalization transaction. */
-export function recordAssistantAction(store:Store,input:{conversationId:string;turnId:string;attempt:number;action:ChatAction;userRequest:string;sandboxReady:boolean;workerReady:boolean;now?:number}){
+export function recordAssistantAction(store:Store,input:{conversationId:string;turnId:string;attempt:number;action:ChatAction;userRequest:string;attachmentSummary?:string;sandboxReady:boolean;workerReady:boolean;now?:number}){
  const now=input.now??Date.now();
  return store.db.transaction(()=>{
   const existing=store.db.prepare('SELECT id,status,task_id FROM chat_actions WHERE turn_id=?').get(input.turnId) as {id:number;status:string;task_id:string|null}|undefined;
@@ -90,7 +90,7 @@ export function recordAssistantAction(store:Store,input:{conversationId:string;t
   const reason=decision.reason;
   const parentTask=input.action.action==='start_task'?followsTask(store,input.conversationId,input.action.follows):null;
   const parent=parentTask?clarificationParent(store,input.conversationId,parentTask):null;
-  const payload:StoredPayload={action:input.action,userRequest:input.userRequest,intent,risks,attempt:input.attempt,parentTask,parentUserRequest:parent?.userRequest??null,parentQuestion:parent?.question??null,parentResult:parent?.result??null};
+  const payload:StoredPayload={action:input.action,userRequest:input.userRequest,attachmentSummary:input.attachmentSummary?.slice(0,4000),intent,risks,attempt:input.attempt,parentTask,parentUserRequest:parent?.userRequest??null,parentQuestion:parent?.question??null,parentResult:parent?.result??null};
   const result=store.db.prepare('INSERT INTO chat_actions(conversation_id,turn_id,kind,status,reason,payload,parent_task,after_task,created_at,decided_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(input.conversationId,input.turnId,input.action.action,status,reason,redact(JSON.stringify(payload)),parentTask,decision.kind==='queued'?active?.id:null,now,now);
   const actionId=Number(result.lastInsertRowid);let taskId:string|null=null;
   if(decision.kind==='auto')taskId=createTaskForAction(store,actionId,input.conversationId,payload,{now,nextAt:now+Math.max(0,Math.min(30_000,Number((new ChatStore(store.db).preferences().values as any).graceMs??5000))),sandboxReady:input.sandboxReady,workerReady:input.workerReady});
@@ -125,7 +125,7 @@ function createTaskForAction(store:Store,actionId:number,conversationId:string,p
  let canonical:string;try{canonical=realpathSync(conversation.project_root);if(canonical!==conversation.project_root||!statSync(canonical).isDirectory())throw new Error();}catch{throw new ControlError('Proje yolu artık doğrulanamıyor.',409,'project_changed');}
  const task=payload.action.action==='start_task'?payload.action:null;if(!task)throw new ControlError('Bu eylem bir görev başlatamaz.',409,'action_not_startable');
  const parentTask=payload.parentTask??followsTask(store,conversationId,task.follows);
- const created=createTask(store,{prompt:composeTaskPrompt(payload.userRequest,task.title,payload.parentResult,payload.parentQuestion,payload.parentUserRequest),cwd:canonical,parentTask,origin:'chat',nextAt:input.nextAt});
+ const created=createTask(store,{prompt:composeTaskPrompt(payload.userRequest,task.title,payload.parentResult,payload.parentQuestion,payload.parentUserRequest,payload.attachmentSummary),cwd:canonical,parentTask,origin:'chat',nextAt:input.nextAt});
  store.db.prepare("UPDATE chat_actions SET task_id=?,parent_task=?,status='starting',reason=NULL,decided_at=? WHERE id=?").run(created.id,parentTask,input.now,actionId);
  return created.id as string;
 }

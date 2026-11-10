@@ -69,6 +69,12 @@ test('context prompt reports omitted older messages after a failed summary refre
  assert.equal(context.summaryIncomplete,true);assert.match(chatPrompt(context,'abcdef0123456789'),/Older messages were omitted because of the context budget, and the rolling summary could not be refreshed/);
 });
 
+test('validated @file references expose only trusted paths and no project file content',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'orchestrator-chat-file-hints-')),store=new Store(join(dir,'state.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});const chat=new ChatStore(store.db),conversation=chat.createConversation({});
+ const context=chatContext(store.db,{conversationId:conversation.id,cwd:dir,userMessage:'Please inspect @src/app.ts',projectFileHints:['src/app.ts']});const prompt=chatPrompt(context,'abcdef0123456789');
+ assert.match(prompt,/User @file references from registered tracked files .*src\/app\.ts/);assert.doesNotMatch(prompt,/source contents/);
+});
+
 test('summary persistence atomically keeps one marker, advances cursor, and invalidates provider session',t=>{
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-chat-summary-')),store=new Store(join(dir,'state.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
  const chat=new ChatStore(store.db),conversation=chat.createConversation({});chat.sendMessage(conversation.id,'original message',1,'dddddddd-dddd-4ddd-8ddd-dddddddddddd');

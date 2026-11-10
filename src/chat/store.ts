@@ -34,29 +34,33 @@ export class ChatStore{
   const messages=this.db.prepare(`SELECT * FROM (SELECT * FROM messages WHERE conversation_id=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?) ORDER BY id ASC`).all(id,before??null,before??null,pageSize) as any[];
   const turns=this.db.prepare('SELECT * FROM chat_turns WHERE conversation_id=? ORDER BY created_at,id').all(id) as any[];
   const actions=this.db.prepare('SELECT a.*,t.status task_status,t.next_at task_next_at FROM chat_actions a LEFT JOIN tasks t ON t.id=a.task_id WHERE a.conversation_id=? ORDER BY a.created_at,a.id').all(id) as any[];
-  return {conversation,messages:messages.map(m=>({...m,meta:json(m.meta)})),nextBefore:messages.length===pageSize?messages[0]?.id??null:null,turns,actions:actions.map(a=>({...a,payload:json(a.payload)}))};
+  const ids=messages.map(m=>Number(m.id));const attachmentRows=ids.length?this.db.prepare(`SELECT id,conversation_id,message_id,name,mime,bytes,kind,secret_flag FROM attachments WHERE conversation_id=? AND delete_pending=0 AND message_id IN (${ids.map(()=>'?').join(',')})`).all(id,...ids) as any[]:[];const byMessage=new Map<number,any[]>();for(const a of attachmentRows){const list=byMessage.get(Number(a.message_id))??[];list.push(a);byMessage.set(Number(a.message_id),list);}
+  return {conversation,messages:messages.map(m=>({...m,meta:json(m.meta),attachments:byMessage.get(Number(m.id))??[]})),nextBefore:messages.length===pageSize?messages[0]?.id??null:null,turns,actions:actions.map(a=>({...a,payload:json(a.payload)}))};
  }
- sendMessage(conversationId:string,content:string,now=Date.now(),id=randomUUID()){
+ sendMessage(conversationId:string,content:string,now=Date.now(),id=randomUUID(),attachmentIds:string[]=[],unverifiedImageModel:ChatModel|null=null){
   return this.db.transaction(()=>{
    if(!this.conversation(conversationId))return null;
+   if(attachmentIds.length>10||new Set(attachmentIds).size!==attachmentIds.length)return {attachmentConflict:true};
    const prior=this.db.prepare('SELECT id,conversation_id,user_message_id,status FROM chat_turns WHERE id=?').get(id) as any;
    if(prior)return prior.conversation_id===conversationId?{turnId:id,messageId:prior.user_message_id,status:prior.status,duplicate:true}:{conflict:true};
-   const message=this.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,?,'user','text',?,'{}',?)").run(conversationId,id,content,now);
+   const messageMeta=unverifiedImageModel?JSON.stringify({unverifiedImageModel}):'{}';
+   const message=this.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,?,'user','text',?,?,?)").run(conversationId,id,content,messageMeta,now);
    this.db.prepare("INSERT INTO chat_turns(id,conversation_id,user_message_id,status,created_at) VALUES(?,?,?,'READY',?)").run(id,conversationId,Number(message.lastInsertRowid),now);
+   if(attachmentIds.length){const rows=this.db.prepare(`SELECT id FROM attachments WHERE conversation_id=? AND message_id IS NULL AND delete_pending=0 AND id IN (${attachmentIds.map(()=>'?').join(',')})`).all(conversationId,...attachmentIds) as {id:string}[];if(rows.length!==attachmentIds.length)throw new Error('attachment_binding_conflict');this.db.prepare(`UPDATE attachments SET message_id=? WHERE conversation_id=? AND message_id IS NULL AND delete_pending=0 AND id IN (${attachmentIds.map(()=>'?').join(',')})`).run(Number(message.lastInsertRowid),conversationId,...attachmentIds);}
    this.db.prepare('UPDATE conversations SET updated_at=MAX(?,updated_at+1) WHERE id=?').run(now,conversationId);
    return {turnId:id,messageId:Number(message.lastInsertRowid),status:'READY',duplicate:false};
   }).immediate();
  }
  claimNext(instance:string,now=Date.now(),graceMs=0){
   return this.db.transaction(()=>{
-   const row=this.db.prepare(`SELECT t.id,t.conversation_id,t.user_message_id,t.created_at,t.attempt,c.project_root,c.model_pref,m.content
+   const row=this.db.prepare(`SELECT t.id,t.conversation_id,t.user_message_id,t.created_at,t.attempt,c.project_root,c.model_pref,m.content,m.meta
     FROM chat_turns t JOIN conversations c ON c.id=t.conversation_id JOIN messages m ON m.id=t.user_message_id
     WHERE t.status='READY' AND t.cancel_requested=0 AND t.created_at<=? AND NOT EXISTS(SELECT 1 FROM chat_turns r WHERE r.conversation_id=t.conversation_id AND r.status='RUNNING')
     ORDER BY t.created_at,t.id LIMIT 1`).get(now-Math.max(0,graceMs)) as any;
    if(!row)return null;
    if(Number(row.created_at)>now-Math.max(0,graceMs))return null;
    const changed=this.db.prepare("UPDATE chat_turns SET status='RUNNING',instance=?,started_at=? WHERE id=? AND status='READY'").run(instance,now,row.id).changes;
-   return changed?{...row,model_pref:json(row.model_pref)}:null;
+   const messageMeta=json(row.meta);return changed?{...row,model_pref:json(row.model_pref),unverified_image_model:messageMeta?.unverifiedImageModel??null}:null;
   }).immediate();
  }
  recoverRunning(instance:string,now=Date.now()){
