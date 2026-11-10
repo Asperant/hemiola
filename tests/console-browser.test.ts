@@ -9,6 +9,7 @@ import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {startFixture,loginUrl,type FixtureOpts} from './console-fixture-server.js';
 import {ChatStore} from '../src/chat/store.js';
+import {confirmChatAction,recordAssistantAction} from '../src/chat/action-service.js';
 
 const PW=process.env.PLAYWRIGHT_CORE||join(homedir(),'.local/share/ai-orchestrator/tools/playwright/node_modules/playwright-core');
 const CHROME=process.env.CHROME_BIN||['/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser'].find(existsSync);
@@ -52,6 +53,48 @@ test('chat home and conversation: searchable route, safe Markdown text, composer
  assert.equal(await page.isVisible('.bottom-nav'),false,'conversation uses the full phone viewport');assert.ok(await page.$('a.chat-back'));
  assert.deepEqual(errors,[],errors.join('\n'));
 });
+
+test('chat confirmation edits preserve drafts across polling and submit only the visible approved goal',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{empty:true});f.store.addWorkspace(f.cwd,true);
+ const chat=new ChatStore(f.store.db),userRequest='Could you explain and then update the routing helper?';
+ const createProposal=(title:string,goal:string)=>{
+  const conversation=chat.createConversation({projectRoot:f.cwd,title:'Approval review'}),turn=chat.sendMessage(conversation.id,userRequest,Date.now())!;
+  const result=recordAssistantAction(f.store,{conversationId:conversation.id,turnId:turn.turnId!,attempt:1,userRequest,action:{action:'start_task',title,goal,acceptance:['MODEL_ONLY_ACCEPTANCE'],paths:['MODEL_ONLY_PATH'],follows:null},sandboxReady:true,workerReady:true,now:Date.now()});
+  assert.equal(result.status,'needs_confirmation');assert.ok('actionId'in result);
+  const message=f.store.db.prepare('SELECT id FROM messages WHERE action_id=? ORDER BY id DESC LIMIT 1').get(result.actionId) as any;
+  return {conversation,actionId:result.actionId,messageId:message.id};
+ };
+ const proposal=createProposal('Model proposed title','MODEL_GOAL_LINE_ONE\nMODEL_GOAL_LINE_TWO');
+ await page.evaluate(()=>{const original=window.fetch;(window as any).__approvalRequests=[];window.fetch=((input:any,init:any)=>{if(String(input).includes('/api/chat/actions/')&&String(input).endsWith('/confirm'))(window as any).__approvalRequests.push(JSON.parse(init?.body||'{}'));return original.call(window,input,init);}) as any;});
+ await go(page,f.base,'#/chat/'+proposal.conversation.id);
+ const card=page.locator(`#message-${proposal.messageId}`),titleField=card.locator('[data-chat-approved-title]'),goalField=card.locator('[data-chat-approved-goal]');
+ assert.equal(await titleField.inputValue(),'Model proposed title');assert.equal(await goalField.inputValue(),'MODEL_GOAL_LINE_ONE\nMODEL_GOAL_LINE_TWO','the full multiline model proposal is shown');
+ assert.equal(await titleField.getAttribute('maxlength'),'80');assert.equal(await goalField.getAttribute('maxlength'),'1500');
+ const approvedTitle='T'.repeat(80),approvedGoal='Reviewed goal first line.\n'+ 'x'.repeat(1500-'Reviewed goal first line.\n'.length);
+ await titleField.fill(approvedTitle);await goalField.fill(approvedGoal);await page.waitForTimeout(1800);
+ assert.equal(await titleField.inputValue(),approvedTitle,'input draft survives the periodic repaint');assert.equal(await goalField.inputValue(),approvedGoal,'multiline draft survives the periodic repaint');
+ await card.locator('button[data-op="confirm"]').click();await page.waitForFunction((id:number)=>!document.querySelector(`[data-id="${id}"][data-op="confirm"]`),proposal.actionId);
+ const requestBodies=await page.evaluate(()=>(window as any).__approvalRequests);assert.deepEqual(requestBodies,[{expectStatus:'needs_confirmation',title:approvedTitle,goal:approvedGoal}]);
+ const started=storeRow(f.store,proposal.actionId),task=f.store.get(started.task_id)!;assert.match(task.prompt,/Task title \(display only\): T{80}/);assert.ok(task.prompt.includes(approvedGoal));assert.doesNotMatch(task.prompt,/MODEL_GOAL_LINE_ONE|MODEL_ONLY_ACCEPTANCE|MODEL_ONLY_PATH/);
+
+ f.store.db.prepare("UPDATE tasks SET status='COMPLETED' WHERE id=?").run(started.task_id);
+ const blank=createProposal('Blank proposal title','BLANK_MODEL_GOAL');await go(page,f.base,'#/chat/'+blank.conversation.id);
+ const blankCard=page.locator(`#message-${blank.messageId}`),blankGoal=blankCard.locator('[data-chat-approved-goal]');assert.equal(await blankGoal.inputValue(),'BLANK_MODEL_GOAL');
+ await blankCard.locator('[data-chat-approved-title]').fill('Approved without supplemental goal');await blankGoal.fill('');
+ await blankCard.locator('button[data-op="confirm"]').click();await page.waitForFunction((id:number)=>!document.querySelector(`[data-id="${id}"][data-op="confirm"]`),blank.actionId);
+ const bodies=await page.evaluate(()=>(window as any).__approvalRequests);assert.deepEqual(bodies[1],{expectStatus:'needs_confirmation',title:'Approved without supplemental goal'},'blank goal is omitted from the request');
+ const blankRow=storeRow(f.store,blank.actionId),blankPayload=JSON.parse(blankRow.payload),blankTask=f.store.get(blankRow.task_id)!;assert.equal(Object.hasOwn(blankPayload,'approvedGoal'),false);assert.doesNotMatch(blankTask.prompt,/BLANK_MODEL_GOAL/);
+ const queuedProposal=createProposal('Queued proposal title','MODEL_QUEUED_GOAL'),active=f.store.submit('Active fixture task',f.cwd);f.store.db.prepare("UPDATE tasks SET status='RUNNING' WHERE id=?").run(active);
+ const queued=confirmChatAction(f.store,{actionId:queuedProposal.actionId,expectStatus:'needs_confirmation',sandboxReady:true,workerReady:true,title:'Approved queued title',goal:'Edited approved goal\nsecond line',now:Date.now()});assert.equal(queued.status,'queued');
+ await go(page,f.base,'#/chat/'+queuedProposal.conversation.id);const queuedCard=page.locator(`#message-${queuedProposal.messageId}`);await queuedCard.locator('.chat-approved-goal summary').click();assert.match(await queuedCard.locator('.chat-approved-goal').innerText(),/Edited approved goal\nsecond line/);assert.doesNotMatch(await queuedCard.locator('.chat-approved-goal').innerText(),/MODEL_QUEUED_GOAL/);
+ const unscoped=chat.createConversation({title:'Project selection required'}),unscopedTurn=chat.sendMessage(unscoped.id,userRequest,Date.now())!;
+ const blocked=recordAssistantAction(f.store,{conversationId:unscoped.id,turnId:unscopedTurn.turnId!,attempt:1,userRequest,action:{action:'start_task',title:'Unscoped proposal',goal:'UNSCOPED_GOAL',acceptance:[],paths:[],follows:null},sandboxReady:true,workerReady:true,now:Date.now()});
+ assert.ok('actionId'in blocked);assert.equal(blocked.status,'needs_confirmation');assert.equal(blocked.reason,'project_required');const blockedMessage=f.store.db.prepare('SELECT id FROM messages WHERE action_id=?').get(blocked.actionId) as any;
+ await go(page,f.base,'#/chat/'+unscoped.id);assert.equal(await page.$(`#message-${blockedMessage.id} [data-chat-approved-title]`),null,'project_required cards do not expose editable approval controls');
+ assert.deepEqual(errors,[],errors.join('\n'));
+});
+
+function storeRow(store:any,id:number){return store.db.prepare('SELECT payload,task_id FROM chat_actions WHERE id=?').get(id) as any;}
 
 test('chat: project/model context, first-message title, archive management and task detail drawer work on mobile',{skip:SKIP},async t=>{
  const {f,page,errors}=await open(t,{tasks:['completed']},{w:390,h:844});

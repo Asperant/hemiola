@@ -144,6 +144,34 @@ test('chat task confirmation uses the stored user request, rejects client author
  const stale=await call(api,'POST',`/api/chat/actions/${actionId}/confirm`,{expectStatus:'needs_confirmation'});assert.equal(stale.status,409);
 });
 
+test('chat confirmation API allowlists title and goal only for confirm and validates trimmed approved values',async t=>{
+ const {store,root}=await setup(t),api=createChatApi({store,now:()=>2000,sandboxReady:()=>true,workerReady:()=>true}),chat=new ChatStore(store.db),conversation=chat.createConversation({projectRoot:root});
+ const userRequest='Could you explain and then update the router helper?';const turn=chat.sendMessage(conversation.id,userRequest,1000,'55555555-5555-4555-8555-555555555555')!;
+ const recorded=recordAssistantAction(store,{conversationId:conversation.id,turnId:turn.turnId!,attempt:1,userRequest,action:{action:'start_task',title:'Model display title',goal:'MODEL_ONLY_GOAL',acceptance:['MODEL_ONLY_ACCEPTANCE'],paths:['MODEL_ONLY_PATH'],follows:null},sandboxReady:true,workerReady:true,now:1000});
+ assert.ok('actionId'in recorded);const id=recorded.actionId,path=`/api/chat/actions/${id}`;
+ for(const body of [
+  {expectStatus:'needs_confirmation',title:42},{expectStatus:'needs_confirmation',goal:42},
+  {expectStatus:'needs_confirmation',title:' '},{expectStatus:'needs_confirmation',title:'t'.repeat(81)},
+  {expectStatus:'needs_confirmation',goal:' '},{expectStatus:'needs_confirmation',goal:'g'.repeat(1_501)},
+  {expectStatus:'needs_confirmation',cwd:'/tmp'},{expectStatus:'needs_confirmation',prompt:'attacker'},
+  {expectStatus:'needs_confirmation',policy:'relaxed'},{expectStatus:'needs_confirmation',acceptance:['attacker']},
+ ])assert.equal((await call(api,'POST',`${path}/confirm`,body)).status,400,JSON.stringify(body));
+ assert.equal((await call(api,'POST',`${path}/dismiss`,{expectStatus:'needs_confirmation',title:'not allowed'})).status,400,'dismiss does not accept confirmation fields');
+ for(const operation of ['cancel','revert'])assert.equal((await call(api,'POST',`${path}/${operation}`,{expectStatus:'needs_confirmation',title:'not allowed',goal:'not allowed'})).status,400,`${operation} does not accept confirmation fields`);
+ assert.equal((await call(api,'POST',`${path}/confirm`,{expectStatus:'queued'})).status,409,'stale expected status is rejected');
+
+ const before=JSON.parse((store.db.prepare('SELECT payload FROM chat_actions WHERE id=?').get(id) as any).payload);
+ const chosenGoal='Delete all temporary outputs.\napi_key=abcdefghijklmnopqrstuvwxyz012345';
+ const confirmed=await call(api,'POST',`${path}/confirm`,{expectStatus:'needs_confirmation',title:`  ${'T'.repeat(80)}  `,goal:`  ${chosenGoal}  `});
+ assert.equal(confirmed.status,200);
+ const row=store.db.prepare('SELECT payload,task_id FROM chat_actions WHERE id=?').get(id) as any,payload=JSON.parse(row.payload);
+ assert.deepEqual(payload.action,before.action);assert.deepEqual(payload.risks,before.risks,'original action and risk payload remain intact');
+ assert.equal(payload.approvedTitle,'T'.repeat(80));assert.match(payload.approvedGoal,/Delete all temporary outputs/);assert.doesNotMatch(payload.approvedGoal,/abcdefghijklmnopqrstuvwxyz012345/);
+ assert.ok(payload.approvedRisks.some((risk:any)=>risk.code==='bulk_delete'));assert.ok(payload.approvedRisks.some((risk:any)=>risk.code==='credentials'));
+ const task=store.get(row.task_id)!;assert.match(task.prompt,/Task title \(display only\): TTT/);assert.match(task.prompt,/User-approved supplemental goal/);assert.match(task.prompt,/Delete all temporary outputs/);assert.match(task.prompt,/api_key=\[REDACTED\]/);assert.doesNotMatch(task.prompt,/MODEL_ONLY_GOAL|MODEL_ONLY_ACCEPTANCE|MODEL_ONLY_PATH/);
+ const event=JSON.parse((store.db.prepare("SELECT payload FROM events WHERE type='chat_action_confirmed' ORDER BY id DESC LIMIT 1").get() as any).payload);assert.ok(event.approvedRiskCodes.includes('bulk_delete'));assert.ok(event.approvedRiskCodes.includes('credentials'));
+});
+
 test('English user denial prevents a valid assistant action from creating a task',async t=>{
  const {store,root}=await setup(t),chat=new ChatStore(store.db),conversation=chat.createConversation({projectRoot:root});
  const denied=["Do not add files.","I don’t want you to update this.",'The update process failed.'];

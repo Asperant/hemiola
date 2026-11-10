@@ -11,11 +11,12 @@ import {classifyUserIntent,type UserIntent} from './intent.js';
 import {scanChatRisk,type ChatRisk} from './risk.js';
 import type {ChatAction} from './actions.js';
 
-type StoredPayload={action:ChatAction;userRequest:string;attachmentSummary?:string;intent:UserIntent;risks:ChatRisk[];attempt:number;parentTask?:string|null;parentUserRequest?:string|null;parentQuestion?:string|null;parentResult?:string|null};
+type StoredPayload={action:ChatAction;userRequest:string;attachmentSummary?:string;intent:UserIntent;risks:ChatRisk[];approvedTitle?:string;approvedGoal?:string;approvedRisks?:ChatRisk[];attempt:number;parentTask?:string|null;parentUserRequest?:string|null;parentQuestion?:string|null;parentResult?:string|null};
 type ActionRow={id:number;conversation_id:string;turn_id:string|null;kind:string;status:string;reason:string|null;payload:string;task_id:string|null;parent_task:string|null;after_task:string|null;created_at:number;decided_at:number|null};
 const TERMINAL=new Set(['COMPLETED','FAILED','BLOCKED','CANCELLED']);
 const ACTIVE=new Set(['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES','RUNNING','RECOVERING','PAUSED']);
 const loadPayload=(value:string):StoredPayload=>JSON.parse(value) as StoredPayload;
+const clearApprovalFields=(payload:StoredPayload)=>{delete payload.approvedTitle;delete payload.approvedGoal;delete payload.approvedRisks;return redact(JSON.stringify(payload));};
 const actionCard=(store:Store,conversationId:string,actionId:number,turnId:string|null,content:string,kind:'action_card'|'task_card',taskId:string|null=null)=>{
  store.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,task_id,action_id,created_at) VALUES(?,?,'assistant',?,?,'{}',?,?,?)").run(conversationId,turnId,kind,content,taskId,actionId,Date.now());
 };
@@ -125,13 +126,21 @@ function createTaskForAction(store:Store,actionId:number,conversationId:string,p
  let canonical:string;try{canonical=realpathSync(conversation.project_root);if(canonical!==conversation.project_root||!statSync(canonical).isDirectory())throw new Error();}catch{throw new ControlError('Proje yolu artık doğrulanamıyor.',409,'project_changed');}
  const task=payload.action.action==='start_task'?payload.action:null;if(!task)throw new ControlError('Bu eylem bir görev başlatamaz.',409,'action_not_startable');
  const parentTask=payload.parentTask??followsTask(store,conversationId,task.follows);
- const created=createTask(store,{prompt:composeTaskPrompt(payload.userRequest,task.title,payload.parentResult,payload.parentQuestion,payload.parentUserRequest,payload.attachmentSummary),cwd:canonical,parentTask,origin:'chat',nextAt:input.nextAt});
+ const created=createTask(store,{prompt:composeTaskPrompt(payload.userRequest,payload.approvedTitle??task.title,payload.parentResult,payload.parentQuestion,payload.parentUserRequest,payload.attachmentSummary,payload.approvedGoal),cwd:canonical,parentTask,origin:'chat',nextAt:input.nextAt});
  store.db.prepare("UPDATE chat_actions SET task_id=?,parent_task=?,status='starting',reason=NULL,decided_at=? WHERE id=?").run(created.id,parentTask,input.now,actionId);
  return created.id as string;
 }
 
 /** Confirms only a stored action; request bodies never provide task prompt, cwd, parent, policy, or origin. */
-export function confirmChatAction(store:Store,input:{actionId:number;expectStatus:string;sandboxReady:boolean;workerReady:boolean;now?:number}){
+export function confirmChatAction(store:Store,input:{actionId:number;expectStatus:string;sandboxReady:boolean;workerReady:boolean;now?:number;title?:unknown;goal?:unknown}){
+ const allowed=new Set(['actionId','expectStatus','sandboxReady','workerReady','now','title','goal']);
+ if(Object.keys(input).some(key=>!allowed.has(key)))throw new ControlError('Sohbet eylemi onay isteği geçersiz.',400);
+ if(Object.hasOwn(input,'title')&&typeof input.title!=='string'||Object.hasOwn(input,'goal')&&typeof input.goal!=='string')throw new ControlError('Onaylanan başlık veya hedef metni geçersiz.',400);
+ const title=typeof input.title==='string'?input.title.trim():undefined;
+ const goal=typeof input.goal==='string'?input.goal.trim():undefined;
+ if(title!==undefined&&(title.length<1||title.length>80))throw new ControlError('Onaylanan başlık 1–80 karakter olmalıdır.',400);
+ if(goal!==undefined&&(goal.length<1||goal.length>1_500))throw new ControlError('Onaylanan hedef 1–1.500 karakter olmalıdır.',400);
+ const approvedGoal=goal?redact(goal).slice(0,1_500):undefined;
  const now=input.now??Date.now();
  return store.db.transaction(()=>{
   const row=store.db.prepare('SELECT * FROM chat_actions WHERE id=?').get(input.actionId) as ActionRow|undefined;
@@ -143,11 +152,16 @@ export function confirmChatAction(store:Store,input:{actionId:number;expectStatu
   if(!input.workerReady)throw new ControlError('Arka plan servisi hazır değil.',409,'worker_unavailable');
   const conversation=new ChatStore(store.db).conversation(row.conversation_id);
   if(!conversation?.project_root||!store.workspaces().some(w=>w.root===conversation.project_root))throw new ControlError('Görev için kayıtlı bir proje seçilmelidir.',409,'project_required');
+  delete payload.approvedTitle;delete payload.approvedGoal;delete payload.approvedRisks;
+  if(title!==undefined)payload.approvedTitle=redact(title).slice(0,80);
+  if(approvedGoal){payload.approvedGoal=approvedGoal;payload.approvedRisks=scanChatRisk({userText:'',goal:approvedGoal,paths:[]});}
+  const storedPayload=redact(JSON.stringify(payload)),approvedPayload=loadPayload(storedPayload),displayTitle=approvedPayload.approvedTitle??(approvedPayload.action.action==='start_task'?approvedPayload.action.title:'');
   const other=currentContext(store,row.conversation_id,1,input.sandboxReady,input.workerReady,now).active;
-  if(other){store.db.prepare("UPDATE chat_actions SET status='queued',reason='active_task',after_task=?,decided_at=? WHERE id=? AND status='needs_confirmation'").run(other.id,now,row.id);updateActionCard(store,row.id,taskMessage('queued','active_task',payload.action.title),'action_card');return {actionId:row.id,taskId:null,status:'queued'};}
-  const taskId=createTaskForAction(store,row.id,row.conversation_id,payload,{now,nextAt:now,sandboxReady:input.sandboxReady,workerReady:input.workerReady});
-  store.event(`chat:${row.conversation_id}`,'chat_action_confirmed',{actionId:row.id,taskId,source:'panel'});
-  updateActionCard(store,row.id,taskMessage('starting',null,payload.action.title),'task_card',taskId);
+  if(other){const changed=store.db.prepare("UPDATE chat_actions SET payload=?,status='queued',reason='active_task',after_task=?,decided_at=? WHERE id=? AND status='needs_confirmation'").run(storedPayload,other.id,now,row.id).changes;if(!changed)throw new ControlError('Sohbet eylemi değişti; ekranı yenileyip tekrar deneyin.',409,'action_conflict');updateActionCard(store,row.id,taskMessage('queued','active_task',displayTitle),'action_card');store.event(`chat:${row.conversation_id}`,'chat_action_confirmed',{actionId:row.id,taskId:null,status:'queued',source:'panel',approvedRiskCodes:approvedPayload.approvedRisks?.map(r=>r.code)??[]});return {actionId:row.id,taskId:null,status:'queued'};}
+  const transitioned=store.db.prepare("UPDATE chat_actions SET payload=?,status='starting',reason=NULL,after_task=NULL,decided_at=? WHERE id=? AND status='needs_confirmation'").run(storedPayload,now,row.id).changes;if(!transitioned)throw new ControlError('Sohbet eylemi değişti; ekranı yenileyip tekrar deneyin.',409,'action_conflict');
+  const taskId=createTaskForAction(store,row.id,row.conversation_id,approvedPayload,{now,nextAt:now,sandboxReady:input.sandboxReady,workerReady:input.workerReady});
+  store.event(`chat:${row.conversation_id}`,'chat_action_confirmed',{actionId:row.id,taskId,source:'panel',approvedRiskCodes:approvedPayload.approvedRisks?.map(r=>r.code)??[]});
+  updateActionCard(store,row.id,taskMessage('starting',null,displayTitle),'task_card',taskId);
   return {actionId:row.id,taskId,status:'starting'};
  }).immediate();
 }
@@ -212,26 +226,26 @@ export function processQueuedChatActions(store:Store,input:{sandboxReady:boolean
    const prior=store.get(row.after_task);if(!prior)return false;
    if(!TERMINAL.has(prior.status)){const next=currentContext(store,row.conversation_id,1,input.sandboxReady,input.workerReady,now).active;if(next&&next.id!==prior.id)store.db.prepare("UPDATE chat_actions SET after_task=?,decided_at=? WHERE id=? AND status='queued'").run(next.id,now,id);return false;}
    if(prior.status!=='COMPLETED'){
-    const payload=loadPayload(row.payload);const reason='predecessor_'+prior.status.toLowerCase();
-    store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason=?,decided_at=? WHERE id=? AND status='queued'").run(reason,now,id);
+    const payload=loadPayload(row.payload);const reason='predecessor_'+prior.status.toLowerCase(),storedPayload=clearApprovalFields(payload);
+    store.db.prepare("UPDATE chat_actions SET payload=?,status='needs_confirmation',reason=?,decided_at=? WHERE id=? AND status='queued'").run(storedPayload,reason,now,id);
     if(payload.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation',reason,payload.action.title),'action_card');
     store.event(`chat:${row.conversation_id}`,'chat_action_decided',{actionId:id,status:'needs_confirmation',reason:'predecessor_'+prior.status.toLowerCase()});return true;
    }
    const {context,projectRoot,active}=currentContext(store,row.conversation_id,1,input.sandboxReady,input.workerReady,now);
    if(!projectRoot||!context.projectPresent||!store.workspaces().some(w=>w.root===projectRoot)){
-    store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason='project_required',decided_at=? WHERE id=? AND status='queued'").run(now,id);const p=loadPayload(row.payload);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','project_required',p.action.title),'action_card');return true;
+    const p=loadPayload(row.payload),storedPayload=clearApprovalFields(p);store.db.prepare("UPDATE chat_actions SET payload=?,status='needs_confirmation',reason='project_required',decided_at=? WHERE id=? AND status='queued'").run(storedPayload,now,id);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','project_required',p.action.title),'action_card');return true;
    }
-   if(!context.gitPinned){store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason='git_pin_required',decided_at=? WHERE id=? AND status='queued'").run(now,id);const p=loadPayload(row.payload);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','git_pin_required',p.action.title),'action_card');return true;}
-   if(!context.autoStart){store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason='auto_start_disabled',decided_at=? WHERE id=? AND status='queued'").run(now,id);const p=loadPayload(row.payload);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','auto_start_disabled',p.action.title),'action_card');return true;}
-   if(context.rateLimited){store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason='rate_limited',decided_at=? WHERE id=? AND status='queued'").run(now,id);const p=loadPayload(row.payload);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','rate_limited',p.action.title),'action_card');return true;}
-   if(!input.sandboxReady||!input.workerReady){const reason=input.sandboxReady?'worker_unavailable':'sandbox_unavailable';store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason=?,decided_at=? WHERE id=? AND status='queued'").run(reason,now,id);const p=loadPayload(row.payload);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation',reason,p.action.title),'action_card');return true;}
+   if(!context.gitPinned){const p=loadPayload(row.payload),storedPayload=clearApprovalFields(p);store.db.prepare("UPDATE chat_actions SET payload=?,status='needs_confirmation',reason='git_pin_required',decided_at=? WHERE id=? AND status='queued'").run(storedPayload,now,id);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','git_pin_required',p.action.title),'action_card');return true;}
+   if(!context.autoStart){const p=loadPayload(row.payload),storedPayload=clearApprovalFields(p);store.db.prepare("UPDATE chat_actions SET payload=?,status='needs_confirmation',reason='auto_start_disabled',decided_at=? WHERE id=? AND status='queued'").run(storedPayload,now,id);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','auto_start_disabled',p.action.title),'action_card');return true;}
+   if(context.rateLimited){const p=loadPayload(row.payload),storedPayload=clearApprovalFields(p);store.db.prepare("UPDATE chat_actions SET payload=?,status='needs_confirmation',reason='rate_limited',decided_at=? WHERE id=? AND status='queued'").run(storedPayload,now,id);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation','rate_limited',p.action.title),'action_card');return true;}
+   if(!input.sandboxReady||!input.workerReady){const reason=input.sandboxReady?'worker_unavailable':'sandbox_unavailable',p=loadPayload(row.payload),storedPayload=clearApprovalFields(p);store.db.prepare("UPDATE chat_actions SET payload=?,status='needs_confirmation',reason=?,decided_at=? WHERE id=? AND status='queued'").run(storedPayload,reason,now,id);if(p.action.action==='start_task')updateActionCard(store,row.id,taskMessage('needs_confirmation',reason,p.action.title),'action_card');return true;}
    const payload=loadPayload(row.payload);if(payload.action.action!=='start_task')return false;
-   if(payload.attempt!==1){store.db.prepare("UPDATE chat_actions SET status='needs_confirmation',reason='not_first_attempt',decided_at=? WHERE id=? AND status='queued'").run(now,id);updateActionCard(store,id,taskMessage('needs_confirmation','not_first_attempt',payload.action.title),'action_card');return true;}
+   if(payload.attempt!==1){const storedPayload=clearApprovalFields(payload);store.db.prepare("UPDATE chat_actions SET payload=?,status='needs_confirmation',reason='not_first_attempt',decided_at=? WHERE id=? AND status='queued'").run(storedPayload,now,id);updateActionCard(store,id,taskMessage('needs_confirmation','not_first_attempt',payload.action.title),'action_card');return true;}
    if(active&&active.id!==row.after_task){store.db.prepare("UPDATE chat_actions SET after_task=?,decided_at=? WHERE id=? AND status='queued'").run(active.id,now,id);return false;}
    const prefs=new ChatStore(store.db).preferences().values as any;
    const graceMs=Math.max(0,Math.min(30_000,Number(prefs.graceMs??5000)));
    createTaskForAction(store,id,row.conversation_id,payload,{now,nextAt:now+graceMs,sandboxReady:input.sandboxReady,workerReady:input.workerReady});
-   updateActionCard(store,id,taskMessage('starting',null,payload.action.title),'task_card',(store.db.prepare('SELECT task_id FROM chat_actions WHERE id=?').get(id) as {task_id:string|null}).task_id);
+   updateActionCard(store,id,taskMessage('starting',null,payload.approvedTitle??payload.action.title),'task_card',(store.db.prepare('SELECT task_id FROM chat_actions WHERE id=?').get(id) as {task_id:string|null}).task_id);
    const created=store.db.prepare('SELECT task_id FROM chat_actions WHERE id=?').get(id) as {task_id:string|null}|undefined;
    store.event(`chat:${row.conversation_id}`,'chat_action_confirmed',{actionId:id,taskId:created?.task_id??null,source:'queue'});return true;
   }).immediate();if(result)changed++;
