@@ -1,6 +1,8 @@
 node_modules/
 dist/
 vendor-audit/
+__pycache__/
+*.py[cod]
 *.sqlite3*
 .env*
 
