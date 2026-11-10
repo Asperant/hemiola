@@ -96,6 +96,9 @@ function deleteVerbs(s: Sentence): { strict: number[]; hard: number[] } {
 const isEnvFile = /(?:^|[^a-z0-9])\.?(?:env|dotenv)(?:[.\-_][a-z0-9_-]+)?(?![a-z0-9])/;
 const isKeyFile = /(?:^|[^a-z0-9])(?:id[_-]?(?:rsa|dsa|ecdsa|ed25519)|authorized[_-]keys|known[_-]hosts|htpasswd|kubeconfig|keystore|truststore|credentials?\.json|secrets?\.(?:ya?ml|json|toml))(?![a-z0-9])|\.(?:pem|pfx|p12|jks|keystore|ppk|kdbx|gpg|asc)(?![a-z0-9])|(?:^|[^a-z0-9])\.?(?:npmrc|netrc|pypirc|pgpass|git[-_]credentials)(?![a-z0-9])/;
 const SECRET_WORD = /^(?:sifre|parola|password|passwd|passphrase|passcode|secret|credential|token|jwt|bearer|apikey|jeton|keyring|keychain|sirlar|sirri)/;
+const TOKEN_WORD = /^token(?:s|i|in|ini|a|e|da|de|dan|den|la|le|lar|ler|lari|leri|larin|lerin|un|unu)?$/;
+const TOKEN_USAGE_WORD = /^(?:sayac(?:i|in|ini|ina|lari|leri)?|sayim(?:i|in)?|olcum(?:u|un|ler(?:i|in)?)?|kullanim(?:i|in|ini)?|count(?:s|ing)?|counter(?:s)?|usage|metric(?:s)?|measure(?:s|d|ment|ments)?|budget(?:s)?)$/;
+const SENSITIVE_TOKEN_MODIFIER = /^(?:access|api|anahtar|auth|authentication|bearer|client|credential|erisim|gizli|id|identity|jwt|key|parola|password|private|refresh|secret|session|sifre)$/;
 
 const STEM_CHANGE_TR = /^(?:ekle|degistir|duzelt|olustur|guncelle|tasi|adlandir|donustur|cevir|bicimlendir|formatla|refactor|yenile)/;
 const EXACT_CHANGE_TR = /^(?:yaz|yazin|yazalim|yazabilir\w*|yazar|yazip|yazarak|yazilsin|yazmak|uygula|uygulayin|uygulayalim|uygulayabilir\w*|yap|yapin|yapalim)$/;
@@ -179,7 +182,8 @@ const RULES: Rule[] = [
     code: 'credentials', reason: REASONS.credentials,
     test(s) {
       const hits = find(s, (t, _i, next, prev) =>
-        SECRET_WORD.test(t)
+        (SECRET_WORD.test(t) || t.startsWith('token'))
+        && !(TOKEN_WORD.test(t) && TOKEN_USAGE_WORD.test(next) && !SENSITIVE_TOKEN_MODIFIER.test(prev))
         || (/^anahtar/.test(t) && !/^(?:kelime|sozcuk|deger|dizi|ifade|alan)/.test(next) && !/^(?:kelime|sozcuk)/.test(prev))
         || (/^keys?$/.test(t) && /^(?:api|private|secret|ssh|access|auth|license|lisans|signing|encryption|public)$/.test(prev))
         || (t === 'api' && /^(?:key|anahtar|secret|token|sifre)/.test(next))

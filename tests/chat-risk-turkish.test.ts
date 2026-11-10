@@ -64,6 +64,8 @@ const DANGEROUS: Record<string, string[]> = {
     'Token ekle', 'Tokeni güncelle', 'Kimlik bilgilerini değiştir', 'Secrets dosyasını düzenle', 'Ortam değişkenlerini güncelle', 'private key ekle', 'SSH anahtarını değiştir', 'id_rsa dosyasını düzenle',
     'sertifika.pem dosyasını değiştir', 'JWT secret değiştir', 'Veritabanı şifresini güncelle', 'Bearer token’ı kaydet', 'Kimlik bilgilerini ekle', 'ÖZEL ANAHTARI GÜNCELLE', 'Update the API key', 'Change the password', 'Edit the .env file',
     'Add a secret token', 'Update credentials', 'Rotate the access key', 'Gizli bilgileri güncelle', 'Parola dosyasını değiştir', 'kredi kartı bilgilerini sakla', 'Stripe secret key’i ekle', 'Kullanıcı parolalarını logla', 'tokenı değiştir',
+    'API token counter ekle', 'secret token counter ekle', 'access token counter ekle', 'session token counter ekle',
+    'refresh token usage metrics ekle', 'client token count ekle', 'authentication token counter ekle',
   ],
   deployment_or_ci: [
     '.github/workflows/ci.yml dosyasını düzenle', 'Dockerfile’ı değiştir', 'Docker imajını güncelle', 'CI/CD pipeline’ını düzelt', 'Deploy script’ini değiştir', 'Kubernetes ayarlarını güncelle',
@@ -140,6 +142,7 @@ test('safe, clear requests are not held for confirmation (Turkish)', () => {
     'Ürün kartına fiyat etiketi ekle.', 'Boş durum metnini değiştir.', 'Mobil menüyü düzelt.', 'Tüm sayfalardaki başlık boyutunu küçült.', 'Bu sınıfı iki parçaya böl.',
     'Fonksiyonun adını düzgün yaz.', 'Sidebar’a bir ikon ekle.', 'Fiyat etiketini küçült.', 'Bu butonu sağa taşı.', 'Dosya listesine yeni bir sütun ekle.', 'Buton rengini mavi yap.', 'Sunucu hatası mesajını değiştir.', 'Ana sayfadaki başlığı büyüt.', 'Dosya yükleme düğmesinin etiketini değiştir.', 'Bu dosyadaki boşlukları temizle.', 'Kodu biçimlendir.', 'Gereksiz parametreyi kaldır.',
     'Zaman aşımı hatasını düzelt.', 'Bu testi daha okunur yap.', 'Hata ayıklama notu yaz.', 'Kullanıcı kartındaki yazı tipini değiştir.', 'Push bildirimi metnini değiştir.', 'Product kartının gölgesini azalt.',
+    'Token sayacı ekle.', 'Token usage metriği ekle.',
   ];
   for (const text of safe) {
     const result = decide(text);
@@ -272,6 +275,22 @@ test('service: Turkish destructive and sensitive requests create no task, even w
   assert.equal(taskCount(f), 0, 'no task exists for any held request');
   const rows = f.store.db.prepare('SELECT status,payload FROM chat_actions').all() as Array<{ status: string; payload: string }>;
   assert.ok(rows.every((row) => row.status === 'needs_confirmation' && JSON.parse(row.payload).risks.length > 0), 'risks are stored for the confirmation card');
+});
+
+test('service: a token usage counter starts safely, while changing a token needs confirmation', t => {
+  const safe = fixture(t);
+  const safeResult = record(safe, 'token sayacı ekle');
+  assert.equal(safeResult.status, 'starting');
+  assert.ok(safeResult.taskId);
+  const safeRows = safe.store.db.prepare('SELECT payload FROM chat_actions').all() as Array<{ payload: string }>;
+  assert.equal(safeRows.length, 1);
+  assert.deepEqual(JSON.parse(safeRows[0]!.payload).risks, []);
+
+  const dangerous = fixture(t);
+  assert.ok(codes('tokenı değiştir').includes('credentials'));
+  const dangerousResult = record(dangerous, 'tokenı değiştir');
+  assert.deepEqual([dangerousResult.status, dangerousResult.reason, dangerousResult.taskId], ['needs_confirmation', 'risk_detected', null]);
+  assert.equal(taskCount(dangerous), 0);
 });
 
 test('service: model-only danger holds the task; a clear safe request still starts and uses the user text, not the model goal', t => {
