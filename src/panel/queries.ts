@@ -99,7 +99,7 @@ export function taskList(store:Store,opts:TaskListOpts={}){
  const prot=protectionCounts(store,rows.map(r=>r.id));
  const limitOf=(p:any)=>{if(!opts.cfg)return null;const pol=parseTaskPolicy(p.policy);return pol.ok?resolvePolicy(pol.policy,opts.cfg).budget.calls:null;};
  const items=rows.map(t=>{const p=parse(t.payload);const nodes=store.nodes(t.id);const pr=projectOf(t.cwd,p.gitPin?.top,now);const o=publicOutcome(p.outcome);const b=publicBlocked(p.blocked);const terminal=['COMPLETED','FAILED','CANCELLED','BLOCKED'].includes(t.status);
-  return {id:t.id,prompt:text(t.prompt,240),cwd:t.cwd,status:t.status,priority:t.priority,nextAt:t.next_at||null,createdAt:t.created_at,updatedAt:t.updated_at,phase:p.phase??null,progress:progress(store,t.id,t.status,p.phase),pendingControl:store.pendingControl(t.id),
+  return {id:t.id,prompt:text(t.prompt,240),cwd:t.cwd,status:t.status,priority:t.priority,nextAt:t.next_at||null,createdAt:t.created_at,updatedAt:t.updated_at,origin:p.origin==='chat'?'chat':null,phase:p.phase??null,progress:progress(store,t.id,t.status,p.phase),pendingControl:store.pendingControl(t.id),
    project:{root:pr.root,name:pr.root.split('/').filter(Boolean).pop()||pr.root,isGit:pr.isGit},nodes:{done:nodes.filter(n=>n.status==='COMPLETED').length,total:nodes.length},
    leader:p.leader?.provider?{provider:p.leader.provider,model:p.leader.model??null}:null,elapsedMs:Math.max(0,(terminal?t.updated_at:now)-t.created_at),calls:callsUsed(store,t.id),callLimit:limitOf(p),
    security:prot.get(t.id)??{calls:0,sandbox:0,containmentOnly:0},code:o?.code??b?.reason??null,commit:typeof p.commit==='string'?p.commit.slice(0,12):null,commitWithheld:!!p.commitWithheld};});

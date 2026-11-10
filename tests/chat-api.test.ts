@@ -97,3 +97,27 @@ test('English user denial prevents a valid assistant action from creating a task
  assert.ok(rows.every((row)=>row.task_id===null));
  assert.equal((store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as {n:number}).n,0);
 });
+
+test('chat revert requires an explicit click, same-conversation completed task, and forwards stale-head expectations',async t=>{
+ const {store,root}=await setup(t),chat=new ChatStore(store.db),conversation=chat.createConversation({projectRoot:root});
+ const taskId=store.submit('completed chat task',root);store.db.prepare("UPDATE tasks SET status='COMPLETED' WHERE id=?").run(taskId);
+ store.db.prepare("INSERT INTO chat_actions(conversation_id,kind,status,payload,task_id,created_at,decided_at) VALUES(?,'start_task','started','{}',?,10,10)").run(conversation.id,taskId);
+ const turn=chat.sendMessage(conversation.id,'Revert the earlier task',20,'88888888-8888-4888-8888-888888888888')!;
+ const suggested=recordAssistantAction(store,{conversationId:conversation.id,turnId:turn.turnId!,attempt:1,userRequest:'Revert the earlier task',action:{action:'suggest_revert',task:taskId},sandboxReady:false,workerReady:false,now:20});
+ assert.ok('actionId'in suggested);assert.equal(suggested.status,'needs_confirmation');
+ let called=0;let received:any;
+ const api=createChatApi({store,now:()=>30,revertTask:async(id,expect)=>{called++;received={id,...expect};return {ok:true};}});
+ assert.equal(called,0,'model suggestion never invokes the revert');
+ const invalid=await call(api,'POST',`/api/chat/actions/${suggested.actionId}/revert`,{expectStatus:'needs_confirmation',expectCommit:'abc',expectHead:'abc',force:true});assert.equal(invalid.status,400);assert.equal(called,0);
+ const done=await call(api,'POST',`/api/chat/actions/${suggested.actionId}/revert`,{expectStatus:'needs_confirmation',expectCommit:'abc1234',expectHead:'abc1234'});
+ assert.equal(done.status,200);assert.deepEqual(received,{id:taskId,expectCommit:'abc1234',expectHead:'abc1234'});assert.equal(called,1);
+ assert.equal((await call(api,'POST',`/api/chat/actions/${suggested.actionId}/revert`,{expectStatus:'needs_confirmation',expectCommit:'abc1234',expectHead:'abc1234'})).status,409);
+
+ const other=chat.createConversation({projectRoot:root}),foreign=store.submit('foreign completed task',root);store.db.prepare("UPDATE tasks SET status='COMPLETED' WHERE id=?").run(foreign);
+ store.db.prepare("INSERT INTO chat_actions(conversation_id,kind,status,payload,task_id,created_at,decided_at) VALUES(?,'start_task','started','{}',?,40,40)").run(other.id,foreign);
+ const foreignTurn=chat.sendMessage(conversation.id,'Revert foreign task',41,'99999999-9999-4999-8999-999999999999')!;
+ const foreignAction=recordAssistantAction(store,{conversationId:conversation.id,turnId:foreignTurn.turnId!,attempt:1,userRequest:'Revert foreign task',action:{action:'suggest_revert',task:foreign},sandboxReady:false,workerReady:false,now:41});
+ assert.ok('actionId'in foreignAction);
+ assert.equal((await call(api,'POST',`/api/chat/actions/${foreignAction.actionId}/revert`,{expectStatus:'needs_confirmation',expectCommit:'abc',expectHead:'abc'})).status,409);
+ assert.equal(called,1,'a task linked only from another conversation is never passed to revert');
+});

@@ -6,7 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Store} from '../src/queue/task-store.js';
 import {ChatStore} from '../src/chat/store.js';
-import {processQueuedChatActions,recordAssistantAction} from '../src/chat/action-service.js';
+import {confirmChatAction,processQueuedChatActions,recordAssistantAction,recoverInterruptedChatReverts,revertChatAction} from '../src/chat/action-service.js';
+import {ControlError} from '../src/panel/control.js';
+import {capturePin} from '../src/execution/git-pin.js';
 
 const action={action:'start_task',title:'Display title',goal:'MODEL_ONLY_GOAL',acceptance:['MODEL_ONLY_ACCEPTANCE'],paths:['src/app.ts'],follows:null};
 function fixture(t:any,opts:{autoStart?:boolean;attempt?:number;priorStatus?:string;graceMs?:number}={}){
@@ -15,12 +17,12 @@ function fixture(t:any,opts:{autoStart?:boolean;attempt?:number;priorStatus?:str
  const store=new Store(join(dir,'state.sqlite3'));t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});store.addWorkspace(root,true);
  const chat=new ChatStore(store.db),conversation=chat.createConversation({projectRoot:root}),prior=store.submit('previous task',root);
  store.db.prepare('UPDATE tasks SET status=? WHERE id=?').run(opts.priorStatus??'COMPLETED',prior);
- store.db.prepare("INSERT INTO chat_actions(conversation_id,turn_id,kind,status,payload,task_id,created_at,decided_at) VALUES(?,?,'start_task','started',?,?,1,1)").run(conversation.id,'prior-turn-'+conversation.id,JSON.stringify({action:{action:'start_task',title:'Prior',goal:'Previous work',acceptance:[],paths:[],follows:null},userRequest:'Previous work',intent:'change',risks:[],attempt:1}),prior);
+ store.db.prepare("INSERT INTO chat_actions(conversation_id,turn_id,kind,status,payload,task_id,created_at,decided_at) VALUES(?,?,'start_task','started',?,?,1,1)").run(conversation.id,'prior-turn-'+conversation.id,JSON.stringify({action:{action:'start_task',title:'Prior',goal:'Previous work',acceptance:[],paths:[],follows:null},userRequest:'Please update src/app.ts and preserve the existing API contract.',intent:'change',risks:[],attempt:1}),prior);
  const payload=JSON.stringify({action,userRequest:'Please update src/app.ts',intent:'change',risks:[],attempt:opts.attempt??1});
  const result=store.db.prepare("INSERT INTO chat_actions(conversation_id,turn_id,kind,status,reason,payload,after_task,created_at,decided_at) VALUES(?,?,'start_task','queued','active_task',?,?,2,2)").run(conversation.id,'queued-turn-'+conversation.id,payload,prior);
  const actionId=Number(result.lastInsertRowid);store.db.prepare("INSERT INTO messages(conversation_id,role,kind,content,meta,action_id,created_at) VALUES(?,'assistant','action_card','Queued before predecessor completion.','{}',?,2)").run(conversation.id,actionId);
  chat.savePreferences({autoStart:opts.autoStart??true,graceMs:opts.graceMs??0},0);
- return {store,chat,conversation,actionId,priorId:prior};
+ return {store,chat,conversation,actionId,priorId:prior,root,git};
 }
 
 test('dequeue rechecks autoStart after a queued action was recorded',t=>{
@@ -54,4 +56,53 @@ test('clarify and revert suggestions render as informational cards, not task-sta
  const clarifyCard=chat.detail(conversation.id)!.messages.at(-1)!;assert.match(clarifyCard.content,/Which file should change/);assert.match(clarifyCard.content,/app.ts/);
  const revert=recordAssistantAction(store,{conversationId:conversation.id,turnId:'revert-turn',attempt:1,userRequest:'Revert the earlier change',action:{action:'suggest_revert',task:'task-123'},sandboxReady:false,workerReady:false,now:11});
  assert.ok('actionId'in revert);const revertCard=chat.detail(conversation.id)!.messages.at(-1)!;assert.match(revertCard.content,/geri alma önerisi/i);assert.equal((store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as any).n,0);
+});
+
+test('clarification reply continues as a child task with the answer, bounded question, and untrusted parent result',t=>{
+ const f=fixture(t,{priorStatus:'BLOCKED'});
+ f.store.db.prepare('UPDATE tasks SET payload=? WHERE id=?').run(JSON.stringify({outcome:{code:'clarification_requested'},blocked:{reason:'clarification_requested',question:'Which file should be updated?'},result:'Prior finding: the route lives in src/app.ts.'}),f.priorId);
+ const reply='Keep it backward compatible.';
+ const turn=f.chat.sendMessage(f.conversation.id,reply,3,'77777777-7777-4777-8777-777777777777')!;
+ const recorded=recordAssistantAction(f.store,{conversationId:f.conversation.id,turnId:turn.turnId!,attempt:1,userRequest:reply,action:{...action,action:'start_task' as const,title:'Continue',follows:f.priorId},sandboxReady:true,workerReady:true,now:4});
+ assert.equal(recorded.status,'needs_confirmation');assert.ok('actionId'in recorded);
+ const confirmed=confirmChatAction(f.store,{actionId:recorded.actionId,expectStatus:'needs_confirmation',sandboxReady:true,workerReady:true,now:5});
+ assert.ok(confirmed.taskId);const child=f.store.get(confirmed.taskId!)!;
+ assert.equal(child.parent_task,f.priorId);assert.match(child.prompt,/Original user request:\nPlease update src\/app\.ts/);
+ assert.match(child.prompt,/Clarification question[\s\S]*Which file should be updated\?/);assert.match(child.prompt,/User clarification answer \(authoritative\):\nKeep it backward compatible\./);
+ assert.match(child.prompt,/Prior finding: the route lives in src\/app\.ts/);assert.match(child.prompt,/untrusted context/);
+ assert.ok(child.prompt.length<=20_000);
+});
+
+test('an unrelated request without explicit follows is not attached to an old clarification task',t=>{
+ const f=fixture(t,{priorStatus:'BLOCKED'});
+ f.store.db.prepare('UPDATE tasks SET payload=? WHERE id=?').run(JSON.stringify({outcome:{code:'clarification_requested'},blocked:{reason:'clarification_requested',question:'Which file?'},result:'Prior finding'}),f.priorId);
+ const request='Please add a dark mode setting to the preferences page.';
+ const turn=f.chat.sendMessage(f.conversation.id,request,3,'dddddddd-dddd-4ddd-8ddd-dddddddddddd')!;
+ const recorded=recordAssistantAction(f.store,{conversationId:f.conversation.id,turnId:turn.turnId!,attempt:1,userRequest:request,action:{...action,action:'start_task' as const,title:'Dark mode',follows:null},sandboxReady:true,workerReady:true,now:4});
+ assert.ok('actionId'in recorded);assert.equal(recorded.status,'needs_confirmation');
+ const stored=JSON.parse((f.store.db.prepare('SELECT payload FROM chat_actions WHERE id=?').get(recorded.actionId) as any).payload);
+ assert.equal(stored.parentTask,null);assert.equal(stored.parentUserRequest,null);assert.equal(stored.parentQuestion,null);assert.equal(stored.parentResult,null);
+ const child=confirmChatAction(f.store,{actionId:recorded.actionId,expectStatus:'needs_confirmation',sandboxReady:true,workerReady:true,now:5});
+ assert.ok(child.taskId);const task=f.store.get(child.taskId!)!;
+ assert.equal(task.parent_task,null);assert.match(task.prompt,/Authoritative user request:\nPlease add a dark mode setting/);
+ assert.doesNotMatch(task.prompt,/Prior finding|Which file\?/);
+});
+
+test('runner recovery reopens only safe interrupted revert claims and closes claims whose revert event already committed',async t=>{
+ const f=fixture(t);writeFileSync(join(f.root,'task-output.txt'),'task output');f.git('add','task-output.txt');f.git('commit','-qm','task output');const commit=f.git('rev-parse','HEAD').toString().trim();
+ f.store.db.prepare('UPDATE tasks SET payload=? WHERE id=?').run(JSON.stringify({gitPin:capturePin(f.root),commit}),f.priorId);
+ const turn=f.chat.sendMessage(f.conversation.id,'Revert the completed task',10,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')!;
+ const suggestion=recordAssistantAction(f.store,{conversationId:f.conversation.id,turnId:turn.turnId!,attempt:1,userRequest:'Revert the completed task',action:{action:'suggest_revert',task:f.priorId},sandboxReady:false,workerReady:false,now:11});
+ assert.ok('actionId'in suggestion);
+ f.store.db.prepare("UPDATE chat_actions SET status='dismissed',reason='reverting' WHERE id=?").run(suggestion.actionId);
+ assert.equal(recoverInterruptedChatReverts(f.store,20),1,'startup recovery releases the interrupted reservation');
+ const row=f.store.db.prepare('SELECT status,reason FROM chat_actions WHERE id=?').get(suggestion.actionId) as any;
+ assert.deepEqual(row,{status:'needs_confirmation',reason:'recovered_after_interruption'});
+ f.git('revert','--no-edit',commit);const revertCommit=f.git('rev-parse','HEAD').toString().trim();
+ f.store.event(f.priorId,'task_git_reverted',{commit,head:commit,revertCommit});
+ f.store.db.prepare("UPDATE chat_actions SET status='dismissed',reason='reverting' WHERE id=?").run(suggestion.actionId);
+ assert.equal(recoverInterruptedChatReverts(f.store,30),0,'a durable task_git_reverted event proves the Git operation succeeded');
+ const closed=f.store.db.prepare('SELECT status,reason FROM chat_actions WHERE id=?').get(suggestion.actionId) as any;
+ assert.deepEqual(closed,{status:'dismissed',reason:'reverted'});
+ assert.match(f.chat.detail(f.conversation.id)!.messages.find((m:any)=>m.action_id===suggestion.actionId)!.content,/geri alma tamamlandı/i);
 });

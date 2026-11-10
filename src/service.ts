@@ -10,7 +10,7 @@ import {discover} from './claw/capability-check.js';
 import {providerCommand} from './providers/provider-command.js';
 import {readQuotas} from './quota/quota-monitor.js';
 import {recoverInterruptedUpdate} from './updates/update-manager.js';
-import {maintenanceActive} from './updates/maintenance.js';
+import {maintenanceActive,withMaintenance} from './updates/maintenance.js';
 import {runScheduledUpdate} from './updates/update-scheduler.js';
 import {redact} from './security.js';
 import {createExecutor} from './claw/claw-client.js';
@@ -40,7 +40,9 @@ else if(sandbox.mode!=='off')void probeSandbox({bwrapPath:sandbox.bwrapPath}).th
 const containment:ContainmentSettings={mode:config.processContainment,bwrapPath:config.sandboxBwrapPath,stopGraceMs:config.processStopGraceMs};
 if(containment.mode!=='off')void probeContainment({bwrapPath:containment.bwrapPath}).then(p=>{probes.containment=probeView(p);return p;}).then(p=>p.available?logger.info({event:'containment_ready',mode:containment.mode,executable:p.executable,note:'process containment only: no filesystem or network isolation'}):logger.error({event:'containment_unavailable',mode:containment.mode,reason:p.reason,note:containment.mode==='pidns-required'?'required: provider calls will fail closed':'best effort: workers run WITHOUT containment and their termination cannot be confirmed'}));
 const coordinator=new Coordinator(store,config,caps,dataDir,sandbox.mode==='off'&&containment.mode==='off'?undefined:createExecutor(undefined,sandbox.mode==='off'?undefined:{...sandbox,stopGraceMs:config.processStopGraceMs},containment.mode==='off'?undefined:containment),(providers)=>readQuotas(quotaBin,providerCommand('antigravity'),providers));
- coordinator.recover();const chatRunner=new ChatRunner(store.db,coordinator,config.pollMs);chatRunner.recover();void chatRunner.start();schedulerStatus=()=>coordinator.schedulerStatus();activitySnapshot=()=>coordinator.activitySnapshot();workerState='running';heartbeat();let stopping=false;let lastBackup=0;let lastCapabilities=Date.now();let lastUpdateCheck=Date.now();try{lastUpdateCheck=Number(readFileSync(join(dataDir,'last-update-check'),'utf8'));}catch{writeFileSync(join(dataDir,'last-update-check'),String(lastUpdateCheck),{mode:0o600});}
+ coordinator.recover();const chatRunner=new ChatRunner(store.db,coordinator,config.pollMs);
+ let chatRecoveryDone=false;while(!chatRecoveryDone){try{await withMaintenance(dataDir,async()=>{chatRunner.recover();});chatRecoveryDone=true;}catch(error){if(!await maintenanceActive(dataDir))throw error;await new Promise(resolve=>setTimeout(resolve,100));}}
+ void chatRunner.start();schedulerStatus=()=>coordinator.schedulerStatus();activitySnapshot=()=>coordinator.activitySnapshot();workerState='running';heartbeat();let stopping=false;let lastBackup=0;let lastCapabilities=Date.now();let lastUpdateCheck=Date.now();try{lastUpdateCheck=Number(readFileSync(join(dataDir,'last-update-check'),'utf8'));}catch{writeFileSync(join(dataDir,'last-update-check'),String(lastUpdateCheck),{mode:0o600});}
 // Zero-inference quota observations for the panel/router, independent of long-running task ticks.
 try{const restored=coordinator.restoreQuota();if(Object.keys(restored).length)logger.info({event:'quota_restored',providers:restored});}catch(e:any){logger.error({quotaRestoreError:redact(String(e?.message||e))});}
 const pollQuota=()=>coordinator.refreshQuota(true).catch((e:any)=>logger.error({quotaPollError:redact(String(e?.message||e))}));void pollQuota();const quotaTimer=setInterval(pollQuota,120000);

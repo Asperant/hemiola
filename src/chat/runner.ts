@@ -7,7 +7,8 @@ import {ChatStore} from './store.js';
 import {chatContext} from './context.js';
 import {chatPrompt} from './prompts.js';
 import {parseChatAction} from './actions.js';
-import {recordAssistantAction,processQueuedChatActions} from './action-service.js';
+import {recordAssistantAction,processQueuedChatActions,recoverInterruptedChatReverts} from './action-service.js';
+import {projectChatTasks} from './projector.js';
 import {ChatDeferred,ChatUnavailable,Coordinator} from '../coordinator.js';
 import {ProviderAborted} from '../claw/claw-client.js';
 
@@ -17,12 +18,14 @@ type Claimed=NonNullable<ReturnType<ChatStore['claimNext']>>;
 export class ChatRunner{
  private data:ChatStore;private stopping=false;private loopPromise:Promise<void>|null=null;private active=new Map<string,AbortController>();private jobs=new Set<Promise<void>>();
  constructor(db:Database.Database,private coordinator:Coordinator,private pollMs=250){this.data=new ChatStore(db);}
- recover(){return this.data.recoverRunning(this.coordinator.instance);}
+ recover(){recoverInterruptedChatReverts(this.coordinator.store);return this.data.recoverRunning(this.coordinator.instance);}
  start(){if(this.loopPromise)return this.loopPromise;this.loopPromise=this.loop();return this.loopPromise;}
  async stop(){this.stopping=true;for(const c of this.active.values())c.abort();await Promise.allSettled([...this.jobs]);}
  private async loop(){
+  let lastProject=0;
   while(!this.stopping){
    try{processQueuedChatActions(this.coordinator.store,{sandboxReady:this.coordinator.chatTaskActionsEnabled,workerReady:!this.coordinator.isStopping});}catch{/* fail closed; the next poll retries */}
+   if(Date.now()-lastProject>=1000){try{projectChatTasks(this.coordinator.store);lastProject=Date.now();}catch{/* durable dedupe makes the next poll safe to retry */}}
    if(this.coordinator.chatEnabled){
     const prefs=this.data.preferences().values as any;const max=Math.max(1,Math.min(this.coordinator.chatConcurrency,Number(prefs.chatConcurrency)||this.coordinator.chatConcurrency));
     while(!this.stopping&&this.active.size<max){

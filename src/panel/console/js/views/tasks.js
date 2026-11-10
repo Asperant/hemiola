@@ -49,7 +49,7 @@ export const tasksList={
       body=h('div',null,table({rows:d.items,key:t=>t.id,href:t=>link({route:'tasks',id:t.id}),caption:'Görevler',sort,
         empty:{title:d.total===0&&!(q.q||q.statuses||q.project||q.provider||q.win||q.view)?'Henüz görev yok':'Filtreyle eşleşen görev yok',detail:d.total===0&&!(q.q||q.statuses||q.project||q.provider||q.win||q.view)?'“Yeni görev” ile ilk görevi başlatın.':'Filtreleri temizleyip yeniden deneyin.'},
         cols:[{label:'Durum',sort:'status',render:t=>h('span',{class:'row nw'},statusBadge(t.status),t.pendingControl?toneBadge('warn',t.pendingControl==='pause'?'durdurma bekliyor':'iptal bekliyor','clock'):null)},
-          {label:'Görev',cls:'wrap',render:t=>h('div',{style:{minWidth:'220px',maxWidth:'420px'}},h('div',{class:'trunc',title:t.prompt},firstLine(t.prompt,110)),h('div',{class:'faint mono'},shortId(t.id)+(t.priority?` · öncelik ${t.priority}`:'')))},
+          {label:'Görev',cls:'wrap',render:t=>h('div',{style:{minWidth:'220px',maxWidth:'420px'}},h('div',{class:'trunc',title:t.prompt},firstLine(t.prompt,110)),h('div',{class:'row'},h('div',{class:'faint mono'},shortId(t.id)+(t.priority?` · öncelik ${t.priority}`:'')),t.origin==='chat'?tag('Sohbet'):null))},
           {label:'Proje',hideM:true,render:t=>h('span',{title:t.project.root},midTrunc(t.project.name,24))},
           {label:'Aşama',hideM:true,render:t=>h('div',null,phases(phaseOf(t)),t.nodes.total?h('div',{class:'faint'},`${t.nodes.done}/${t.nodes.total} düğüm tamam`):h('div',{class:'faint'},'plan yok'))},
           {label:'Lider / model',hideM:true,render:t=>t.leader?`${providerName(t.leader.provider)}${t.leader.model?' · '+t.leader.model:''}`:'—'},

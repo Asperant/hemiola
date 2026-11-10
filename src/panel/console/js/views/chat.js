@@ -7,6 +7,7 @@ import {fmtAgo,fmtDur} from '../core/format.js';
 import {providerName} from '../core/i18n.js';
 import {toast} from '../ui/toast.js';
 import {composer} from '../ui/composer.js';
+import {taskActionList,runTaskAction} from '../ui/actions.js';
 
 const escPath=s=>encodeURIComponent(String(s));
 const modelKey=m=>m?JSON.stringify({provider:m.provider,model:m.model,effort:m.effort||null}):'auto';
@@ -21,9 +22,10 @@ export default {
  async load(route,previous){
   const q=route.query.q||'';
   const [list,worker,detail]=await Promise.all([settle(get('/api/conversations'+qs({q,limit:60}))),settle(get('/api/worker')),route.id?settle(get('/api/conversations/'+escPath(route.id))):Promise.resolve(null)]);
-  if(previous)return {...previous,list,worker,detail};
+  const taskCards=detail?.ok?await loadTaskCards(detail.data):{};
+  if(previous)return {...previous,list,worker,detail,taskCards};
   const [projects,prefs,models,security]=await Promise.all([settle(get('/api/projects')),settle(get('/api/chat/preferences')),settle(get('/api/models')),settle(get('/api/security'))]);
-  return {list,projects,prefs,models,worker,security,detail};
+  return {list,projects,prefs,models,worker,security,detail,taskCards};
  },
  acts:{
   bind(name,value,el,ctx){if(name==='search')setQuery({q:value||null});if(name==='model-pref')saveConversationModel(value,el,ctx);},
@@ -32,6 +34,8 @@ export default {
   async 'cancel-chat'(arg,el,ctx){const turn=el.dataset.arg;if(!turn)return;el.disabled=true;try{await post('/api/chat/turns/'+escPath(turn)+'/cancel');ctx.refresh();}catch(e){toast(e.message||'Yanıt durdurulamadı.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
   async 'retry-chat'(arg,el,ctx){const id=el.dataset.arg,status=el.dataset.status;const other=el.dataset.otherModel==='true';let body={expectStatus:status};if(other){const chosen=parseModel(document.querySelector('[data-bind="thread-model"]')?.value||'auto');if(!chosen||chosen.provider===el.dataset.provider&&chosen.model===el.dataset.model){toast('Başka bir açık modeli seçip tekrar deneyin.',{tone:'warn'});return;}body.model=chosen;}el.disabled=true;try{await post('/api/chat/turns/'+escPath(id)+'/retry',body);ctx.refresh();}catch(e){toast(e.status===409?'Bu sohbet turu değişti. Yenileyip tekrar deneyin.':e.message||'Sohbet yeniden başlatılamadı.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
   async 'chat-action'(arg,el,ctx){const id=el.dataset.id,operation=el.dataset.op,status=el.dataset.status;el.disabled=true;try{await post('/api/chat/actions/'+escPath(id)+'/'+operation,{expectStatus:status});ctx.refresh();}catch(e){toast(e.status===409?'Eylem durumu değişti; ekran yenilendi.':e.message||'Eylem tamamlanamadı.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
+  async 'chat-revert'(arg,el,ctx){const {id,action,status,commit,head}=el.dataset;if(!id||!action||!commit||!head)return;if(!confirm('Bu görev commit’ini geri alan yeni bir commit oluşturulsun mu? Depo temiz olmalı; dosyalar silinmez.'))return;el.disabled=true;try{await post('/api/chat/actions/'+escPath(action)+'/revert',{expectStatus:status,expectCommit:commit,expectHead:head});toast('Görev geri alındı.');ctx.refresh();}catch(e){toast(e.message||'Geri alma tamamlanamadı.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
+  async 'task-control'(arg,el,ctx){const [id,operation]=String(arg||'').split(':');if(id&&operation)await runTaskAction(id,operation,{refresh:ctx.refresh});},
  },
  render(m,route,ctx){
   const rows=m.list?.ok?m.list.data.items:[];const projects=m.projects?.ok?m.projects.data.items:[];const available=modelsOf(m.models);const detail=m.detail?.ok?m.detail.data:null;
@@ -56,11 +60,19 @@ function projectSelect(items,name){return h('select',{class:'input','data-bind':
 function effortName(e){return ({low:'düşük',medium:'orta',high:'yüksek',xhigh:'çok yüksek',max:'en yüksek'})[e]||e;}
 async function saveConversationModel(value,el,ctx){if(!ctx.route.id)return;let model;try{model=parseModel(value);}catch{return;}const revision=Number(el.dataset.revision);el.disabled=true;try{await post('/api/conversations/'+escPath(ctx.route.id),{modelPref:model,revision});ctx.refresh();}catch(e){toast(e.status===409?'Sohbet başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Model tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}}
 function sandboxWarning(result){if(!result?.ok)return null;const mode=result.data.posture?.sandbox?.mode;if(mode&&mode!=='off')return null;return h('p',{class:'chat-warning',role:'status'},'Sandbox kapalı. Salt okunur sohbet yanıtları güvenlik nedeniyle başlatılmaz. Güvenlik ayarlarını kontrol edin.');}
+async function loadTaskCards(detail){
+ const linked=new Set((detail.messages||[]).map(m=>m.task_id).filter(Boolean));
+ for(const action of detail.actions||[])if(action.task_id)linked.add(action.task_id);
+ const wanted=new Set(linked);
+ for(const action of detail.actions||[]){const target=action.payload?.action?.task;if(action.kind==='suggest_revert'&&linked.has(target))wanted.add(target);}
+ const pairs=await Promise.all([...wanted].slice(0,30).map(async id=>{const [task,live,diff]=await Promise.all([settle(get('/api/tasks/'+escPath(id))),settle(get('/api/tasks/'+escPath(id)+'/live')),settle(get('/api/tasks/'+escPath(id)+'/diff'))]);return [id,{task,live,diff}];}));
+ return Object.fromEntries(pairs);
+}
 function renderThread({m,detail,available,ctx,route}){
  if(!m.detail?.ok)return h('div',{class:'chat-error'},errBox(m.detail?.error||'Sohbet bulunamadı.'),h('a',{href:'#/chat'},'Sohbet listesine dön'));
  const conv=detail.conversation,turns=detail.turns||[],messages=detail.messages||[],active=turns.find(isLive),latest=turns.at(-1);
  const actionById=new Map((detail.actions||[]).map(a=>[a.id,a]));
- const messagesView=messages.length?messages.map(msg=>renderMessage(msg,turns,ctx,actionById.get(msg.action_id))):h('div',{class:'chat-empty'},h('b',null,'Bu sohbet yeni.'),h('span',null,'İlk mesajınızı yazın.'),sandboxWarning(m.security));
+ const messagesView=messages.length?messages.map(msg=>renderMessage(msg,turns,ctx,actionById.get(msg.action_id),m.taskCards||{})):h('div',{class:'chat-empty'},h('b',null,'Bu sohbet yeni.'),h('span',null,'İlk mesajınızı yazın.'),sandboxWarning(m.security));
  const status=active?h('div',{class:'chat-typing','aria-live':'polite'},h('span',{class:'chat-pulse','aria-hidden':'true'}),'Yanıtlıyor…',active.status==='READY'?' · Sırada':''):latest?.status==='INTERRUPTED'?h('p',{class:'chat-warning',role:'status'},'Worker kapanırken yanıt kesildi. İsterseniz yeniden deneyin.'):latest?.status==='FAILED'?h('p',{class:'chat-warning',role:'status'},failureText(latest.error_code)):null;
  const canRetry=latest&&['FAILED','INTERRUPTED'].includes(latest.status);
  const otherModelAvailable=canRetry&&available.some(x=>x.provider!==latest.provider||x.model!==latest.model);
@@ -73,12 +85,22 @@ function renderThread({m,detail,available,ctx,route}){
 }
 function parseModelPref(value){try{return typeof value==='string'?JSON.parse(value):value;}catch{return null;}}
 function failureText(code){return ({sandbox_required:'Sandbox kapalı olduğu için yanıt güvenli biçimde başlatılmadı.',security_refused:'Güvenlik denetimi sağlayıcı çağrısını başlatmadı.',quota:'Kota şu anda uygun değil.',auth_required:'Sağlayıcı oturumu veya aboneliği gerekiyor.',worker_shutdown:'Worker kapandı; bu yanıt yeniden başlatılmadı.'})[code]||'Yanıt tamamlanamadı. Mesajınız ve sohbet geçmişiniz korundu.';}
-function renderMessage(msg,turns,ctx,action){
- const turn=turnFor(msg,turns),assistant=msg.role==='assistant';const meta=msg.meta||{};
+function renderMessage(msg,turns,ctx,action,taskCards={}){
+ const turn=turnFor(msg,turns),event=msg.role==='event',assistant=msg.role==='assistant';const meta=msg.meta||{};
  const isStart=action?.payload?.action?.action==='start_task';
  const controls=action?.status==='needs_confirmation'&&isStart&&action.reason!=='project_required'?h('div',{class:'chat-retry-actions'},h('button',{class:'btn sm primary','data-act':'chat-action','data-op':'confirm','data-id':action.id,'data-status':action.status},action.reason==='sandbox_unavailable'||action.reason==='worker_unavailable'?'Hazırsa başlat':'Görevi başlat'),h('button',{class:'btn sm','data-act':'chat-action','data-op':'dismiss','data-id':action.id,'data-status':action.status},'Reddet')):action?.status==='starting'&&action.task_status==='READY'&&action.task_next_at>Date.now()?h('div',{class:'chat-retry-actions'},h('button',{class:'btn sm','data-act':'chat-action','data-op':'cancel','data-id':action.id,'data-status':action.status},'Başlamadan vazgeç')):null;
  const risks=(action?.payload?.risks||[]).map(r=>r.reason).filter(Boolean);
- return h('article',{class:['chat-message',assistant?'assistant':'user','kind-'+msg.kind],id:'message-'+msg.id,'data-k':'message-'+msg.id},h('div',{class:'chat-message-role'},assistant?'Asistan':'Siz'),h('div',{class:'chat-markdown'},safeMarkdown(msg.content||'')),risks.length?h('ul',{class:'chat-action-risks','aria-label':'Onay gerektiren riskler'},risks.map(r=>h('li',null,r))):null,controls,assistant&&meta.provider?h('div',{class:'chat-meta'},`${providerName(meta.provider)}${meta.model?' · '+meta.model:''}${meta.durationMs?' · '+fmtDur(meta.durationMs):''}${meta.usage?.input_tokens!=null||meta.usage?.output_tokens!=null?' · kullanım sağlayıcı raporu':''}`):null,turn&&['FAILED','INTERRUPTED'].includes(turn.status)?h('div',{class:'chat-turn-error',role:'status'},failureText(turn.error_code)):null);
+ const taskId=msg.task_id||action?.task_id||(action?.kind==='suggest_revert'?action.payload?.action?.task:null);const card=taskId?taskCards[taskId]:null;
+ return h('article',{class:['chat-message',event?'system':assistant?'assistant':'user','kind-'+msg.kind],id:'message-'+msg.id,'data-k':'message-'+msg.id},h('div',{class:'chat-message-role'},event?'Görev güncellemesi':assistant?'Asistan':'Siz'),h('div',{class:'chat-markdown'},safeMarkdown(msg.content||'')),risks.length?h('ul',{class:'chat-action-risks','aria-label':'Onay gerektiren riskler'},risks.map(r=>h('li',null,r))):null,controls,card?renderTaskCard(taskId,card,action):null,assistant&&meta.provider?h('div',{class:'chat-meta'},`${providerName(meta.provider)}${meta.model?' · '+meta.model:''}${meta.durationMs?' · '+fmtDur(meta.durationMs):''}${meta.usage?.input_tokens!=null||meta.usage?.output_tokens!=null?' · kullanım sağlayıcı raporu':''}`):null,turn&&['FAILED','INTERRUPTED'].includes(turn.status)?h('div',{class:'chat-turn-error',role:'status'},failureText(turn.error_code)):null);
+}
+
+function renderTaskCard(id,data,action){
+ const task=data.task?.ok?data.task.data:null,live=data.live?.ok?data.live.data:null,diff=data.diff?.ok?data.diff.data:null;
+ if(!task)return h('div',{class:'chat-live-task',role:'status'},'Görev bilgisi şu anda alınamıyor.',h('a',{href:link({route:'tasks',id})},'Görev ayrıntısı'));
+ const status=task.status||live?.status||'Bilinmiyor';const files=task.files?.files||diff?.files||[];
+ const actions=taskActionList(task).filter(x=>x.enabled).map(x=>h('button',{class:['btn','sm',x.tone],type:'button','data-act':'task-control','data-arg':`${id}:${x.id}`},x.label));
+ const canRevert=action?.kind==='suggest_revert'&&action.status==='needs_confirmation'&&diff?.revertAvailable&&diff.commit&&diff.head;
+ return h('section',{class:'chat-live-task','aria-label':'Bağlı görev'},h('div',{class:'row'},h('b',null,'Görev'),h('span',{class:'tag'},status),h('span',{class:'sp'}),h('a',{href:link({route:'tasks',id})},'Ayrıntılar')),h('div',{class:'faint'},task.prompt||''),h('div',{class:'faint'},`İlerleme: ${typeof task.progress==='number'?task.progress:live?.progress??0}%`,live?.phase?` · ${live.phase}`:''),files.length?h('ul',{class:'chat-task-files','aria-label':'Değişen dosyalar'},files.slice(0,8).map(f=>h('li',null,typeof f==='string'?f:f.path))):null,actions.length?h('div',{class:'chat-retry-actions'},actions):null,['BLOCKED','FAILED'].includes(status)?h('p',{class:'faint'},'Kurtarma seçenekleri görev ayrıntılarında bulunur.'):null,canRevert?h('button',{class:'btn sm danger',type:'button','data-act':'chat-revert','data-id':id,'data-action':action.id,'data-status':action.status,'data-commit':diff.commit,'data-head':diff.head},'Görevi geri al'):action?.kind==='suggest_revert'&&action.status==='needs_confirmation'?h('p',{class:'faint'},diff?.revertReason||'Geri alma şu anda uygun değil.'):null);
 }
 
 /** Small Markdown subset. Input is converted to DOM nodes; only http(s)/mailto links are clickable. */
