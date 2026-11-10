@@ -12,6 +12,7 @@ import {link,setQuery} from '../core/router.js';
 import * as T from './task-tabs.js';
 import {dagZoom,dagFit,dagActual} from '../ui/dag.js';
 import {toast} from '../ui/toast.js';
+import {confirmDialog} from '../ui/modal.js';
 
 export const TABS=[['overview','Genel'],['dag','Plan & DAG'],['runs','Çalıştırmalar'],['files','Dosyalar & Git'],['verification','Doğrulama'],['security','Güvenlik'],['usage','Kullanım'],['events','Olaylar'],['result','Sonuç']];
 const eventTabs={events:{},security:{category:'security,git'},verification:{type:'verification,verification_failure_typed,verification_refused'}};
@@ -44,9 +45,9 @@ export const taskDetail={
     dagview(arg){setQuery({view:arg==='table'?'table':null});},
     async 'revert-task'(arg,el,ctx){
       const [id,commit,head]=arg.split(':');if(!id||!commit||!head)return;
-      if(!confirm('Bu görev commit’ini geri alan yeni bir commit oluşturulsun mu? Depo temiz olmalı; dosyalar silinmez.'))return;
-      try{await post(`/api/tasks/${id}/revert`,{expectCommit:commit,expectHead:head});toast('Geri alma commit’i oluşturuldu.');ctx.refresh();}
-      catch(e){toast(e.message||'Geri alma tamamlanamadı.',{tone:'bad'});}
+      await confirmDialog({title:'Görevin değişikliklerini geri al',summary:'Bu görevin yaptığı değişiklikleri geri alan yeni bir commit oluşturulsun mu?',confirmLabel:'Değişiklikleri geri al',danger:true,
+        effects:[['Ne olacak','Görev commit’ini tersine çeviren yeni bir commit oluşturulur.'],['Etki','Hiçbir dosya silinmez; git geçmişi olduğu gibi kalır.'],['Geri alma','Geri alma commit’ini de daha sonra geri alabilirsiniz.'],['Koruma','Depo temiz değilse veya durum değişmişse işlem reddedilir.']],
+        run:async()=>{await post(`/api/tasks/${id}/revert`,{expectCommit:commit,expectHead:head});toast('Geri alma commit’i oluşturuldu.');ctx.refresh();}});
     },
     async 'guided-recovery'(action,el,ctx){
       const t=ctx.model?.task?.data;if(!t||!['BLOCKED','FAILED'].includes(t.status))return;
@@ -54,9 +55,10 @@ export const taskDetail={
       const checks={cleanup:t.retry?.requires?.includes('cleanup'),reconcile:t.retry?.requires?.includes('reconcile')||action!=='increase_calls'};
       const detail=action==='increase_calls'?'Bu görev için çağrı bütçesi, sistemin global tavanını aşmadan artırılır.':action==='project_repair'?'Bir sonraki doğrulama onarımı bu görev için proje kapsamını kullanır.':`Yalnızca seçtiğiniz ${paths?.length||0} dosya onarım kapsamına eklenir.`;
       if(action==='expand_repair_scope'&&!paths?.length){toast('Önce değişiklik listesinden dosya seçin.',{tone:'warn'});return;}
-      if(!confirm(`${detail}\n\nYarım kalmış dosyaları incelediğinizi ve varsa sağlayıcı süreçlerini kontrol ettiğinizi onaylıyor musunuz?`))return;
-      try{await post(`/api/tasks/${t.id}/recovery`,{action,expectStatus:t.status,paths,ack:{...checks,cleanup:true,reconcile:true}});toast('Kurtarma isteği kuyruğa alındı.');ctx.refresh();}
-      catch(e){toast(e.message||'Kurtarma başlatılamadı.',{tone:'bad'});}
+      await confirmDialog({title:'Görevi kurtar',summary:detail,confirmLabel:'Kurtarmayı başlat',
+        effects:[['Ne olacak','Görev, seçtiğiniz kurtarma adımıyla kuyruğa geri alınır.'],['Etki','Yarım kalmış dosya değişiklikleri otomatik silinmez veya geri alınmaz.'],['Geri alma','Görev yeniden durursa aynı ekrandan iptal edebilirsiniz.']],
+        checks:[{id:'ack',label:'Yarım kalmış dosyaları inceledim ve varsa sağlayıcı süreçlerini kontrol ettim.'}],
+        run:async()=>{await post(`/api/tasks/${t.id}/recovery`,{action,expectStatus:t.status,paths,ack:{...checks,cleanup:true,reconcile:true}});toast('Kurtarma isteği kuyruğa alındı.');ctx.refresh();}});
     },
   },
   render(m,route,ctx){

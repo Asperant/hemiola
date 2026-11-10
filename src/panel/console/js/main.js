@@ -41,7 +41,7 @@ function paintShell(){
   patch($('#rail-nav'),renderRail(r,state.prefs));patch($('#rail-foot'),frag(renderRailFoot(state,build)));
   patch($('#top'),frag(renderTop(crumbs,state)));patch($('#bottom'),frag(renderBottom(r,state)));
   app.setAttribute('data-rail',state.prefs.rail);
-  app.setAttribute('data-chat-thread',r.route==='chat'&&r.id?'true':'false');
+  app.setAttribute('data-route',r.route);app.setAttribute('data-chat-thread',r.route==='chat'&&r.id?'true':'false');
 }
 function paint(){
   if(!page.view)return;

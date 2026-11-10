@@ -72,6 +72,7 @@ test('chat confirmation edits preserve drafts across polling and submit only the
  await page.evaluate(()=>{const original=window.fetch;(window as any).__approvalRequests=[];window.fetch=((input:any,init:any)=>{if(String(input).includes('/api/chat/actions/')&&String(input).endsWith('/confirm'))(window as any).__approvalRequests.push(JSON.parse(init?.body||'{}'));return original.call(window,input,init);}) as any;});
  await go(page,f.base,'#/chat/'+proposal.conversation.id);
  const card=page.locator(`#message-${proposal.messageId}`),titleField=card.locator('[data-chat-approved-title]'),goalField=card.locator('[data-chat-approved-goal]');
+ assert.match(await card.innerText(),/Onayınız|dikkat|Görevi başlatmamı/i,'plain-language decision card');assert.equal(await titleField.isVisible(),false,'technical fields are hidden until the person asks to edit');await card.locator('.chat-edit summary').click();
  assert.equal(await titleField.inputValue(),'Model proposed title');assert.equal(await goalField.inputValue(),'MODEL_GOAL_LINE_ONE\nMODEL_GOAL_LINE_TWO','the full multiline model proposal is shown');
  assert.equal(await titleField.getAttribute('maxlength'),'80');assert.equal(await goalField.getAttribute('maxlength'),'1500');
  const approvedTitle='T'.repeat(80),approvedGoal='Reviewed goal first line.\n'+ 'x'.repeat(1500-'Reviewed goal first line.\n'.length);
@@ -83,7 +84,7 @@ test('chat confirmation edits preserve drafts across polling and submit only the
 
  f.store.db.prepare("UPDATE tasks SET status='COMPLETED' WHERE id=?").run(started.task_id);
  const blank=createProposal('Blank proposal title','BLANK_MODEL_GOAL');await go(page,f.base,'#/chat/'+blank.conversation.id);
- const blankCard=page.locator(`#message-${blank.messageId}`),blankGoal=blankCard.locator('[data-chat-approved-goal]');assert.equal(await blankGoal.inputValue(),'BLANK_MODEL_GOAL');
+ const blankCard=page.locator(`#message-${blank.messageId}`),blankGoal=blankCard.locator('[data-chat-approved-goal]');await blankCard.locator('.chat-edit summary').click();assert.equal(await blankGoal.inputValue(),'BLANK_MODEL_GOAL');
  await blankCard.locator('[data-chat-approved-title]').fill('Approved without supplemental goal');await blankGoal.fill('');
  await blankCard.locator('button[data-op="confirm"]').click();await page.waitForFunction((id:number)=>!document.querySelector(`[data-id="${id}"][data-op="confirm"]`),blank.actionId);
  const bodies=await page.evaluate(()=>(window as any).__approvalRequests);assert.deepEqual(bodies[1],{expectStatus:'needs_confirmation',title:'Approved without supplemental goal'},'blank goal is omitted from the request');
@@ -106,17 +107,19 @@ test('chat: project/model context, first-message title, archive management and t
  const {f,page,errors}=await open(t,{tasks:['completed']},{w:390,h:844});
  f.store.addWorkspace(f.cwd,true);f.store.syncModelCatalog([{provider:'codex',model:'gpt-6.1-sol',supported:true}]);f.store.setModelEnabled('codex','gpt-6.1-sol',true);
  const chat=new ChatStore(f.store.db),model={provider:'codex',model:'gpt-6.1-sol',effort:'high'},source=chat.createConversation({projectRoot:f.cwd,title:'Context source',modelPref:model});
- await go(page,f.base,'#/chat/'+source.id);await page.locator('.chat-manage summary').click();await page.click('.chat-manage-menu [data-act="new-chat"]');
+ await go(page,f.base,'#/chat/'+source.id);await page.click('a.chat-back');await page.waitForFunction(()=>location.hash==='#/chat');await settle(page);
+ assert.equal(await page.inputValue('[data-bind="new-project"]'),f.cwd,'the next chat starts in the project of the one just left');assert.match(await page.inputValue('[data-bind="new-model"]'),/gpt-6\.1-sol/,'and with its model');
+ await page.fill('.chat-input','Explain a useful workflow');await page.click('button[data-act="send-chat"]');
  await page.waitForFunction((sourceId:string)=>location.hash.startsWith('#/chat/')&&decodeURIComponent(location.hash.split('/')[2])!==sourceId,source.id);const contextualId=decodeURIComponent(await page.evaluate(()=>location.hash.split('/')[2]));const contextual=chat.conversation(contextualId)!;
  assert.equal(contextual.project_root,f.cwd,'new conversation inherits the selected project');assert.deepEqual(JSON.parse(contextual.model_pref!),model,'new conversation inherits the selected model and effort');
- await page.fill('.chat-input','Explain a useful workflow');await page.click('button[data-act="send-chat"]');await page.waitForFunction(()=>document.querySelector('.chat-thread-head h1')?.textContent==='Explain a useful workflow');
+ await page.waitForFunction(()=>document.querySelector('.chat-thread-head h1')?.textContent==='Explain a useful workflow');
  assert.equal(chat.conversation(contextualId)?.title,'Explain a useful workflow','first user message becomes the title');
- await page.locator('.chat-manage summary').click();page.once('dialog',(dialog:any)=>dialog.accept('Renamed through the interface'));await page.click('.chat-manage-menu [data-act="rename-chat"]');await page.waitForFunction(()=>document.querySelector('.chat-thread-head h1')?.textContent==='Renamed through the interface');assert.equal(chat.conversation(contextualId)?.title,'Renamed through the interface');
+ await page.locator('.chat-manage summary').click();await page.click('.chat-manage-menu [data-act="rename-chat"]');await page.fill('.modal input[type=text]','Renamed through the interface');await page.click('.modal footer .primary');await page.waitForFunction(()=>document.querySelector('.chat-thread-head h1')?.textContent==='Renamed through the interface');assert.equal(chat.conversation(contextualId)?.title,'Renamed through the interface');
  const manual=chat.createConversation({projectRoot:f.cwd,title:'Manual before message'});await go(page,f.base,'#/chat/'+manual.id);await page.fill('.chat-input','This first message must not replace my title');await page.click('button[data-act="send-chat"]');await page.waitForFunction(()=>document.querySelector('.chat-thread-head h1')?.textContent==='Manual before message');
  await page.locator('.chat-manage summary').click();await page.click('.chat-manage-menu [data-act="archive-chat"]');await page.waitForFunction(()=>location.hash==='#/chat');await page.click('button[data-act="toggle-archived"]');await page.waitForFunction(()=>location.hash.includes('archived=1'));assert.match(await text(page,'.chat-list'),/Manual before message/);
  await page.click('.chat-row');await settle(page);assert.equal((chat.conversation(manual.id) as any).archived,1);
  await page.locator('.chat-manage summary').click();await page.click('.chat-manage-menu [data-act="archive-chat"]');await page.waitForFunction(()=>location.hash==='#/chat');assert.equal((chat.conversation(manual.id) as any).archived,0,'unarchive updates the backend');
- await page.click('.chat-row:has-text("Manual before message")');await settle(page);await page.locator('.chat-manage summary').click();page.once('dialog',(dialog:any)=>dialog.accept());await page.click('.chat-manage-menu [data-act="delete-chat"]');await page.waitForFunction(()=>location.hash==='#/chat');assert.equal(chat.conversation(manual.id),undefined,'confirmed delete removes the conversation');
+ await page.click('.chat-row:has-text("Manual before message")');await settle(page);await page.locator('.chat-manage summary').click();await page.click('.chat-manage-menu [data-act="delete-chat"]');assert.match(await text(page,'.modal'),/Geri alma/);await page.click('.modal footer .danger');await page.waitForFunction(()=>location.hash==='#/chat');assert.equal(chat.conversation(manual.id),undefined,'confirmed delete removes the conversation');
  const cardConversation=chat.createConversation({projectRoot:f.cwd,title:'Task card'});f.store.db.prepare("INSERT INTO messages(conversation_id,role,kind,content,meta,task_id,created_at) VALUES(?,'event','task_card','Task linked','{}',?,?)").run(cardConversation.id,f.seeded.ids.completed,Date.now());
  await go(page,f.base,'#/chat/'+cardConversation.id);await page.click('button[data-act="open-task-drawer"]');await page.waitForSelector('#drawer:not([hidden])');assert.match(await text(page,'#drawer-b'),/Add retry with backoff/);assert.equal(await page.$eval('#drawer',(e:any)=>getComputedStyle(e).position),'fixed');assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'task drawer fits the phone viewport');
  await page.click('#drawer button[data-act="close-drawer"]');await page.waitForSelector('#drawer[hidden]',{state:'attached'});await page.click('.chat-live-task a');await page.waitForFunction(()=>location.hash.includes('/tasks/'));await settle(page);assert.ok(await page.$('.task-grid'),'full task detail remains reachable from the chat card');
@@ -601,9 +604,8 @@ test('diff and safe revert on the Files tab (desktop 1440): the real task commit
  await go(page,f.base,`#/tasks/${f.seeded.ids.completed}/files`);
  const body=await text(page);assert.match(body,/src\/retry\.ts/);assert.match(await text(page,'.diff-view'),/export const retries = 3/);
  const revert=page.locator('button[data-act="revert-task"]');assert.equal(await revert.count(),1,'a revert control is offered for the clean, current task commit');
- let asked='';page.once('dialog',(d:any)=>{asked=d.message();void d.dismiss();});await revert.click();await page.waitForTimeout(400);
- assert.match(asked,/geri alan yeni bir commit/);assert.equal(existsSync(join(f.cwd,'src/retry.ts')),true,'dismissing the confirmation changes nothing');
- page.once('dialog',(d:any)=>{void d.accept();});await revert.click();await page.waitForFunction(()=>document.querySelector('.toast')?.textContent?.includes('Geri alma commit'),null,{timeout:10000});
+ await revert.click();await page.waitForSelector('.modal');const asked=await text(page,'.modal');assert.match(asked,/geri alan yeni bir commit/);assert.match(asked,/Hiçbir dosya silinmez/,'consequences are explained');assert.ok(await page.locator('.modal .btn.danger').count()>0,'dangerous action is visually distinct');await page.click('.modal [data-modal-close]:not(header button)');await page.waitForFunction(()=>!document.querySelector('.modal'));assert.equal(existsSync(join(f.cwd,'src/retry.ts')),true,'cancelling the dialog changes nothing');
+ await revert.click();await page.waitForSelector('.modal');await page.click('.modal footer .danger');await page.waitForFunction(()=>document.querySelector('.toast')?.textContent?.includes('Geri alma commit'),null,{timeout:10000});
  assert.equal(existsSync(join(f.cwd,'src/retry.ts')),false,'the task change is gone from the working tree');assert.match(run(['log','-1','--format=%s']),/^Revert/);assert.equal(run(['status','--porcelain']),'','the repository stays clean');
  await page.waitForFunction(()=>!document.querySelector('button[data-act="revert-task"]'),null,{timeout:10000});
  assert.deepEqual(errors,[],errors.join('\n'));
@@ -620,8 +622,8 @@ test('guided recovery of a blocked task (desktop 1440): changed files come from 
  const requests:any[]=[];page.on('request',(r:any)=>{if(/\/api\/tasks\/[0-9a-f-]{36}\/recovery$/.test(r.url())&&r.method()==='POST')requests.push(JSON.parse(r.postData()||'{}'));});
  await box.locator('button[data-arg="expand_repair_scope"]').click();await page.waitForFunction(()=>document.querySelector('.toast')?.textContent?.includes('Önce değişiklik listesinden'),null,{timeout:5000});assert.equal(requests.length,0,'no file selected: nothing is sent');
  await box.locator('.recovery-scope[value="repair.ts"]').check();await page.click('h1');await page.waitForTimeout(4500);assert.equal(await box.locator('.recovery-scope[value="repair.ts"]').isChecked(),true,'a selected file stays selected across live refreshes');
- let asked='';page.once('dialog',(d:any)=>{asked=d.message();void d.dismiss();});await box.locator('button[data-arg="expand_repair_scope"]').click();await page.waitForTimeout(400);assert.match(asked,/1 dosya/);assert.equal(requests.length,0,'dismissed confirmation sends nothing');
- page.once('dialog',(d:any)=>{void d.accept();});await box.locator('button[data-arg="expand_repair_scope"]').click();try{await page.waitForFunction(()=>/Kurtarma isteği kuyruğa alındı|Kurtarma başlatılamadı/.test(document.body.textContent||''),null,{timeout:10000});}catch(e){throw new Error('no recovery outcome shown; requests='+JSON.stringify(requests)+' toasts='+JSON.stringify(await page.$$eval('.toast',(n:any[])=>n.map(x=>x.textContent)))+' status='+f.store.get(id)!.status+' recovery box='+(await text(page,'.task-recovery')).slice(0,200));}
+ await box.locator('button[data-arg="expand_repair_scope"]').click();await page.waitForSelector('.modal');assert.match(await text(page,'.modal'),/1 dosya/);assert.equal(await page.isDisabled('.modal footer .primary'),true,'the acknowledgement must be ticked first');await page.click('.modal [data-modal-close]:not(header button)');await page.waitForFunction(()=>!document.querySelector('.modal'));assert.equal(requests.length,0,'cancelled confirmation sends nothing');
+ await box.locator('button[data-arg="expand_repair_scope"]').click();await page.waitForSelector('.modal');await page.check('.modal input[type=checkbox]');await page.click('.modal footer .primary');try{await page.waitForFunction(()=>/Kurtarma isteği kuyruğa alındı|Kurtarma başlatılamadı/.test(document.body.textContent||''),null,{timeout:10000});}catch(e){throw new Error('no recovery outcome shown; requests='+JSON.stringify(requests)+' toasts='+JSON.stringify(await page.$$eval('.toast',(n:any[])=>n.map(x=>x.textContent)))+' status='+f.store.get(id)!.status+' recovery box='+(await text(page,'.task-recovery')).slice(0,200));}
  assert.equal(requests.length,1);assert.deepEqual(requests[0].paths,['repair.ts']);assert.equal(requests[0].expectStatus,'BLOCKED');assert.equal(requests[0].action,'expand_repair_scope');
  assert.equal(f.store.get(id)!.status,'READY','the task is queued again');assert.deepEqual(JSON.parse(f.store.get(id)!.payload).recovery.repairScopes,['repair.ts']);
 });
@@ -630,8 +632,8 @@ test('chat on desktop (1440): choose a project and model, send, attach a file, r
  const {f,page,errors}=await open(t,{empty:true},{w:1440,h:900});
  f.store.addWorkspace(f.cwd,true);f.store.syncModelCatalog([{provider:'codex',model:'gpt-6.1-sol',supported:true}]);f.store.setModelEnabled('codex','gpt-6.1-sol',true);
  const chat=new ChatStore(f.store.db);await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await go(page,f.base,'#/chat');// projects and models are read when the console loads
- const project=page.locator('[data-bind="new-project"]');assert.equal(await project.count(),1,'project selector is on the chat home');await project.selectOption(f.cwd);
- await page.click('button[data-act="new-chat"]');await page.waitForFunction(()=>/^#\/chat\/[0-9a-f-]{36}/.test(location.hash));
+ const project=page.locator('[data-bind="new-project"]');assert.equal(await project.count(),1,'project selector is on the chat home');await project.selectOption(f.cwd);assert.equal(await page.locator('[data-bind="new-model"]').count(),1,'the model picker is visible on the chat home, not hidden in a menu');
+ await page.fill('.chat-input','Projeyi kısaca özetler misin?');await page.click('button[data-act="send-chat"]');await page.waitForFunction(()=>/^#\/chat\/[0-9a-f-]{36}/.test(location.hash));
  const id=decodeURIComponent(await page.evaluate(()=>location.hash.split('/')[2]));assert.equal(chat.conversation(id)?.project_root,f.cwd,'the chosen project is attached to the new chat');
  await settle(page);const model=page.locator('[data-bind="thread-model"]');assert.ok(await model.count()===1,'model selector is on the thread');
  const option=await model.locator('option').evaluateAll((os:any[])=>os.map(o=>o.value).find(v=>/gpt-6\.1-sol/.test(v)));assert.ok(option,'the enabled model is offered');await model.selectOption(option);
@@ -645,8 +647,8 @@ test('chat on desktop (1440): choose a project and model, send, attach a file, r
  await page.fill('.chat-input','Please read the attached notes and explain them');await page.click('.chat-thread-head h1');await page.waitForTimeout(4500);
  assert.equal(await page.inputValue('.chat-input'),'Please read the attached notes and explain them','an unsent draft survives live refreshes while the textarea is not focused');
  await page.press('.chat-input','Enter');
- await page.waitForFunction(()=>document.querySelector('.chat-message.user')?.textContent?.includes('Please read the attached notes'),null,{timeout:10000});
- assert.match(await text(page,'.chat-message.user'),/keep\.md/,'sent message shows its attachment');assert.equal((f.store.db.prepare("SELECT COUNT(*) n FROM chat_turns WHERE conversation_id=?").get(id) as any).n,1);
+ await page.waitForFunction(()=>[...document.querySelectorAll('.chat-message.user')].at(-1)?.textContent?.includes('Please read the attached notes'),null,{timeout:10000});
+ assert.match(await page.locator('.chat-message.user').last().innerText(),/keep\.md/,'sent message shows its attachment');assert.equal((f.store.db.prepare("SELECT COUNT(*) n FROM chat_turns WHERE conversation_id=?").get(id) as any).n,2);
  assert.equal(await page.inputValue('.chat-input'),'','composer clears after sending');
  await go(page,f.base,'#/chat?q=attached');assert.match(await text(page,'.chat-list'),/Please read/,'search finds the conversation by its first message');await go(page,f.base,'#/chat?q=zzzz-no-match');assert.doesNotMatch(await text(page,'.chat-list'),/Please read/);
  const dims=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:innerWidth}));assert.ok(dims.scroll<=dims.width,'no horizontal overflow on desktop chat');
@@ -711,13 +713,14 @@ test('F3 the model picked on the new-chat screen survives live refreshes and is 
  const {f,page}=await open(t,{empty:true});const chat=chatFixtureSetup(f);chat.createConversation({title:'Existing'});await go(page,f.base,'#/chat');
  const value=await page.locator('[data-bind="new-model"] option').evaluateAll((os:any[])=>os.map(o=>o.value).find(v=>/gpt-6\.1-sol/.test(v)));await page.selectOption('[data-bind="new-model"]',value);
  await page.waitForTimeout(5200);assert.equal(await page.inputValue('[data-bind="new-model"]'),value,'selection kept after polling');
- await page.click('button[data-act="new-chat"]');await page.waitForFunction(()=>/^#\/chat\/.+/.test(location.hash));
+ await page.fill('.chat-input','Model testi');await page.click('button[data-act="send-chat"]');await page.waitForFunction(()=>/^#\/chat\/.+/.test(location.hash));
  const row=f.store.db.prepare('SELECT model_pref FROM conversations ORDER BY created_at DESC,rowid DESC LIMIT 1').get() as any;assert.match(String(row.model_pref),/gpt-6\.1-sol/);
 });
 test('F5/F6/F7 chat: menu closes after use, an empty send explains itself, drafts survive a reload',{skip:SKIP},async t=>{
  const {f,page}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Menu'});await go(page,f.base,'#/chat/'+c.id);
  await page.locator('.chat-manage summary').click();assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),true);
- page.once('dialog',(d:any)=>d.dismiss());await page.locator('[data-act="rename-chat"]').click().catch(()=>{});await page.waitForTimeout(300);assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),false,'menu closed after choosing an action');
+ await page.locator('[data-act="rename-chat"]').click();await page.waitForSelector('.modal');assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),false,'menu closed after choosing an action');
+ await page.keyboard.press('Escape');await page.waitForFunction(()=>!document.querySelector('.modal'));
  await page.locator('.chat-manage summary').click();await page.keyboard.press('Escape');assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),false,'Esc closes the menu');
  await page.locator('.chat-manage summary').click();await page.mouse.click(700,500);assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),false,'outside click closes the menu');
  await page.click('button[data-act="send-chat"]');assert.match(await text(page,'[data-chat-upload-status]'),/mesaj yazın/,'empty send is explained');assert.equal(chat.detail(c.id)!.messages.length,0);
@@ -743,4 +746,66 @@ test('F10 phone: tabs wrap instead of being clipped and tap targets are at least
  await go(page,f.base,'#/settings');const tabs=await page.$$eval('.tabs',(e:any[])=>e.map(x=>({sw:x.scrollWidth,cw:x.clientWidth})));assert.ok(tabs.every((x:any)=>x.sw<=x.cw+1),'no clipped tab rows: '+JSON.stringify(tabs));
  const small=async()=>page.evaluate(()=>[...document.querySelectorAll('#app button,#app a.btn,#app select,#app input:not([type=hidden]):not([type=file]):not([type=checkbox]):not([type=radio]),#app summary,.tabs a,.bottom-nav a')].filter((e:any)=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&!e.closest('[hidden]')&&Math.min(r.width,r.height)<43.5;}).map((e:any)=>(e.getAttribute('aria-label')||e.textContent||e.tagName).trim().slice(0,30)+':'+Math.round(e.getBoundingClientRect().height)));
  for(const hash of ['#/chat','#/chat/'+c.id,'#/tasks','#/settings','#/settings/chat','#/projects']){await go(page,f.base,hash);const s=await small();assert.deepEqual(s,[],`${hash}: ${s.join(', ')}`);}
+});
+
+// ---- UI/UX round 2: chat as the centre of the product ----
+test('chat end to end with a FAKE provider: message → runner → reply → UI, a safe task starts with a progress card, a dangerous one is held and can be declined',{skip:SKIP},async t=>{
+ const script:Array<(nonce:string)=>string>=[
+  ()=>'Projede bir README dosyası var.\n\n- Kurulum notları\n- Lisans bilgisi',
+  n=>`Tamam, başlatıyorum.\nORCHESTRATOR_CHAT ${n} {"action":"start_task","title":"Importları temizle","goal":"Kullanılmayan importları sil","acceptance":[],"paths":[],"follows":null}`,
+  n=>`Hazır.\nORCHESTRATOR_CHAT ${n} {"action":"start_task","title":"Genel temizlik","goal":"Küçük bir düzenleme yap","acceptance":[],"paths":[],"follows":null}`,
+ ];
+ const prompts:string[]=[];
+ const executor=async(input:any)=>{prompts.push(String(input.prompt));const next=script.shift();assert.ok(next,'the provider was called more often than scripted');const nonce=/ORCHESTRATOR_CHAT ([a-f0-9]{32})/.exec(String(input.prompt))?.[1]||'';return {text:next(nonce)};};
+ const {f,page,errors}=await open(t,{empty:true,chatExecutor:executor as any});
+ const chat=chatFixtureSetup(f);chat.savePreferences({autoStart:true,graceMs:0},0);
+ await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await go(page,f.base,'#/chat');
+ const send=async(textValue:string)=>{await page.fill('.chat-input',textValue);await page.click('button[data-act="send-chat"]');};
+ await page.selectOption('[data-bind="new-project"]',f.cwd);await send('README dosyasında ne yazıyor?');
+ await page.waitForFunction(()=>/^#\/chat\/.+/.test(location.hash));
+ await page.waitForFunction(()=>/README dosyası var/.test(document.querySelector('.chat-message.assistant')?.textContent||''),null,{timeout:20000});
+ assert.match(await page.locator('.chat-message.assistant li').first().innerText(),/Kurulum notları/,'Markdown list rendered from the reply');
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as any).n,0,'a question creates no task');
+ assert.equal(await page.locator('.chat-message.user').count(),1);
+ // a clear, safe change starts a task and shows a progress card in the conversation
+ await send('Kullanılmayan importları sil.');
+ await page.waitForSelector('.chat-live-task',{timeout:20000});
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as any).n,1,'exactly one task');
+ assert.match(await text(page,'.chat-live-task'),/Importları temizle/);assert.ok(await page.$('.chat-live-task [role="progressbar"], .chat-live-task .badge'),'status and progress are shown');
+ // a destructive request is held even though the (fake) model proposed something harmless
+ await send('Tüm dosyaları sil');
+ await page.waitForSelector('.chat-approval.risky',{timeout:20000});
+ assert.match(await text(page,'.chat-approval'),/birçok dosya veya klasör silinebilir/,'plain-language consequence');
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as any).n,1,'no second task before the decision');
+ assert.ok(await page.locator('.chat-approval .btn.danger').count()>0,'the confirm button is visually dangerous');
+ await page.click('.chat-approval button[data-op="dismiss"]');await page.waitForFunction(()=>!document.querySelector('.chat-approval'),null,{timeout:10000});
+ assert.equal((f.store.db.prepare("SELECT COUNT(*) n FROM chat_actions WHERE status='dismissed'").get() as any).n,1);
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as any).n,1,'declining creates nothing');
+ assert.equal(script.length,0,'all three turns reached the fake provider');assert.ok(prompts.every(p=>!/PROVIDER_REAL/.test(p)));
+ assert.deepEqual(errors.filter(e=>!/status of 409/.test(e)),[],errors.join('\n'));
+});
+test('chat welcome: attaching before the first message opens the conversation lazily and keeps the project locked',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{empty:true});const chat=chatFixtureSetup(f);await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await go(page,f.base,'#/chat');
+ await page.selectOption('[data-bind="new-project"]',f.cwd);assert.equal(await page.locator('button[data-act="choose-chat-files"]').count(),1,'one attach button for files and images');assert.equal(await page.locator('[data-chat-images]').count(),0);
+ await page.locator('[data-chat-files]').setInputFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('ilk dosya\n')});
+ await page.waitForSelector('.chat-attachment-chip',{timeout:10000});assert.equal(await page.$eval('[data-bind="new-project"]',(e:any)=>e.disabled),true,'project is locked once the conversation exists');
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM attachments').get() as any).n,1);
+ await page.fill('.chat-input','Ekteki dosyayı oku');await page.click('button[data-act="send-chat"]');await page.waitForFunction(()=>/^#\/chat\/.+/.test(location.hash));
+ await page.waitForSelector('.chat-message.user .chat-attachment-chip',{timeout:10000});assert.match(await text(page,'.chat-message.user'),/first\.txt/);
+ const row=f.store.db.prepare('SELECT project_root FROM conversations ORDER BY created_at DESC LIMIT 1').get() as any;assert.equal(row.project_root,f.cwd);assert.equal(chat.list().length,1,'no orphan conversation');
+});
+test('chat first screen: the message box leads; no technical lines, one primary action, model picker visible, details are opt-in',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Sade ekran'});
+ chat.sendMessage(c.id,'Merhaba',Date.now(),'66666666-6666-4666-8666-666666666666');
+ await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await go(page,f.base,'#/chat');
+ const box=await page.locator('.chat-input').boundingBox();assert.ok(box&&box.y<500,'the message box is on the first screen');
+ assert.doesNotMatch(await text(page),/token|Sandbox|Worker|DAG/i,'no technical wording on the first screen');
+ assert.equal(await page.locator('#view .btn.primary').count(),2,'Yeni sohbet and Gönder are the only primary buttons');
+ assert.ok(await page.isVisible('.rail .nav .label'),'navigation keeps its labels in the chat');
+ await go(page,f.base,'#/chat/'+c.id);assert.ok(await page.isVisible('[data-bind="thread-model"]'),'the model picker is a visible control of the conversation');
+ assert.doesNotMatch(await text(page,'.chat-thread'),/sağlayıcı raporu|çıkış belirteci/,'usage details are not printed under the messages');
+ await page.locator('.chat-manage summary').click();await page.click('[data-act="chat-details"]');assert.match(await text(page,'.modal'),/Sohbet ayrıntıları/);assert.match(await text(page,'.modal'),/belirteç|Kullanım/);await page.keyboard.press('Escape');
+ const fs=await page.evaluate(()=>parseFloat(getComputedStyle(document.querySelector('.chat-message .chat-markdown,.chat-message.user')||document.body).fontSize));assert.ok(fs>=15,'conversation text is at least 15 px, got '+fs);
+ const w=await page.evaluate(()=>Math.round((document.querySelector('.chat-flow') as HTMLElement).getBoundingClientRect().width));assert.ok(w<=760,'reading column is limited to 760 px, got '+w);
+ assert.deepEqual(errors,[],errors.join('\n'));
 });

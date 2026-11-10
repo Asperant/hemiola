@@ -3,13 +3,13 @@ import {h} from '../core/dom.js';
 import {icon} from './icons.js';
 let current=null;
 const FOCUSABLE='a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
-export function openModal({title,body,footer,wide=false,onClose}){
+export function openModal({title,body,footer,wide=false,danger=false,onClose}){
   if(current)current.close(false);
   const prev=document.activeElement;
   const err=h('div',{class:'err-box',role:'alert',hidden:true});
   const titleId='m-title-'+Math.random().toString(36).slice(2,7);
   const el=h('div',{class:'modal-wrap',role:'presentation'},
-    h('div',{class:['modal',wide&&'wide'],role:'dialog','aria-modal':'true','aria-labelledby':titleId},
+    h('div',{class:['modal',wide&&'wide',danger&&'danger'],role:'dialog','aria-modal':'true','aria-labelledby':titleId},
       h('header',null,h('h2',{id:titleId},title),h('span',{class:'sp'}),h('button',{class:'iconbtn',type:'button','aria-label':'Kapat','data-modal-close':'1'},icon('x'))),
       h('div',{class:'mb'},body,err),footer?h('footer',null,footer):null));
   let busy=false;
@@ -52,7 +52,7 @@ export function confirmDialog({title,summary,effects=[],checks=[],typeId=null,co
       effects.length?h('ul',{class:'impact'},effects.map(([k,v])=>h('li',null,h('b',null,k),h('span',null,v)))):null,
       boxes.map(b=>h('label',{class:'check'},b.el,b.c.label)),
       typed?h('label',{class:'field'},'Onaylamak için görev kimliğini yazın: ',h('code',null,typeId),typed):null];
-    const m=openModal({title,body,footer:[cancel,confirm],onClose:()=>resolve(!!state.done)});
+    const m=openModal({title,body,footer:[cancel,confirm],danger,onClose:()=>resolve(!!state.done)});
     refresh();
     confirm.addEventListener('click',async()=>{
       if(m.busy||!ready())return;m.setBusy(true);m.setError(null);

@@ -55,7 +55,7 @@ test('model Settings exposes routing balance, role-level soft preferences and au
 });
 
 test('chat is the first navigation route and its view/composer keep safe DOM rendering and mobile layout hooks',()=>{
- const shell=readFileSync(join(CONSOLE,'js/ui/shell.js'),'utf8'),main=readFileSync(join(CONSOLE,'js/main.js'),'utf8'),chat=readFileSync(join(CONSOLE,'js/views/chat.js'),'utf8'),composer=readFileSync(join(CONSOLE,'js/ui/composer.js'),'utf8'),css=readFileSync(join(CONSOLE,'css/views.css'),'utf8');
+ const shell=readFileSync(join(CONSOLE,'js/ui/shell.js'),'utf8'),main=readFileSync(join(CONSOLE,'js/main.js'),'utf8'),chat=readFileSync(join(CONSOLE,'js/views/chat.js'),'utf8'),composer=readFileSync(join(CONSOLE,'js/ui/composer.js'),'utf8'),css=readFileSync(join(CONSOLE,'css/views.css'),'utf8')+readFileSync(join(CONSOLE,'css/chat.css'),'utf8');
  assert.match(shell,/items:\[\['chat','Sohbet'/);assert.match(main,/if\(!location\.hash\)history\.replaceState\(null,'','#\/chat'\)/);assert.match(chat,/role:'log'/);assert.match(chat,/rel:'noopener noreferrer'/);assert.match(composer,/e\.key==='Enter'&&!e\.shiftKey/);assert.match(css,/\.chat-layout\.has-thread \.chat-list\{display:none\}/);assert.match(css,/min-width:0/);
 });
 

@@ -12,7 +12,7 @@ const P={
  bell:'M4 11V7.5a4 4 0 118 0V11l1 1.5H3zM6.5 14h3',search:'M7 11.5a4.5 4.5 0 100-9 4.5 4.5 0 000 9zM10.5 10.5l3.5 3.5',plus:'M8 3v10M3 8h10',chevron:'M6 3.5l4.5 4.5L6 12.5',menu:'M2.5 4.5h11M2.5 8h11M2.5 11.5h11',
  sun:'M8 5.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5zM8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1',moon:'M12.5 9.5A5 5 0 016.5 3.5a5.5 5.5 0 106 6z',
  sidebar:'M2.5 3h11v10h-11zM6.5 3v10',external:'M9 3h4v4M13 3L7.5 8.5M11 9v4H3V5h4',copy:'M5.5 5.5h7v8h-7zM3.5 10.5v-8h7',refresh:'M13 8a5 5 0 11-1.6-3.7M13 2.5v3h-3',
- dag:'M2 3h4v3H2zM10 2h4v3h-4zM10 9h4v3h-4zM2 10h4v3H2zM6 4.5h4M6 11.5h2.5M8.5 11.5V10.5',table:'M2 3h12v10H2zM2 6.5h12M6 3v10',more:'M3.5 8v.1M8 8v.1M12.5 8v.1',
+ dag:'M2 3h4v3H2zM10 2h4v3h-4zM10 9h4v3h-4zM2 10h4v3H2zM6 4.5h4M6 11.5h2.5M8.5 11.5V10.5',table:'M2 3h12v10H2zM2 6.5h12M6 3v10',more:'M3.5 8v.1M8 8v.1M12.5 8v.1',attach:'M13 7.5l-5 5a3 3 0 01-4.2-4.2l5.5-5.5a2 2 0 012.8 2.8L6.6 11a1 1 0 01-1.4-1.4L10 4.8',
 };
 export function icon(name,{size=16,cls=''}={}){
   const svg=s('svg',{viewBox:'0 0 16 16',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.5,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false',class:cls||null},s('path',{d:P[name]||P.help}));

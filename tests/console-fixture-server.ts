@@ -10,6 +10,10 @@ import {createPanel} from '../src/panel/server.js';
 import {schema} from '../config/schema.js';
 import type {Capability} from '../src/claw/capability-check.js';
 import {seed,seedQuota,writeHeartbeat,snapshot,type Scenario,ALL_TASKS} from './console-fixtures.js';
+import {Coordinator} from '../src/coordinator.js';
+import {ChatRunner} from '../src/chat/runner.js';
+import type {Executor} from '../src/claw/claw-client.js';
+import type {Snapshot} from '../src/quota/cclimits-adapter.js';
 
 export const TOKEN='a'.repeat(64);
 export const SOURCE=resolve(fileURLToPath(new URL('../..',import.meta.url)));
@@ -26,7 +30,8 @@ function initFixtureRepo(cwd:string){
  mkdirSync(join(cwd,'src'));writeFileSync(join(cwd,'src','retry.ts'),'export const retries = 3;\n');run(['add','.']);run(['commit','--quiet','-m','Add retry with backoff']);
  return {commit:run(['rev-parse','HEAD']),pin};
 }
-export type FixtureOpts=Scenario&{port?:number;rootUi?:'legacy'|'console';empty?:boolean;sessionFile?:boolean;configOverrides?:Record<string,unknown>;dir?:string};
+/** `chatExecutor`: a FAKE provider. When given, a real ChatRunner + Coordinator process the chat turns of this fixture (message → claim → prompt → reply → UI) without any provider CLI or network. */
+export type FixtureOpts=Scenario&{chatExecutor?:Executor;port?:number;rootUi?:'legacy'|'console';empty?:boolean;sessionFile?:boolean;configOverrides?:Record<string,unknown>;dir?:string};
 export async function startFixture(o:FixtureOpts={}){
  const dir=o.dir??mkdtempSync(join(tmpdir(),'orchestrator-console-'));const data=join(dir,'state');const cwd=join(dir,'project');mkdirSync(cwd,{recursive:true});const repo=initFixtureRepo(cwd);
  const store=new Store(join(data,'state.sqlite3'));
@@ -45,9 +50,15 @@ export async function startFixture(o:FixtureOpts={}){
  const panel=createPanel({store,dataDir:data,sourceDir:SOURCE,port:o.port??0,token:TOKEN,config,resources:res,capabilities:async()=>caps,sessionFile:o.sessionFile?join(dir,'sessions.json'):undefined,isAlive:()=>alive,rootUi:o.rootUi??'console',liveConfigPath:cfgPath,
   scheduler:{configPath:cfgPath,lock:async<T>(fn:()=>Promise<T>)=>fn(),verifyTimeoutMs:200,sleep:async()=>{},restartWorker:async()=>{throw new Error('restart disabled in fixtures');}}} as any);
  await panel.listen();const port=panel.address().port;
+ let runner:ChatRunner|null=null;
+ if(o.chatExecutor){
+  const now=Date.now(),quota:Snapshot[]=(['claude','codex','antigravity'] as const).flatMap(provider=>(['five_hour','seven_day'] as const).map(window=>({provider,window,remaining:70,resetsAt:now+3600000,fetchedAt:now,freshness:'fresh' as const,source:'observed' as const})));
+  const coordinator=new Coordinator(store,config,caps,data,o.chatExecutor,async()=>quota,()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}));await coordinator.refreshQuota();
+  runner=new ChatRunner(store.db,coordinator,25,data);void runner.start();
+ }
  let closing:Promise<void>|null=null;
  return {dir,data,cwd,store,panel,port,base:`http://127.0.0.1:${port}`,seeded,cfgPath,beat,
-  close(){return closing??(closing=(async()=>{clearInterval(timer);try{await panel.close();}finally{try{store.close();}finally{if(!o.dir)rmSync(dir,{recursive:true,force:true});}}})());}};
+  close(){return closing??(closing=(async()=>{clearInterval(timer);try{await runner?.stop();await panel.close();}finally{try{store.close();}finally{if(!o.dir)rmSync(dir,{recursive:true,force:true});}}})());}};
 }
 export const loginUrl=(base:string)=>`${base}/login?key=${TOKEN}`;
 // CLI: node dist/tests/console-fixture-server.js [scenario flags as JSON] — prints the base URL and keeps running
