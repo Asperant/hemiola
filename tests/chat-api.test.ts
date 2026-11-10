@@ -7,6 +7,7 @@ import {Store} from '../src/queue/task-store.js';
 import {ChatStore} from '../src/chat/store.js';
 import {createChatApi} from '../src/panel/chat-api.js';
 import {recordAssistantAction} from '../src/chat/action-service.js';
+import {recordUsage,usageRecords} from '../src/quota/usage-ledger.js';
 
 async function setup(t:any){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-chat-api-')),root=join(dir,'project');mkdirSync(root);
@@ -50,6 +51,17 @@ test('chat preferences are revisioned, bounded, and reject stale writes',async t
  assert.equal((await call(api,'POST','/api/chat/preferences',{revision:1000,values:{secret:'bad'}})).status,400);
  const conversation=new ChatStore(store.db).createConversation({}),chat=new ChatStore(store.db);chat.setProviderSession(conversation.id,{provider:'codex',sessionId:'private-session-id'},1000);
  const cleared=await call(api,'POST','/api/chat/preferences',{revision:1000,values:{sessionReuse:false}});assert.equal(cleared.status,200);assert.equal(chat.providerSession(conversation.id),null,'disabling reuse clears persisted provider session IDs immediately');
+});
+
+test('New Context clears private provider session while preserving transcript and exposes conversation ledger totals',async t=>{
+ const {api,store}=await setup(t),chat=new ChatStore(store.db),conversation=chat.createConversation({}),turn=chat.sendMessage(conversation.id,'Keep this history',1000)!;
+ chat.setProviderSession(conversation.id,{provider:'codex',model:'gpt-test',effort:'low',sessionId:'private-session-id',createdAt:900,lastTurnAt:1000,turns:1,summaryUpto:0});
+ recordUsage(store.db,`chat:${conversation.id}`,usageRecords('chat-call','codex',100,20,{input:100,output:20,source:'reported'}));
+ const detail=await call(api,'GET',`/api/conversations/${conversation.id}`);assert.equal((detail.body as any).usage.reported.input,100);assert.equal((detail.body as any).usage.reported.output,20);
+ const oldRevision=chat.contextRevision(conversation.id);const reset=await call(api,'POST',`/api/conversations/${conversation.id}/new-context`,{});assert.equal(reset.status,200);assert.equal(chat.providerSession(conversation.id),null);assert.equal(chat.detail(conversation.id)?.messages[0]?.content,'Keep this history');
+ assert.equal(chat.setProviderSession(conversation.id,{provider:'codex',model:'gpt-test',effort:'low',sessionId:'stale-session',createdAt:900,lastTurnAt:1000,turns:1,summaryUpto:0},2000,oldRevision??undefined),false,'an in-flight turn captured before reset cannot restore its session');
+ assert.equal((await call(api,'POST',`/api/conversations/${conversation.id}/new-context`,{sessionId:'attacker'})).status,400);
+ assert.equal(turn.status,'READY');
 });
 
 test('chat retry is limited to failed/interrupted turns, increments attempts and rejects stale state',async t=>{

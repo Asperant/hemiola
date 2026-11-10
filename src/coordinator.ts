@@ -244,7 +244,8 @@ export class Coordinator {
   const automaticResult=rankProviders(pool,this.quota,p=>this.state(p),auto);
   const automatic=automaticResult.ranked;
   const preferredChoice=i.pref?preferred.find(c=>c.provider===i.pref!.provider&&c.model===i.pref!.model&&(!i.pref!.effort||c.effort===i.pref!.effort)):undefined;
-  const ranked=preferredChoice?[preferredChoice,...automatic.filter(c=>!(c.provider===preferredChoice.provider&&c.model===preferredChoice.model))]:automatic;
+  if(i.sessionId&&!preferredChoice)throw new ChatUnavailable('session_not_found','The saved provider session no longer matches the selected model.');
+  const ranked=i.sessionId&&preferredChoice?[preferredChoice]:preferredChoice?[preferredChoice,...automatic.filter(c=>!(c.provider===preferredChoice.provider&&c.model===preferredChoice.model))]:automatic;
   let attempted=0,hadCapacity=false,quotaDenied=false;const failures:string[]=[];
   if(!ranked.length){const rejected=[...preferredResult.rejected,...automaticResult.rejected];const quotaDenied=rejected.some(r=>['blocked','unknown','stale','error','rate_limited'].includes(r.state));throw new ChatUnavailable(quotaDenied?'quota':'no_provider',quotaDenied?'Provider quota is currently unavailable or at its stop limit.':'No enabled provider/model is currently eligible for read-only chat.');}
   for(const choice of ranked){
@@ -271,6 +272,7 @@ export class Coordinator {
     return {...result,routed:{provider:p,model:choice.model||null,effort:choice.effort||null},callId,durationMs:Date.now()-startedAt,automaticFallback:!!i.pref&&(p!==i.pref.provider||choice.model!==i.pref.model)||attempted>0};
    }catch(e:any){
     const error=redact(String(e?.message||e)).slice(0,500);let kind=classifyError(error);const providerFailure=classifyProviderFailure(error);if(kind==='permanent'&&looksLikeAuth([error]))kind='auth';if(providerFailure==='no_subscription')kind='auth';failures.push(kind);
+    if(i.sessionId&&(!i.sessionProvider||i.sessionProvider===p)&&isChatSessionMissing(error)){const records=usageRecords(callId,p,i.prompt.length,0,e?.usage?.partial?{...e.usage,source:'reported'}:undefined);recordUsage(this.store.db,taskId,records);this.guard.finish(reservation.id,Date.now(),'failed');completed=true;throw new ChatUnavailable('session_not_found','The provider chat session is no longer available.');}
     if(e instanceof ProviderAborted&&!dispatched){this.guard.release(reservation.id,'cancelled');completed=true;throw e;}
     if(e instanceof SandboxError&&!active.pid){this.guard.release(reservation.id,'cancelled');completed=true;throw new ChatUnavailable('security_refused','Required read-only sandbox enforcement refused this provider call.');}
     const usage=usageRecords(callId,p,i.prompt.length,0,e?.usage?.partial?{...e.usage,source:'reported'}:undefined);recordUsage(this.store.db,taskId,usage);
@@ -1023,3 +1025,5 @@ export class Coordinator {
    const cp=this.store.latestCheckpoint(task.id);this.store.patch(task.id,'RECOVERING',JSON.parse(task.payload));try{if(!cp||cp.fingerprint!==this.projectFingerprint(task.cwd))this.store.event(task.id,'checkpoint_mismatch',{phase:JSON.parse(task.payload).phase??null,enforcement:'advisory',note:'the project differs from the last checkpoint (work of the interrupted run, or edits made meanwhile); the task continues on the current files'});this.requeueInterrupted(task);this.store.patch(task.id,'READY',JSON.parse(task.payload));}catch(e:any){this.store.patch(task.id,'BLOCKED',{...JSON.parse(task.payload),error:redact(e.message)});}}}
  async tick(){for(const listed of this.store.tasks().filter(t=>['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(t.status)&&t.next_at<=Date.now())){const task=this.store.get(listed.id);if(task&&['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(task.status))await this.run(task);}}
 }
+
+function isChatSessionMissing(message:string){return /(?:session|conversation)\s+(?:id\s+)?(?:not found|does not exist|has expired|is invalid)|unknown session(?: id)?|no session found/i.test(message);}

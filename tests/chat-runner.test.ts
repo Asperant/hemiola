@@ -61,11 +61,35 @@ test('a valid model action is recorded, but a chat cancellation racing with repl
 });
 
 test('session reuse stays within one conversation and one provider',async t=>{
- const invocations:Invocation[]=[];const executor:Executor=async input=>{invocations.push(input);return {text:'ok',sessionId:'session-1'};};
- const f=rig(t,{executor}),pref=f.chat.preferences();f.chat.savePreferences({graceSeconds:0,sessionReuse:true},pref.revision);await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ const invocations:Invocation[]=[];const executor:Executor=async input=>{invocations.push(input);if(input.sessionId)throw new Error('session not found');return {text:'ok',sessionId:'session-1'};};
+ const f=rig(t,{executor}),pref=f.chat.preferences();f.chat.savePreferences({graceSeconds:0,sessionReuse:true},pref.revision);assert.equal(f.chat.conversation(f.conversation.id)?.model_pref,null);await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
  try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');f.chat.sendMessage(f.conversation.id,'follow up',Date.now(),'33333333-3333-4333-8333-333333333333');await wait(()=>f.chat.detail(f.conversation.id)?.turns.length===2&&f.chat.detail(f.conversation.id)?.turns[1]?.status==='DONE');}
  finally{await runner.stop();}
- assert.equal(invocations[0]?.sessionId,undefined);assert.equal(invocations[1]?.sessionId,'session-1');
+ assert.equal(invocations[0]?.sessionId,undefined);assert.equal(invocations[1]?.sessionId,'session-1');assert.equal(invocations[2]?.sessionId,undefined,'a missing session retries exactly once without session reuse');assert.match(invocations[2]!.prompt,/Recent conversation/);assert.equal(f.store.events(`chat:${f.conversation.id}`).some((e:any)=>e.type==='chat_session_reset'),true);const renewed=f.chat.providerSession(f.conversation.id);assert.equal(renewed?.turns,1,'a full-context replay starts a fresh provider session age');assert.ok(renewed?.createdAt&&renewed.createdAt>=Date.now()-5_000);
+});
+
+test('New Context reset racing with an active turn cannot restore its stale provider session',async t=>{
+ let started=()=>{},finish:(value:any)=>void=()=>{};const onStart=new Promise<void>(resolve=>started=resolve);
+ const f=rig(t,{executor:input=>new Promise(resolve=>{started();finish=resolve;})});const prefs=f.chat.preferences();f.chat.savePreferences({sessionReuse:true},prefs.revision);await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ try{await onStart;assert.equal(f.chat.resetContext(f.conversation.id),true);finish({text:'answer',sessionId:'stale-session'});await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');}
+ finally{await runner.stop();}
+ assert.equal(f.chat.providerSession(f.conversation.id),null,'the reset revision blocks a session write from the already-running turn');
+});
+
+test('rolling summary waits for the recent-window threshold, preserves state on failure, then recovers',async t=>{
+ let summaryCalls=0;const chatPrompts:string[]=[];const executor:Executor=async input=>{if(input.prompt.startsWith('Summarize this conversation')){summaryCalls++;return {text:'A concise durable summary.'};}chatPrompts.push(input.prompt);return {text:'chat answer'};};
+ const f=rig(t,{executor});const insert=f.store.db.prepare("INSERT INTO messages(conversation_id,role,kind,content,meta,created_at) VALUES(?,'user','text',?,'{}',?)");
+ f.store.db.transaction(()=>{for(let i=0;i<40;i++)insert.run(f.conversation.id,'history '.repeat(50),i+10);})();
+ f.store.db.exec("CREATE TRIGGER reject_chat_summary BEFORE UPDATE OF summary ON conversations WHEN NEW.summary IS NOT NULL BEGIN SELECT RAISE(FAIL,'summary storage unavailable'); END;");
+ await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ try{
+  await wait(()=>f.store.events(`chat:${f.conversation.id}`).some((e:any)=>e.type==='chat_summary_failed'));
+  assert.equal(f.chat.conversation(f.conversation.id)?.summary,null);assert.equal((f.store.db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND kind='summary_marker'").get(f.conversation.id) as any).n,0);
+  f.store.db.exec('DROP TRIGGER reject_chat_summary;');f.store.db.transaction(()=>{for(let i=0;i<20;i++)insert.run(f.conversation.id,'additional history '.repeat(40),100+i);})();
+  f.chat.sendMessage(f.conversation.id,'another question',Date.now(),'44444444-4444-4444-8444-444444444444');
+  await wait(()=>summaryCalls===2&&!!f.chat.conversation(f.conversation.id)?.summary);assert.match(chatPrompts.at(-1)!,/Older messages were omitted because of the context budget, and the rolling summary could not be refreshed/);
+ }finally{await runner.stop();}
+ const detail=f.chat.detail(f.conversation.id)!;assert.equal(summaryCalls,2);assert.equal(detail.messages.filter(m=>m.kind==='summary_marker').length,1);assert.ok(detail.messages.some(m=>m.content.includes('additional history')),'source messages remain durable');
 });
 
 test('sandbox off never claims the READY turn or calls the executor',async t=>{
@@ -119,10 +143,10 @@ test('an unavailable explicit model falls back to an enabled automatic model',as
  assert.equal(reply.automaticFallback,true);assert.equal(reply.routed.provider,'codex');assert.equal(inputs.length,1);assert.ok(!['xhigh','max'].includes(inputs[0]!.effort||''));
 });
 
-test('a provider session is never passed to a different provider during automatic fallback',async t=>{
- let input:Invocation|undefined;const f=rig(t,{executor:async x=>{input=x;return {text:'ok'};}});await f.coordinator.refreshQuota();
- await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello',sessionId:'claude-session',sessionProvider:'claude'});
- assert.equal(input?.provider,'codex');assert.equal(input?.sessionId,undefined);
+test('a provider session whose selected provider/model does not match is reset before dispatch',async t=>{
+ let calls=0;const f=rig(t,{executor:async()=>{calls++;return {text:'ok'};}});await f.coordinator.refreshQuota();
+ await assert.rejects(f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'compact',pref:null,sessionId:'claude-session',sessionProvider:'claude'}),(error:any)=>error.code==='session_not_found');
+ assert.equal(calls,0,'compact prompts never run without their matching provider session');
 });
 
 test('chat has an independent slot while task capacity is full but respects the combined provider ceiling',async t=>{

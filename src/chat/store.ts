@@ -73,7 +73,7 @@ export class ChatStore{
    const turn=this.db.prepare("SELECT conversation_id,status FROM chat_turns WHERE id=? AND status=?").get(turnId,expectedStatus) as any;
    if(!turn)return false;
    if(this.db.prepare("SELECT 1 FROM chat_turns WHERE conversation_id=? AND status='RUNNING' LIMIT 1").get(turn.conversation_id))return false;
-   if(model!==undefined)this.db.prepare('UPDATE conversations SET model_pref=?,updated_at=MAX(?,updated_at+1) WHERE id=?').run(model?JSON.stringify(model):null,now,turn.conversation_id);
+   if(model!==undefined)this.db.prepare('UPDATE conversations SET model_pref=?,provider_session=NULL,updated_at=MAX(?,updated_at+1) WHERE id=?').run(model?JSON.stringify(model):null,now,turn.conversation_id);
    return this.db.prepare("UPDATE chat_turns SET status='READY',attempt=attempt+1,cancel_requested=0,instance=NULL,call_id=NULL,provider=NULL,model=NULL,effort=NULL,error_code=NULL,error=NULL,progress=NULL,started_at=NULL,finished_at=NULL WHERE id=? AND status IN ('FAILED','INTERRUPTED')").run(turnId).changes===1;
   }).immediate();
  }
@@ -96,12 +96,32 @@ export class ChatStore{
    const title=patch.title===undefined?conversation.title:patch.title.trim();
    const model=patch.modelPref===undefined?conversation.model_pref:(patch.modelPref?JSON.stringify(patch.modelPref):null);
    const archived=patch.archived===undefined?conversation.archived:(patch.archived?1:0);
-   this.db.prepare('UPDATE conversations SET title=?,model_pref=?,archived=?,updated_at=MAX(?,updated_at+1) WHERE id=?').run(title,model,archived,now,id);
+   this.db.prepare('UPDATE conversations SET title=?,model_pref=?,archived=?,provider_session=CASE WHEN model_pref IS NOT ? THEN NULL ELSE provider_session END,updated_at=MAX(?,updated_at+1) WHERE id=?').run(title,model,archived,model,now,id);
    return this.conversation(id)!;
   }).immediate();
  }
- providerSession(id:string):{provider:string;sessionId:string}|null{const row=this.db.prepare('SELECT provider_session FROM conversations WHERE id=?').get(id) as {provider_session:string|null}|undefined;const value=json(row?.provider_session);return value&&typeof value.provider==='string'&&typeof value.sessionId==='string'?value:null;}
- setProviderSession(id:string,session:{provider:string;sessionId:string}|null,now=Date.now()){this.db.prepare('UPDATE conversations SET provider_session=?,updated_at=MAX(?,updated_at+1) WHERE id=?').run(session?JSON.stringify(session):null,now,id);}
+ providerSession(id:string):{provider:string;model:string|null;effort:string|null;sessionId:string;createdAt:number;lastTurnAt:number;turns:number;summaryUpto:number}|null{const row=this.db.prepare('SELECT provider_session FROM conversations WHERE id=?').get(id) as {provider_session:string|null}|undefined;const value=json(row?.provider_session);return value&&typeof value.provider==='string'&&typeof value.sessionId==='string'&&typeof value.createdAt==='number'&&typeof value.lastTurnAt==='number'&&typeof value.turns==='number'&&typeof value.summaryUpto==='number'?value:null;}
+ contextRevision(id:string){const row=this.db.prepare('SELECT updated_at FROM conversations WHERE id=?').get(id) as {updated_at:number}|undefined;return row?.updated_at??null;}
+ setProviderSession(id:string,session:({provider:string;sessionId:string}&Partial<{model:string|null;effort:string|null;createdAt:number;lastTurnAt:number;turns:number;summaryUpto:number}>)|null,now=Date.now(),expectedRevision?:number){return this.db.prepare(`UPDATE conversations SET provider_session=?,updated_at=MAX(?,updated_at+1) WHERE id=?${expectedRevision===undefined?'':' AND updated_at=?'}`).run(...(expectedRevision===undefined?[session?JSON.stringify(session):null,now,id]:[session?JSON.stringify(session):null,now,id,expectedRevision])).changes===1;}
+ clearProviderSessionAtRevision(id:string,expectedRevision:number|null,now=Date.now()):number|null{
+  if(expectedRevision===null)return null;
+  return this.db.transaction(()=>{
+   const changed=this.db.prepare('UPDATE conversations SET provider_session=NULL,updated_at=MAX(?,updated_at+1) WHERE id=? AND updated_at=?').run(now,id,expectedRevision).changes;
+   if(!changed)return null;
+   return this.contextRevision(id);
+  }).immediate();
+ }
+ resetContext(id:string,now=Date.now()){return this.db.prepare('UPDATE conversations SET provider_session=NULL,updated_at=MAX(?,updated_at+1) WHERE id=?').run(now,id).changes===1;}
+ saveSummary(id:string,summary:string,upto:number,now=Date.now()){
+  return this.db.transaction(()=>{
+   const changed=this.db.prepare('UPDATE conversations SET summary=?,summary_upto=?,updated_at=MAX(?,updated_at+1) WHERE id=? AND COALESCE(summary_upto,0)<=?').run(summary,upto,now,id,upto).changes;
+   if(!changed)return false;
+   this.db.prepare("DELETE FROM messages WHERE conversation_id=? AND kind='summary_marker'").run(id);
+   this.db.prepare("INSERT INTO messages(conversation_id,role,kind,content,meta,created_at) VALUES(?,'assistant','summary_marker',?,?,?)").run(id,summary,JSON.stringify({summaryUpto:upto}),now);
+   this.db.prepare('UPDATE conversations SET provider_session=NULL WHERE id=?').run(id);
+   return true;
+  }).immediate();
+ }
  deleteConversation(id:string){return this.db.prepare('DELETE FROM conversations WHERE id=?').run(id).changes===1;}
  preferences(){const r=this.db.prepare('SELECT payload,updated_at FROM chat_preferences WHERE id=1').get() as {payload:string;updated_at:number}|undefined;return r?{values:json(r.payload)??{},updatedAt:r.updated_at,revision:r.updated_at}: {values:{},updatedAt:0,revision:0};}
  savePreferences(values:Record<string,unknown>,revision:number,now=Date.now()){
@@ -109,7 +129,7 @@ export class ChatStore{
    const current=this.preferences();if(current.revision!==revision)return null;
    const next=Math.max(now,revision+1);
    this.db.prepare('INSERT INTO chat_preferences(id,payload,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at').run(JSON.stringify(values),next);
-   if(values.sessionReuse===false)this.db.prepare('UPDATE conversations SET provider_session=NULL,updated_at=MAX(?,updated_at+1) WHERE provider_session IS NOT NULL').run(next);
+   if(values.sessionReuse===false||Object.prototype.hasOwnProperty.call(values,'defaultModel')&&JSON.stringify(current.values.defaultModel??null)!==JSON.stringify(values.defaultModel??null))this.db.prepare('UPDATE conversations SET provider_session=NULL,updated_at=MAX(?,updated_at+1) WHERE provider_session IS NOT NULL').run(next);
    return {values,updatedAt:next,revision:next};
   }).immediate();
  }

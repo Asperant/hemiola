@@ -4,6 +4,7 @@ import type {Store} from '../queue/task-store.js';
 import {ChatStore,type ChatModel} from '../chat/store.js';
 import {cancelChatAction,confirmChatAction,dismissChatAction,revertChatAction} from '../chat/action-service.js';
 import {ControlError} from './control.js';
+import {usageTotals} from '../quota/usage-ledger.js';
 
 const ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const object=(v:any):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -55,12 +56,14 @@ export function createChatApi(deps:{store:Store;now?:()=>number;modelEnabled?:(m
    const saved=data.savePreferences(values,b.revision,now());if(!saved)throw new ControlError('Sohbet tercihleri başka bir ekranda değişti; yenileyip tekrar deneyin.',409,'settings_conflict');
    return {status:200,body:saved};
   }
+  const newContextMatch=/^\/api\/conversations\/([^/]+)\/new-context$/.exec(path);
+  if(method==='POST'&&newContextMatch){const id=decodeId(newContextMatch[1]!);const b=await readBody();if(!object(b)||Object.keys(b).length)throw new ControlError('Yeni bağlam isteği geçersiz.',400);if(!data.resetContext(id,now()))throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:{reset:true}};}
   const pathMatch=/^\/api\/conversations\/([^/]+)$/.exec(path);
   if(pathMatch){const id=decodeId(pathMatch[1]!);
    if(method==='GET'){
     const before=sp.has('before')?Number(sp.get('before')):undefined;
     if(before!==undefined&&(!Number.isSafeInteger(before)||before<1))throw new ControlError('Sayfalama imleci geçersiz.',400);
-    const result=data.detail(id,before,bounded(sp.get('limit'),50,100));if(!result)throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:result};
+    const result=data.detail(id,before,bounded(sp.get('limit'),50,100));if(!result)throw new ControlError('Sohbet bulunamadı.',404);return {status:200,body:{...result,usage:usageTotals(deps.store.db,{taskId:`chat:${id}`})}};
    }
    if(method==='POST'){
     const b=await readBody();if(!object(b)||!strict(b,['title','modelPref','archived','revision'])||!Object.keys(b).length)throw new ControlError('Sohbet güncellemesi geçersiz.',400);
