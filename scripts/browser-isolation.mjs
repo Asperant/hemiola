@@ -8,9 +8,10 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const scopeName=()=>`orchestrator-browser-${process.pid}-${randomUUID().slice(0,8)}.scope`;
 const PID_STOP_RATIO=0.75;
 // pids.current counts THREADS, not only processes. Measured with Google Chrome 155 headless: ~13 threads per Chrome process
-// (smoke: 14 processes / 122 tasks; full suite: 16 processes / 153 tasks, 551 MiB). TasksMax therefore bounds thread growth;
-// a runaway is detected earlier and more precisely by the process-count stop (observed peak 16; stop at 48).
-export const BROWSER_TASKS_MAX=256;
+// (smoke: 14 processes / 122 tasks; four full-suite runs peaked at 153, 159, 177 and 177+ tasks with 16-17 processes and <700 MiB).
+// TasksMax therefore bounds thread growth with headroom; a runaway is detected earlier and more precisely by the process-count
+// stop (observed peak 17; stop at 48). Memory (2 GiB), swap (512 MiB) and CPU affinity remain the hard resource limits.
+export const BROWSER_TASKS_MAX=384;
 export const BROWSER_PROCESS_STOP=48;
 function allowedCpus(){
  const line=readFileSync('/proc/self/status','utf8').match(/^Cpus_allowed_list:\s*(.+)$/m)?.[1];
