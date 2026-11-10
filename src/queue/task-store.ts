@@ -5,7 +5,7 @@ import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {redact} from '../security.js';
 export type Task={id:string;prompt:string;cwd:string;status:string;priority:number;parent_task:string|null;payload:string;next_at:number;created_at:number;updated_at:number};
-export const SCHEMA_VERSION=13;
+export const SCHEMA_VERSION=14;
 export class Store {
  db:Database.Database;
  constructor(file:string){mkdirSync(dirname(file),{recursive:true,mode:0o700});this.db=new Database(file);chmodSync(file,0o600);this.db.pragma('journal_mode = WAL');this.db.pragma('busy_timeout = 5000');this.db.pragma('foreign_keys = ON');
@@ -60,6 +60,7 @@ export class Store {
   *  7 task_defaults : validated defaults for new tasks submitted from the local panel.
   *  8 settings_revision : optimistic concurrency token for operator-editable settings.
   *  9 provider_preferences : local per-provider enablement, which can only further restrict config policy.
+  * 14 conversations.title_customized : distinguishes an explicit user title from the default for safe automatic first-message titles.
   */
  private versioned(){
   const record=this.db.prepare('INSERT OR IGNORE INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)');
@@ -117,6 +118,7 @@ export class Store {
     CREATE TABLE IF NOT EXISTS chat_preferences(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL,updated_at INTEGER NOT NULL);`);
    record.run(12,'chat',Date.now());
    this.addColumn('attachments','delete_pending','INTEGER NOT NULL DEFAULT 0 CHECK(delete_pending IN (0,1))');record.run(13,'attachments.delete_pending',Date.now());
+   this.addColumn('conversations','title_customized','INTEGER NOT NULL DEFAULT 0 CHECK(title_customized IN (0,1))');record.run(14,'conversations.title_customized',Date.now());
    const cur=Number(this.db.pragma('user_version',{simple:true}));if(cur<SCHEMA_VERSION)this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
   }).immediate();// serialised: the worker and the panel may open (and migrate) the same database at the same moment
  }

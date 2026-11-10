@@ -8,10 +8,9 @@ import {RETRY_REASON,stopInfo} from '../core/i18n.js';
 import {shortId,firstLine} from '../core/format.js';
 
 const QUEUED=['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'];const EXEC=['RUNNING','RECOVERING'];
-/** Buttons a task offers right now: [{id,label,tone,enabled,reason}]. Phones only get the safe pause. */
+/** Buttons a task offers right now: [{id,label,tone,enabled,reason}]. Task controls remain available on phones with the same server state checks and confirmations. */
 export function taskActionList(task,width=window.innerWidth){
   const allow=actionsAllowed(width);const out=[];const s=task.status;const pc=task.pendingControl;
-  // Phones are monitoring-first: only the safe pause is offered; cancel / retry / resume are not even rendered (desktop only).
   if([...QUEUED,...EXEC].includes(s)&&!pc)out.push({id:'pause',label:'Duraklat',enabled:allow.pause});
   if(!allow.cancel)return out;
   if(s==='PAUSED')out.push({id:'resume',label:'Devam ettir',tone:'primary',enabled:allow.resume});

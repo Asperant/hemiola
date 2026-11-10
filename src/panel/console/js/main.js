@@ -14,7 +14,7 @@ import {runTaskAction} from './ui/actions.js';
 import {toast} from './ui/toast.js';
 import {icon} from './ui/icons.js';
 import {installDagInteractions,fitNewDags} from './ui/dag.js';
-import {loadDrawer,renderRunDrawer,renderEventDrawer,renderProviderDrawer,renderNodeDrawer,renderAttentionDrawer} from './views/drawers.js';
+import {loadDrawer,renderRunDrawer,renderTaskDrawer,renderEventDrawer,renderProviderDrawer,renderNodeDrawer,renderAttentionDrawer} from './views/drawers.js';
 import overview from './views/overview.js';
 import {tasksList,taskDetail} from './views/tasks.js';
 import runs from './views/runs.js';
@@ -78,6 +78,7 @@ async function syncDrawer(force){
     if(spec.kind==='attention')out=renderAttentionDrawer(state.attention.items);
     else if(!data||!data.ok)out={title:'Ayrıntı',body:errBox(data&&data.error||'Yüklenemedi',false),actions:[]};
     else if(spec.kind==='run')out=renderRunDrawer(data.data);
+    else if(spec.kind==='task')out=renderTaskDrawer(data.data);
     else if(spec.kind==='event')out=renderEventDrawer(data.data);
     else if(spec.kind==='provider')out=renderProviderDrawer(data.data);
     else if(spec.kind==='node'){const t=page.model&&page.model.task&&page.model.task.ok?page.model.task.data:null;const node=t&&(page.model.nodes||[]).find(n=>n.key===spec.key);

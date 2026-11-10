@@ -127,5 +127,5 @@ export function windowsByProvider(rows){const m={};for(const r of rows||[])(m[r.
 export const quotaTone=r=>r.state==='unknown'?'unk':r.state==='stale'?'warn':r.remaining==null?'unk':r.remaining<=5?'bad':r.remaining<=20?'warn':'ok';
 // ---- attention ----
 export function visibleAttention(items,dismissed){const shown=items.filter(i=>!dismissed.has(i.id));return {shown,hidden:items.length-shown.length};}
-/** Which write actions a viewport may offer (phones: only the safe pause; everything else is desktop). */
-export function actionsAllowed(width){return width<768?{pause:true,resume:false,cancel:false,retry:false,newTask:false,settings:false}:{pause:true,resume:true,cancel:true,retry:true,newTask:true,settings:width>=1280};}
+/** Task controls work on every viewport; new task and scheduler writes retain their desktop gates. */
+export function actionsAllowed(width){return width<768?{pause:true,resume:true,cancel:true,retry:true,newTask:false,settings:false}:{pause:true,resume:true,cancel:true,retry:true,newTask:true,settings:width>=1280};}

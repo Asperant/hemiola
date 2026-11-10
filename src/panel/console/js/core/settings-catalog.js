@@ -11,7 +11,7 @@ export const CATALOG=[
  E('providerConcurrency','scheduler','Sağlayıcı başına eşzamanlı çağrı','Her sağlayıcıya aynı anda yapılacak varsayılan çağrı sayısı.','Sağlayıcı şeridinin sınırı; adaptif öğrenme bunu aşağı çekebilir.','file','int','providerConcurrency: 1–8'),
  E('chatConcurrency','scheduler','Sohbet eşzamanlılığı','Aynı anda çalışabilecek salt okunur sohbet yanıtı sayısı.','Görev slotlarından ayrıdır; sağlayıcı başına birleşik tavanı aşamaz.','file','int','chatConcurrency: 1–2'),
  E('chatTimeoutMs','providers','Sohbet zaman aşımı','Tek bir sohbet yanıtı için süre sınırı.','Süre aşımında sağlayıcı çağrısı durdurulur.','file','ms','chatTimeoutMs: 10–300 saniye'),
- E('chatAttachmentMaxBytes','safety','Sohbet eki boyut sınırı','Bir dosya ekinin kabul edilebilecek azami boyutu.','Büyük dosyalar sohbete eklenemez.','file','bytes','chatAttachmentMaxBytes: 1 KB–10 MB'),
+ E('chatAttachmentMaxBytes','safety','Sohbet eki boyut sınırı','Kullanıcı tercihi üst sınır koyar; sistem metin/PDF eklerini 2 MB, görselleri 10 MB ile ayrıca sınırlar.','Etkin sınır, sistem ve kullanıcı tercihlerinden düşük olanıdır.','file','bytes','1 KB–10 MB kullanıcı üst sınırı; metin/PDF 2 MB, görsel 10 MB'),
  E('minFreeMemoryMb','scheduler','Bellek rezervi','Yeni görevler için sistemde boş kalması gereken bellek.','Bellek bu düzeyin altındaysa yeni ajan başlamaz.','file','mb','minFreeMemoryMb'),
  E('agentMemoryMb','scheduler','Ajan başına RAM tahmini','Kapasite hesabında her ajan için ayrılan bellek.','RAM sınırlı kapasiteyi doğrudan etkiler.','file','mb','agentMemoryMb'),
  E('maxCpuRatio','scheduler','CPU tavanı','CPU kullanımı bu orana ulaşınca yeni ajan başlatılmaz.','Yüksek CPU’da kapasite düşer.','file','ratio','maxCpuRatio: 0.01–1'),

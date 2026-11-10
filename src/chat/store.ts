@@ -1,19 +1,21 @@
 import type Database from 'better-sqlite3';
 import {randomUUID} from 'node:crypto';
+import {redact} from '../security.js';
 
 export type ChatModel={provider:string;model:string;effort?:string|null};
-export type Conversation={id:string;project_root:string|null;title:string;model_pref:string|null;summary:string|null;summary_upto:number|null;archived:number;created_at:number;updated_at:number};
+export type Conversation={id:string;project_root:string|null;title:string;title_customized:number;model_pref:string|null;summary:string|null;summary_upto:number|null;archived:number;created_at:number;updated_at:number};
 const json=(value:string|null|undefined)=>{if(!value)return null;try{return JSON.parse(value);}catch{return null;}};
+const autoTitle=(content:string)=>{const cleaned=redact(content).replace(/\s+/gu,' ').trim();const points=[...cleaned];if(points.length<=60)return cleaned;return points.slice(0,59).join('').trimEnd()+'…';};
 
 /** Persistent chat records. This store never invokes a provider or creates a task. */
 export class ChatStore{
  constructor(private db:Database.Database){}
  createConversation(input:{projectRoot?:string|null;title?:string;modelPref?:ChatModel|null},now=Date.now()){
-  const id=randomUUID(),title=input.title?.trim()||'Yeni sohbet';
-  this.db.prepare('INSERT INTO conversations(id,project_root,title,model_pref,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(id,input.projectRoot??null,title,input.modelPref?JSON.stringify(input.modelPref):null,now,now);
+  const id=randomUUID(),title=input.title?.trim()||'Yeni sohbet',customized=!!input.title?.trim();
+  this.db.prepare('INSERT INTO conversations(id,project_root,title,title_customized,model_pref,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(id,input.projectRoot??null,title,customized?1:0,input.modelPref?JSON.stringify(input.modelPref):null,now,now);
   return this.conversation(id)!;
  }
- conversation(id:string){return this.db.prepare('SELECT id,project_root,title,model_pref,summary,summary_upto,archived,created_at,updated_at FROM conversations WHERE id=?').get(id) as Conversation|undefined;}
+ conversation(id:string){return this.db.prepare('SELECT id,project_root,title,title_customized,model_pref,summary,summary_upto,archived,created_at,updated_at FROM conversations WHERE id=?').get(id) as Conversation|undefined;}
  list(input:{projectRoot?:string|null;query?:string;archived?:boolean;before?:number;limit?:number}={}){
   const limit=Math.max(1,Math.min(100,Math.trunc(input.limit??50))),before=input.before;
   const clauses:string[]=[],params:unknown[]=[];
@@ -26,7 +28,7 @@ export class ChatStore{
    params.push('%'+query.replace(/[%_\\]/g,m=>'\\'+m)+'%');if(terms)params.push(terms);
   }
   params.push(limit);
-  return this.db.prepare(`SELECT c.id,c.project_root,c.title,c.model_pref,c.summary,c.summary_upto,c.archived,c.created_at,c.updated_at,(SELECT m.content FROM messages m WHERE m.conversation_id=c.id AND m.role='user' AND m.kind='text' ORDER BY m.id DESC LIMIT 1) last_message FROM conversations c WHERE ${clauses.join(' AND ')} ORDER BY c.updated_at DESC,c.id DESC LIMIT ?`).all(...params);
+  return this.db.prepare(`SELECT c.id,c.project_root,c.title,c.title_customized,c.model_pref,c.summary,c.summary_upto,c.archived,c.created_at,c.updated_at,(SELECT m.content FROM messages m WHERE m.conversation_id=c.id AND m.role='user' AND m.kind='text' ORDER BY m.id DESC LIMIT 1) last_message FROM conversations c WHERE ${clauses.join(' AND ')} ORDER BY c.updated_at DESC,c.id DESC LIMIT ?`).all(...params);
  }
  detail(id:string,before?:number,limit=50){
   const conversation=this.conversation(id);if(!conversation)return null;
@@ -39,15 +41,17 @@ export class ChatStore{
  }
  sendMessage(conversationId:string,content:string,now=Date.now(),id=randomUUID(),attachmentIds:string[]=[],unverifiedImageModel:ChatModel|null=null){
   return this.db.transaction(()=>{
-   if(!this.conversation(conversationId))return null;
+   const conversation=this.conversation(conversationId);if(!conversation)return null;
    if(attachmentIds.length>10||new Set(attachmentIds).size!==attachmentIds.length)return {attachmentConflict:true};
    const prior=this.db.prepare('SELECT id,conversation_id,user_message_id,status FROM chat_turns WHERE id=?').get(id) as any;
    if(prior)return prior.conversation_id===conversationId?{turnId:id,messageId:prior.user_message_id,status:prior.status,duplicate:true}:{conflict:true};
    const messageMeta=unverifiedImageModel?JSON.stringify({unverifiedImageModel}):'{}';
    const message=this.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,?,'user','text',?,?,?)").run(conversationId,id,content,messageMeta,now);
+   const firstUserMessage=!this.db.prepare("SELECT 1 FROM messages WHERE conversation_id=? AND role='user' AND id<>? LIMIT 1").get(conversationId,Number(message.lastInsertRowid));
    this.db.prepare("INSERT INTO chat_turns(id,conversation_id,user_message_id,status,created_at) VALUES(?,?,?,'READY',?)").run(id,conversationId,Number(message.lastInsertRowid),now);
    if(attachmentIds.length){const rows=this.db.prepare(`SELECT id FROM attachments WHERE conversation_id=? AND message_id IS NULL AND delete_pending=0 AND id IN (${attachmentIds.map(()=>'?').join(',')})`).all(conversationId,...attachmentIds) as {id:string}[];if(rows.length!==attachmentIds.length)throw new Error('attachment_binding_conflict');this.db.prepare(`UPDATE attachments SET message_id=? WHERE conversation_id=? AND message_id IS NULL AND delete_pending=0 AND id IN (${attachmentIds.map(()=>'?').join(',')})`).run(Number(message.lastInsertRowid),conversationId,...attachmentIds);}
-   this.db.prepare('UPDATE conversations SET updated_at=MAX(?,updated_at+1) WHERE id=?').run(now,conversationId);
+   const title=firstUserMessage&&conversation.title_customized===0&&conversation.title==='Yeni sohbet'?autoTitle(content):null;
+   this.db.prepare('UPDATE conversations SET title=COALESCE(?,title),updated_at=MAX(?,updated_at+1) WHERE id=?').run(title||null,now,conversationId);
    return {turnId:id,messageId:Number(message.lastInsertRowid),status:'READY',duplicate:false};
   }).immediate();
  }
@@ -100,7 +104,7 @@ export class ChatStore{
    const title=patch.title===undefined?conversation.title:patch.title.trim();
    const model=patch.modelPref===undefined?conversation.model_pref:(patch.modelPref?JSON.stringify(patch.modelPref):null);
    const archived=patch.archived===undefined?conversation.archived:(patch.archived?1:0);
-   this.db.prepare('UPDATE conversations SET title=?,model_pref=?,archived=?,provider_session=CASE WHEN model_pref IS NOT ? THEN NULL ELSE provider_session END,updated_at=MAX(?,updated_at+1) WHERE id=?').run(title,model,archived,model,now,id);
+   this.db.prepare('UPDATE conversations SET title=?,title_customized=CASE WHEN ? THEN 1 ELSE title_customized END,model_pref=?,archived=?,provider_session=CASE WHEN model_pref IS NOT ? THEN NULL ELSE provider_session END,updated_at=MAX(?,updated_at+1) WHERE id=?').run(title,patch.title!==undefined?1:0,model,archived,model,now,id);
    return this.conversation(id)!;
   }).immediate();
  }
@@ -127,7 +131,7 @@ export class ChatStore{
   }).immediate();
  }
  deleteConversation(id:string){return this.db.prepare('DELETE FROM conversations WHERE id=?').run(id).changes===1;}
- preferences(){const r=this.db.prepare('SELECT payload,updated_at FROM chat_preferences WHERE id=1').get() as {payload:string;updated_at:number}|undefined;return r?{values:json(r.payload)??{},updatedAt:r.updated_at,revision:r.updated_at}: {values:{},updatedAt:0,revision:0};}
+ preferences(){const r=this.db.prepare('SELECT payload,updated_at FROM chat_preferences WHERE id=1').get() as {payload:string;updated_at:number}|undefined;if(!r)return {values:{},updatedAt:0,revision:0};const values=json(r.payload)??{};if(values.graceMs===undefined&&Number.isInteger(values.graceSeconds)&&values.graceSeconds>=1&&values.graceSeconds<=30)values.graceMs=values.graceSeconds*1000;delete values.graceSeconds;return {values,updatedAt:r.updated_at,revision:r.updated_at};}
  savePreferences(values:Record<string,unknown>,revision:number,now=Date.now()){
   return this.db.transaction(()=>{
    const current=this.preferences();if(current.revision!==revision)return null;

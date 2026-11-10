@@ -11,6 +11,7 @@ import {dismissed} from '../core/store.js';
 
 export async function loadDrawer(kind,key,route){
   if(kind==='run')return settle(get('/api/runs/'+encodeURIComponent(key)));
+  if(kind==='task'&&/^[0-9a-f-]{36}$/i.test(key))return settle(Promise.all([get('/api/tasks/'+encodeURIComponent(key)),get('/api/tasks/'+encodeURIComponent(key)+'/live'),get('/api/tasks/'+encodeURIComponent(key)+'/diff')]).then(([task,live,diff])=>({task,live,diff})));
   if(kind==='event')return settle(get('/api/events/'+encodeURIComponent(key)));
   if(kind==='provider')return settle(Promise.all([get('/api/providers/'+encodeURIComponent(key)),get('/api/quota')]).then(([p,q])=>({p,quota:q})));
   if(kind==='node'&&route.route==='tasks'&&route.id)return settle(get('/api/runs'+qs({task:route.id,limit:100})));
@@ -61,6 +62,19 @@ export function renderProviderDrawer({p,quota}){
     kv([['Eşzamanlılık',`${p.capacity.active??0} aktif · sınır ${p.capacity.limit??'—'} · tavan ${p.capacity.ceiling??'—'}`],['Cooldown',p.cooldown?h('span',null,'bekleme ',fmtUntilSafe(p.cooldown.until)):'yok'],['Son başarılı çağrı',p.lastSuccessAt?fmtAgo(p.lastSuccessAt):'kayıt yok'],['Son hata',p.lastError||'yok'],['Oturum',p.auth.state==='auth_required'?'Oturum gerekli':'Doğrulanmıyor (yalnız yetki hatası gözlenirse bildirilir)']]),
     w.length?section('Kota',h('div',{class:'stack'},w.map(r=>quotaBar(r)))):h('div',{class:'muted'},'Kota verisi yok — bilinmiyor.')),
     actions:[btn('Tam ayrıntı',{href:link({route:'providers',id:p.provider}),ic:'external',cls:'sm primary'})]};
+}
+export function renderTaskDrawer({task:taskResult,live:liveResult,diff:diffResult}){
+  if(!taskResult?.ok)return {title:'Görev ayrıntısı',body:errBox(taskResult?.error||'Görev alınamadı.',false),actions:[]};
+  const task=taskResult.data,live=liveResult?.ok?liveResult.data:null,diff=diffResult?.ok?diffResult.data:null;
+  const files=task.files?.files||diff?.files||[];
+  const phase=({planning:'Planlama',execution:'Uygulama',verification:'Doğrulama',final:'Sonuç'})[task.phase]||task.phase||'—';
+  return {title:'Görev ayrıntısı',badge:statusBadge(task.status),body:h('div',{class:'stack',style:{gap:'12px'}},
+    h('p',{class:'wrap-any'},task.prompt||'Görev istemi bulunamadı.'),
+    kv([['Durum',task.status||'—'],['Aşama',phase],['İlerleme',`${typeof task.progress==='number'?task.progress:live?.progress??0}%`],['Güncel durum',live?.phase||task.waitReason||task.blocked?.reason||'Ek açıklama yok'],['Görev kimliği',mono(shortId(task.id))]]),
+    files.length?section(`Değişen dosyalar (${files.length})`,h('ul',{style:{margin:0,paddingLeft:'18px'}},files.slice(0,20).map(file=>h('li',{class:'wrap-any'},mono(typeof file==='string'?file:file.path||'Bilinmeyen yol'))))):null,
+    diff?.note?section('Diff durumu',h('p',{class:'muted'},diff.note)):null,
+    ['BLOCKED','FAILED'].includes(task.status)?h('p',{class:'chat-warning',role:'status'},'Kurtarma seçenekleri tam görev ekranında bulunur.'):null),
+    actions:[btn('Tam görev ekranını aç',{href:link({route:'tasks',id:task.id}),ic:'external',cls:'sm primary'})]};
 }
 const fmtUntilSafe=t=>t?new Date(t).toLocaleTimeString('tr-TR'):'—';
 export function renderNodeDrawer(node,runs,task,nodes){

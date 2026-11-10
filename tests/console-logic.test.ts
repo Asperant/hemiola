@@ -164,11 +164,15 @@ test('Gantt layout: lanes by node, peak concurrency, live bars end at now, unpla
 
 test('protection badge data, list protection summary, saved views, mobile gating, quota tone',async()=>{
  const L=await load('core/logic.js');const I=await load('core/i18n.js');
+ const {taskActionList}=await load('ui/actions.js');
  assert.equal(L.listProtection({calls:0,sandbox:0,containmentOnly:0}),null);assert.equal(L.listProtection({calls:6,sandbox:6,containmentOnly:0}).level,'sandbox_proven');assert.equal(L.listProtection({calls:6,sandbox:2,containmentOnly:1}).level,'mixed');assert.equal(L.listProtection({calls:3,sandbox:0,containmentOnly:3}).level,'containment_only');assert.equal(L.listProtection({calls:3,sandbox:0,containmentOnly:0}).level,'unknown');
  for(const k of ['sandbox_proven','containment_only','unprotected','unknown','not_run','mixed']){const p=I.protection(k);assert.ok(p.label&&p.short&&p.explain&&p.icon&&p.tone,k);}
  assert.equal(I.protection('unknown').tone,'unk','unknown protection is not rendered as unprotected');
  assert.deepEqual(L.savedViewParams('blocked'),{statuses:'BLOCKED'});assert.equal(L.savedViewParams('today',new Date('2026-10-23T15:00:00').getTime()).since,new Date('2026-10-23T00:00:00').getTime());assert.deepEqual(L.savedViewParams('all'),{});
- assert.deepEqual(L.actionsAllowed(390),{pause:true,resume:false,cancel:false,retry:false,newTask:false,settings:false},'phones: only the safe pause');
+ assert.deepEqual(L.actionsAllowed(390),{pause:true,resume:true,cancel:true,retry:true,newTask:false,settings:false},'phones: task controls are available; task creation and scheduler writes remain gated');
+ assert.deepEqual(taskActionList({id:'running',status:'RUNNING',pendingControl:null},390).map((x:any)=>x.id),['pause','cancel']);
+ assert.deepEqual(taskActionList({id:'paused',status:'PAUSED',pendingControl:null},390).map((x:any)=>x.id),['resume','cancel']);
+ assert.equal(taskActionList({id:'failed',status:'FAILED',pendingControl:null,retry:{allowed:true,reasons:[],requires:[],level:'safe'}},390).find((x:any)=>x.id==='retry')?.enabled,true);
  assert.equal(L.actionsAllowed(1000).settings,false);assert.equal(L.actionsAllowed(1440).settings,true);assert.equal(L.actionsAllowed(1000).cancel,true);
  assert.equal(L.quotaTone({state:'unknown',remaining:null}),'unk');assert.equal(L.quotaTone({state:'fresh',remaining:3}),'bad');assert.equal(L.quotaTone({state:'stale',remaining:80}),'warn');assert.equal(L.quotaTone({state:'fresh',remaining:50}),'ok');
  const dis=new Set(['b']);assert.deepEqual(L.visibleAttention([{id:'a'},{id:'b'}],dis),{shown:[{id:'a'}],hidden:1});
