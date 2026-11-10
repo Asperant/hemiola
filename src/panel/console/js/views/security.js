@@ -12,14 +12,14 @@ const LABEL={git_readonly:['.git ve iç içe .git salt-okunur','Ajan commit yapa
 const LIMIT={network_shared:['Ağ izole değil','Sağlayıcıların API’ye ulaşabilmesi için ağ paylaşımlıdır; bağlanan bir kimlik bilgisi ağ üzerinden dışarı gönderilebilir.'],credentials_readable_by_agent:['Bağlı kimlik bilgisi ajan tarafından okunabilir','Sandbox bunu değiştirmez; yalnızca o sağlayıcıya ait dizin bağlanır.'],scope_inside_task_dir_is_detection_only:['Görev klasörü içindeki kapsam ihlali önlenmez, TESPİT edilir','Kapsam kontrolü olay sonrası yapılır (Dosyalar & Git sekmesi).'],provider_compat_per_provider:['Sağlayıcı uyumluluğu sağlayıcıya göre değişir','Sandbox kurulamazsa çağrı çalıştırılmaz (korumasız çalışmaz).']};
 const stat=(tone,text,ic)=>toneBadge(tone,text,ic);
 export default {
-  title:()=>'Security',crumbs:()=>[{label:'Security'}],live:true,
+  title:()=>'Güvenlik',crumbs:()=>[{label:'Güvenlik'}],live:true,
   skeleton:()=>h('div',null,section('Güvenlik duruşu',skeleton(6)),section('Koruma kapsamı',skeleton(3))),
   async load(){return {sec:await settle(get('/api/security'))};},
   render(m,route,ctx){
     if(!m.sec.ok)return section('Güvenlik',errBox(m.sec.error));
     const s=m.sec.data;const p=s.posture;const now=ctx.serverNow();
     return h('div',{class:'stack',style:{gap:'var(--gap)'}},
-      h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Security'),h('div',{class:'sub'},'Ajanlar korunuyor mu? Kanıt: ayarlar, sandbox probe sonucu ve gerçek çağrıların olay kayıtları. Bu sürümde güvenlik ayarları arayüzden değiştirilemez.'))),
+      h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Güvenlik'),h('div',{class:'sub'},'Ajanlar korunuyor mu? Kanıt: ayarlar, sandbox probe sonucu ve gerçek çağrıların olay kayıtları. Bu sürümde güvenlik ayarları arayüzden değiştirilemez.'))),
       s.source!=='worker'?h('div',{class:'band warn',role:'status'},icon('alert',{cls:'ic'}),h('div',null,h('h2',null,'Worker etkin ayarlarını bildirmiyor'),h('div',null,'Aşağıdaki ayarlar panelin okuduğu yapılandırma dosyasından geliyor; çalışan worker farklı olabilir. Probe sonuçları bilinmiyor.')),h('span')):null,
       s.drift.length?h('div',{class:'band warn',role:'status'},icon('clock',{cls:'ic'}),h('div',null,h('h2',null,'Dosyadaki güvenlik ayarı çalışan worker’dan farklı'),h('div',null,'Yeniden başlatma bekleyen ayar: '+s.drift.join(', '))),h('span')):null,
       posture(p,s),coverage(s,route),

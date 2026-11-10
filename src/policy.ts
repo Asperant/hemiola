@@ -55,10 +55,29 @@ export type TaskPolicy=z.infer<typeof taskPolicySchema>;
 export const DEFAULT_POLICY:TaskPolicy=taskPolicySchema.parse({});
 
 /** Validates a user-supplied policy (CLI / API). `undefined`/`null` = defaults. Unknown keys are rejected (a typo must not silently lose a limit). */
-export function parseTaskPolicy(raw:unknown):{ok:true;policy:TaskPolicy}|{ok:false;errors:string[]}{
+
+const FIELD_LABEL:Record<string,string>={agentSelectionMode:'Ajan seçimi',maxActiveAgents:'Eşzamanlı ajan üst sınırı',desiredAgents:'İstenen ajan sayısı',maxParallelWriters:'Eşzamanlı yazıcı üst sınırı',allowedProviders:'İzinli sağlayıcılar',workBreakdownMode:'İş bölümü',preferredNodeFiles:'Düğüm başına dosya',maxNodeMinutes:'Düğüm başına en çok dakika',maxNodes:'En çok düğüm',budget:'Bütçe','budget.calls':'Çağrı bütçesi','budget.durationMs':'Süre bütçesi','budget.tokens':'Token bütçesi','budget.retries':'Yeniden deneme','budget.resumes':'Devam sayısı',priority:'Öncelik'};
+/** User-facing (Turkish) text for one policy validation issue; never the raw library message. */
+export function issueText(raw:unknown):string{
+ const i=raw as {path:PropertyKey[];code:string;message:string;origin?:string;minimum?:unknown;maximum?:unknown;expected?:string};
+ const key=i.path.map(String).join('.');const label=FIELD_LABEL[key]??FIELD_LABEL[String(i.path.at(-1)??'')]??(key||'Politika');
+ const num=(v:unknown)=>typeof v==='number'||typeof v==='bigint'?Number(v).toLocaleString('tr-TR'):String(v);
+ let why:string;
+ if(i.code==='too_small')why=i.origin==='array'?`en az ${num(i.minimum)} öğe seçilmeli`:`en az ${num(i.minimum)} olmalı`;
+ else if(i.code==='too_big')why=i.origin==='array'?`en çok ${num(i.maximum)} öğe olabilir`:`en çok ${num(i.maximum)} olabilir`;
+ else if(i.code==='invalid_type')why=i.expected==='number'||i.expected==='int'?'geçerli bir sayı olmalı':'geçerli bir değer olmalı';
+ else if(i.code==='invalid_value')why='izin verilen seçeneklerden biri olmalı';
+ else if(i.code==='unrecognized_keys')why='tanınmayan alan';
+ else if(/duplicate/.test(i.message))why='aynı öğe birden fazla seçilmiş';
+ else if(/requires (agentSelectionMode|workBreakdownMode)/.test(i.message))why='yalnızca "Elle" seçiliyken kullanılabilir';
+ else if(/exceeds/.test(i.message))why='üst sınırı aşıyor';
+ else why='geçerli değil';
+ return `${label}: ${why}`.slice(0,200);
+}
+export function parseTaskPolicy(raw:unknown):{ok:true;policy:TaskPolicy}|{ok:false;errors:string[];messages:string[]}{
  if(raw===undefined||raw===null)return {ok:true,policy:DEFAULT_POLICY};
  const r=taskPolicySchema.safeParse(raw);
- return r.success?{ok:true,policy:r.data}:{ok:false,errors:r.error.issues.slice(0,8).map(i=>`${i.path.join('.')||'(policy)'}: ${i.message}`.slice(0,200))};
+ return r.success?{ok:true,policy:r.data}:{ok:false,errors:r.error.issues.slice(0,8).map(i=>`${i.path.join('.')||'(policy)'}: ${i.message}`.slice(0,200)),messages:r.error.issues.slice(0,8).map(issueText)};
 }
 
 /** Apply persisted task defaults as ceilings/restrictions over a task's requested policy. */

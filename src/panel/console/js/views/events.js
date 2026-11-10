@@ -10,7 +10,7 @@ const CATS=Object.keys(EVENT_CATEGORY);
 const WIN={'1h':3600e3,'24h':86400e3,'7d':7*86400e3};
 const params=(route)=>{const q=route.query;const now=Date.now();return {v:2,facets:1,limit:60,category:q.category,severity:q.severity,type:q.type,task:q.task,provider:q.provider,node:q.node,call:q.call,q:q.q,before:q.before,since:q.win&&WIN[q.win]?now-WIN[q.win]:undefined};};
 export default {
-  title:()=>'Events',crumbs:()=>[{label:'Events'}],
+  title:()=>'Olaylar',crumbs:()=>[{label:'Olaylar'}],
   // auto-refresh only while "canlı takip" is on: otherwise the list the operator is reading must not move
   paused:(route)=>route.query.follow!=='1',
   skeleton:()=>section('Olaylar',skeleton(8)),
@@ -40,7 +40,7 @@ export default {
         q.follow==='1'?null:btn('Yenile',{act:'refresh',cls:'sm',ic:'refresh'})));
     const body=!r.ok?errBox(r.error):h('div',null,eventTable(d.items,route,{empty:{title:'Olay yok',detail:any?'Bu filtreyle eşleşen olay bulunamadı.':'Henüz kayıtlı olay yok.'}}),
       h('div',{class:'row',style:{padding:'8px 12px',borderTop:'1px solid var(--border)'}},h('span',{class:'muted'},`${d.items.length} olay${f?` · son 24 saatte toplam ${f.total}`:''}`),h('span',{class:'sp'}),q.before?btn('En yeniye dön',{act:'newest',cls:'sm'}):null,d.next?btn('Daha eski',{act:'older',arg:d.next,cls:'sm'}):null));
-    return h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Events'),h('div',{class:'sub'},'Salt-eklemeli olay günlüğü: kategori ve önem sunucudaki kataloğa göre atanır. Bir olaya tıklayınca insan-okur özet ve ham JSON (Gelişmiş) yan panelde açılır.'))),
+    return h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Olaylar'),h('div',{class:'sub'},'Salt-eklemeli olay günlüğü: kategori ve önem sunucudaki kataloğa göre atanır. Bir olaya tıklayınca insan-okur özet ve ham JSON (Gelişmiş) yan panelde açılır.'))),
       h('div',{class:'sec'},h('div',{class:'body',style:{padding:'8px 12px'}},filters),h('div',{class:'body flush'},body)));
   },
 };

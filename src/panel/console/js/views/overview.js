@@ -30,7 +30,7 @@ export default {
     // a worker that cannot progress has no runs in flight, whatever its last heartbeat said
     const calls=alive||(workerH&&workerH.state==='stopping')?rawCalls:[];
     const protBy=new Map((m.runs.ok?m.runs.data.items:[]).map(r=>[r.callId,r]));
-    return h('div',{class:'stack',style:{gap:'var(--gap)'}},
+    return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('h1',{class:'sr'},'Sistem durumu'),
       strip({m,sys,ov,workerH,alive,calls,now}),
       workerH&&!alive&&ov&&ov.counts.active>0?h('div',{class:'band bad',role:'alert'},icon('alert',{cls:'ic'}),h('div',null,h('h2',null,'Worker çalışmıyor — görevler ilerleyemez'),h('div',{class:'muted'},`${ov.counts.active} görev kalıcı durumda “çalışıyor” görünüyor ama bunlar canlı değil.`)),btn('Sistem',{href:'#/system',cls:'sm'})):null,
       ov&&ov.counts.total===0?firstUse(m):null,

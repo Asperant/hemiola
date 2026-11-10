@@ -127,7 +127,7 @@ export function createPanel(opts:PanelOptions){
     const budget:Record<string,unknown>={};for(const k of ['calls','durationMs','tokens'])if(b.budget[k]!==undefined&&b.budget[k]!==null)budget[k]=b.budget[k];
     if(Object.keys(budget).length)candidate.budget=budget;
    }
-   const checked=parseTaskPolicy(candidate);if(!checked.ok)throw new ControlError('Görev varsayılanları geçersiz: '+checked.errors.join('; '),400);
+   const checked=parseTaskPolicy(candidate);if(!checked.ok)throw new ControlError('Görev varsayılanları geçersiz: '+checked.messages.join('; '),400);
    const revision=store.updateTaskDefaults(candidate,b.revision);if(revision===null)throw new ControlError('Ayarlar başka bir ekranda değişti; güncel değerleri yükleyip yeniden deneyin.',409,'settings_conflict');
    return send(res,200,{values:candidate,revision,appliesTo:'new tasks submitted through the panel or CLI',activeTasksChanged:false});
   }

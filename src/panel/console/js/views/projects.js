@@ -11,7 +11,7 @@ import {openModal} from '../ui/modal.js';
 import {toast} from '../ui/toast.js';
 
 export const projectsList={
-  title:()=>'Projects',crumbs:()=>[{label:'Projects'}],
+  title:()=>'Projeler',crumbs:()=>[{label:'Projeler'}],
   skeleton:()=>section('Projeler',skeleton(5)),
   acts:{'add-project'(arg,el,ctx){addProject(ctx);}},
   async load(){const [p,mem]=await Promise.all([settle(get('/api/projects')),settle(get('/api/memory'))]);return {p,mem};},
@@ -36,7 +36,7 @@ function addProject(ctx){
 const TABS=[['tasks','Görevler'],['git','Git'],['memory','Hafıza'],['events','Olaylar'],['usage','Kullanım']];
 export const projectDetail={
   title:(r)=>r.id,
-  crumbs:(r)=>[{label:'Projects',href:'#/projects'},{label:String(r.id).split('/').filter(Boolean).pop()||r.id}],
+  crumbs:(r)=>[{label:'Projeler',href:'#/projects'},{label:String(r.id).split('/').filter(Boolean).pop()||r.id}],
   skeleton:()=>section('Proje',skeleton(6)),
   async load(route){return {d:await settle(get('/api/projects/detail'+qs({root:route.id})))};},
   acts:{'new-here'(arg,el,ctx){openNewTask({cwd:ctx.route.id});}},

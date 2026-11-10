@@ -5,7 +5,7 @@ import {icon} from '../ui/icons.js';
 import {dagSvg,dagLegend} from '../ui/dag.js';
 import {ganttSvg} from '../ui/gantt.js';
 import {listProtection} from '../core/logic.js';
-import {providerName,roleName,EFFECTIVE,EVENT_LABEL,stopInfo,WAIT_REASON,EVENT_CATEGORY,protection,CALL_OUTCOME,limitingInfo} from '../core/i18n.js';
+import {TASK_STATUS,providerName,roleName,EFFECTIVE,EVENT_LABEL,stopInfo,WAIT_REASON,EVENT_CATEGORY,protection,CALL_OUTCOME,limitingInfo} from '../core/i18n.js';
 import {fmtDur,fmtClock,fmtDateTime,fmtTime,fmtNum,fmtCompact,fmtPct,fmtAgo,shortId,firstLine} from '../core/format.js';
 import {link} from '../core/router.js';
 import {eventTable} from './event-list.js';
@@ -23,7 +23,7 @@ const SICON={done:['ok','check'],pending:['warn','clock'],failed:['bad','x'],'n/
 function overview({t,live,runs,m,route,now}){
   const cc=live&&live.currentCall;const st=live&&live.stop;const pl=live&&live.planning;const sc=t.scheduler;
   const nowBox=live?h('div',{class:'stack'},
-    h('div',{class:'row'},toneBadge(({ok:'ok',info:'info',warn:'warn',bad:'bad'})[live.effective.severity]||'unk',EFFECTIVE[live.effective.code]||live.effective.code),h('span',{class:'faint'},'Kalıcı durum: '+live.task.status)),
+    h('div',{class:'row'},toneBadge(({ok:'ok',info:'info',warn:'warn',bad:'bad'})[live.effective.severity]||'unk',EFFECTIVE[live.effective.code]||live.effective.code),h('span',{class:'faint'},'Kayıtlı durum: '+((TASK_STATUS[live.task.status]||{}).label||live.task.status))),
     ['stale','offline'].includes(live.worker?.state)?h('div',{class:'tone-warn'},`Worker nabzı eski${live.worker.heartbeatAgeMs!=null?` (${Math.round(live.worker.heartbeatAgeMs/1000)} sn)`:' (yaş bilinmiyor)'}. Canlı görev durumu doğrulanamıyor.`):null,
     cc?kv([['Çağrı',cc.source==='worker'?'Şu an sağlayıcı çağrısı':'Son kaydedilen çağrı (canlı DEĞİL)'],['Sağlayıcı / model',`${providerName(cc.provider)} · ${cc.model||'varsayılan'} · ${cc.effort||'sağlayıcı varsayılanı'}`],['İşlem',cc.role==='plan'?'Planlama':cc.role==='final'?'Nihai yanıt':'Ajan: '+cc.node],['Deneme',`#${cc.attempt}${cc.staged?' · aşamalı planlama':''}`],
       cc.source==='worker'?['Geçen / sınır',h('span',null,h('b',{'data-tick':'elapsed','data-ts':cc.startedAt},fmtClock(now-cc.startedAt)),' / '+fmtClock(cc.timeoutMs))]:['Not','Worker bu çağrıyı uçuşta bildirmiyor.']]):h('div',{class:'muted'},'Şu an uçuşta çağrı yok.'),

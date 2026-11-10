@@ -24,6 +24,7 @@
 @media (max-width:1100px){.two-col{grid-template-columns:minmax(0,1fr)}}
 .srow{display:flex;gap:var(--s-6);align-items:flex-start;padding:var(--s-5) 0;border-bottom:var(--bw) solid var(--border)}.srow:last-child{border-bottom:0}
 .srow .sval{min-width:160px;text-align:right;font-weight:600}
+.srow>.grow{flex:1 1 220px;min-width:min(220px,100%)}.srow>input,.srow>select{width:auto;flex:0 1 280px;min-width:120px}
 @media (max-width:767px){.srow{flex-direction:column;gap:var(--s-3)}.srow>*{max-width:100%;min-width:0}.srow .sval{min-width:0;text-align:left}.srow label{flex-wrap:wrap}}
 .qwin{display:flex;flex-wrap:wrap;gap:var(--s-6);padding-bottom:var(--s-5);border-bottom:var(--bw) dashed var(--border)}
 .steps{margin:0;padding-left:18px}.steps li{display:flex;gap:var(--s-3);align-items:center}
@@ -83,3 +84,20 @@
 .resrow{display:grid;grid-template-columns:34px 124px minmax(0,1fr);gap:var(--s-4);align-items:center}
 .chat-manage{position:relative;flex:none}.chat-manage>summary{list-style:none;cursor:pointer;min-width:36px;text-align:center}.chat-manage>summary::-webkit-details-marker{display:none}.chat-manage-menu{position:absolute;z-index:40;right:0;top:calc(100% + 4px);display:grid;gap:2px;width:min(230px,80vw);padding:var(--s-2);border:var(--bw) solid var(--border);border-radius:var(--r-2);background:var(--surface)}.chat-manage-menu button{width:100%;padding:var(--s-2) var(--s-3);border:0;border-radius:var(--r-1);background:transparent;color:var(--text);text-align:left;font:inherit;font-size:var(--fs-sm);cursor:pointer}.chat-manage-menu button:hover,.chat-manage-menu button:focus-visible{background:var(--surface-2)}.chat-manage-menu button.danger-text{color:var(--bad)}.chat-attachment-note{margin:0;max-width:900px;line-height:1.4}
 @media (max-width:767px){.app[data-chat-thread="true"] .bottom-nav{display:none}.app[data-chat-thread="true"] main#main{padding-bottom:0}.app[data-chat-thread="true"] .chat-layout{height:calc(100vh - var(--top-h));margin:calc(-1 * var(--s-5)) calc(-1 * var(--s-5));}.app[data-chat-thread="true"] .chat-composer{padding-bottom:calc(var(--s-3) + env(safe-area-inset-bottom))}}
+
+/* ---- phone: every tappable control is at least 44 px (WCAG 2.5.5 / platform guidance); 16 px fields stop iOS zooming on focus ---- */
+@media (max-width:767px){
+ :root{--row-h:46px}
+ .btn,.btn.sm,.chip,.seg button,.tabs a,.chat-manage>summary,.chat-manage-menu button,.chat-attachment-chip button,details.fold>summary,.top .search{min-height:44px}
+ .chat-manage>summary,.chip{min-width:44px;justify-content:center}
+ table.t th{height:44px}
+ table.t th button.sort{min-height:44px;min-width:44px;align-items:center}
+ .iconbtn{min-width:44px;min-height:44px}
+ input[type=text],input[type=search],input[type=number],select{height:44px;font-size:16px}
+ textarea{font-size:16px}
+ .srow>input,.srow>select{width:100%;flex:none}
+ label.check{min-height:44px}
+ input[type=checkbox],input[type=radio]{width:22px;height:22px}
+ .tabs{flex-wrap:wrap;overflow:visible}
+ .tabs a{height:44px}
+}

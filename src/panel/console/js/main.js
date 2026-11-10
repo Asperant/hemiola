@@ -37,10 +37,10 @@ const ctx=()=>({route:page.route,model:page.model,state,refresh:()=>refresh(),re
 // ---------- rendering ----------
 function paintShell(){
   const r=page.route||parseHash();
-  const crumbs=page.view&&page.view.crumbs?page.view.crumbs(r,page.model):[{label:ROUTE_TITLE[r.route]||'Overview'}];
+  const crumbs=page.view&&page.view.crumbs?page.view.crumbs(r,page.model):[{label:ROUTE_TITLE[r.route]||'Sistem durumu'}];
   patch($('#rail-nav'),renderRail(r,state.prefs));patch($('#rail-foot'),frag(renderRailFoot(state,build)));
   patch($('#top'),frag(renderTop(crumbs,state)));patch($('#bottom'),frag(renderBottom(r,state)));
-  app.setAttribute('data-rail',r.route==='chat'?'collapsed':state.prefs.rail);
+  app.setAttribute('data-rail',state.prefs.rail);
   app.setAttribute('data-chat-thread',r.route==='chat'&&r.id?'true':'false');
 }
 function paint(){
@@ -101,7 +101,7 @@ function route(){
   const samePage=key===prevKey&&page.view===view&&page.model;
   page.view=view;page.key=key;const firstRoute=prevKey===null;
   if(!samePage){page.model=null;patch(viewEl,h('div',{'data-k':'page'},view.skeleton?view.skeleton(r):skeleton(6)));
-    document.title=(ROUTE_TITLE[r.route]||'Overview')+' · AI Orchestrator';const live=$('#live');if(live)live.textContent='Sayfa: '+(ROUTE_TITLE[r.route]||'Overview');if(!firstRoute)$('#main').focus({preventScroll:true});window.scrollTo(0,0);}
+    document.title=(ROUTE_TITLE[r.route]||'Sistem durumu')+' · AI Orchestrator';const live=$('#live');if(live)live.textContent='Sayfa: '+(ROUTE_TITLE[r.route]||'Sistem durumu');if(!firstRoute)$('#main').focus({preventScroll:true});window.scrollTo(0,0);}
   else paint();
   paintShell();load(!!samePage);syncDrawer(false);
 }
@@ -129,6 +129,7 @@ const ACTS={
   goto:(arg)=>{location.hash=arg;},
 };
 function onClick(e){
+  for(const d of document.querySelectorAll('details.chat-manage[open]'))if(!d.contains(e.target)||e.target.closest('.chat-manage-menu button'))d.open=false;// a menu closes after its action and on any outside click
   const act=e.target.closest('[data-act]');
   if(act&&!act.disabled&&act.getAttribute('aria-disabled')!=='true'){const name=act.dataset.act,arg=act.dataset.arg;
     if(page.view&&page.view.acts&&page.view.acts[name]){e.preventDefault();page.view.acts[name](arg,act,ctx());return;}
@@ -142,7 +143,7 @@ function onKey(e){
   if(meta&&e.key.toLowerCase()==='k'){e.preventDefault();openPalette({refresh});return;}
   if(modalOpen()||paletteOpen())return;
   const t=e.target;const typing=t.matches&&t.matches('input,textarea,select,[contenteditable]');
-  if(e.key==='Escape'){if(!$('#drawer').hidden){closeDrawer();return;}if(app.getAttribute('data-menu')==='open'){app.setAttribute('data-menu','closed');return;}}
+  if(e.key==='Escape'){const menus=[...document.querySelectorAll('details.chat-manage[open]')];if(menus.length){menus.forEach(d=>{d.open=false;});return;}if(!$('#drawer').hidden){closeDrawer();return;}if(app.getAttribute('data-menu')==='open'){app.setAttribute('data-menu','closed');return;}}
   if(t.matches&&t.matches('[data-href][tabindex]')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();location.hash=t.dataset.href;return;}
   if(typing)return;
   if(t.matches&&t.matches('[role="tab"]')&&(e.key==='ArrowRight'||e.key==='ArrowLeft')){const tabs=[...t.parentElement.querySelectorAll('[role="tab"]')];const i=tabs.indexOf(t);const n=tabs[(i+(e.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length];n.focus();location.hash=n.getAttribute('href');e.preventDefault();return;}

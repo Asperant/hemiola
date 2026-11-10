@@ -25,7 +25,7 @@ export function annotateNodes(task,runs){
 }
 export const taskDetail={
   title:()=>'Görev',live:true,
-  crumbs(route,m){const t=m&&m.task&&m.task.ok?m.task.data:null;const root=t?(t.gitTrust&&t.gitTrust.root)||t.cwd:null;return [{label:'Tasks',href:'#/tasks'},...(t?[{label:baseName(root),href:link({route:'projects',id:root})}]:[]),{label:shortId(route.id)}];},
+  crumbs(route,m){const t=m&&m.task&&m.task.ok?m.task.data:null;const root=t?(t.gitTrust&&t.gitTrust.root)||t.cwd:null;return [{label:'Görevler',href:'#/tasks'},...(t?[{label:baseName(root),href:link({route:'projects',id:root})}]:[]),{label:shortId(route.id)}];},
   skeleton:()=>h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},skeleton(2))),section('Karar',skeleton(2)),section('Ayrıntı',skeleton(6))),
   async load(route,prev){
     const id=route.id;const tab=route.tab||'overview';

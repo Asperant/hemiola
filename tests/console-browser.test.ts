@@ -675,3 +675,72 @@ test('phone (390): chat model and attachment controls, diff/revert and recovery 
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'no horizontal page overflow on the phone recovery box');
  assert.deepEqual(errors,[],errors.join('\n'));
 });
+
+// ---- UI/UX round 1: audit findings F1–F10 (each one failed before the fix) ----
+const chatFixtureSetup=(f:any)=>{f.store.addWorkspace(f.cwd,true);f.store.syncModelCatalog([{provider:'codex',model:'gpt-6.1-sol',supported:true},{provider:'claude',model:'sonnet',supported:true}]);f.store.setModelEnabled('codex','gpt-6.1-sol',true);f.store.setModelEnabled('claude','sonnet',true);return new ChatStore(f.store.db);};
+test('F1 phone: the chat uses the whole 390 px width, also when the rail preference is "collapsed"',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{empty:true},{w:390,h:844});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Phone width'});
+ chat.sendMessage(c.id,'Hello',Date.now(),'55555555-5555-4555-8555-555555555555');
+ for(const rail of ['expanded','collapsed']){
+  await page.evaluate((r:string)=>{localStorage.setItem('console.prefs.v1',JSON.stringify({theme:'auto',density:'compact',rail:r}));},rail);await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});
+  for(const hash of ['#/chat','#/chat/'+c.id,'#/tasks','#/settings']){
+   await go(page,f.base,hash);
+   const m=await page.evaluate(()=>({main:document.querySelector('main#main')!.getBoundingClientRect().width,cols:getComputedStyle(document.querySelector('.app')!).gridTemplateColumns.split(' ').length,vw:innerWidth}));
+   assert.ok(m.main>=m.vw-2,`${hash} (rail ${rail}): main is ${m.main}px of ${m.vw}px`);assert.equal(m.cols,1,`${hash}: single grid column on a phone`);
+  }
+ }
+ assert.deepEqual(errors,[],errors.join('\n'));
+});
+test('F1 desktop and tablet: the rail keeps its labels on the chat route and collapses only by choice or below 1024 px',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{empty:true},{w:1440,h:900});const chat=chatFixtureSetup(f);chat.createConversation({projectRoot:f.cwd,title:'Rail'});
+ await go(page,f.base,'#/chat');assert.equal(await page.getAttribute('.app','data-rail'),'expanded');assert.ok(await page.isVisible('.rail .nav .label'),'labels visible on the chat route');
+ await page.setViewportSize({width:1100,height:800});await page.waitForTimeout(200);assert.ok(await page.isVisible('.rail .nav .label'),'labels still visible at 1100 px');
+ await page.setViewportSize({width:900,height:800});await page.waitForTimeout(200);assert.equal(await page.isVisible('.rail .nav .label'),false,'icon rail at 900 px (with tooltips)');
+ const w=await page.evaluate(()=>document.querySelector('main#main')!.getBoundingClientRect().width);assert.ok(w>600,'main keeps its width at 900 px, got '+w);
+});
+test('F2 upload errors stay readable across live refreshes and clear when the person types',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Upload feedback'});await go(page,f.base,'#/chat/'+c.id);
+ await page.locator('[data-chat-files]').setInputFiles({name:'virus.exe',mimeType:'application/octet-stream',buffer:Buffer.from('MZ')});
+ await page.waitForFunction(()=>/desteklenmiyor/.test(document.querySelector('[data-chat-upload-status]')?.textContent||''),null,{timeout:5000});
+ await page.waitForTimeout(4000);assert.match(await text(page,'[data-chat-upload-status]'),/desteklenmiyor/,'the message survives several polling refreshes');
+ await page.locator('[data-chat-files]').setInputFiles({name:'big.txt',mimeType:'text/plain',buffer:Buffer.alloc(3_000_000,'a')});await page.waitForTimeout(3500);assert.match(await text(page,'[data-chat-upload-status]'),/2 MB/,'size-limit message survives');
+ await page.fill('.chat-input','x');assert.equal((await text(page,'[data-chat-upload-status]')).trim(),'','typing dismisses the error');
+ assert.equal(errors.filter(e=>!/400/.test(e)).length,0,errors.join('\n'));
+});
+test('F3 the model picked on the new-chat screen survives live refreshes and is used by the new conversation',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{empty:true});const chat=chatFixtureSetup(f);chat.createConversation({title:'Existing'});await go(page,f.base,'#/chat');
+ const value=await page.locator('[data-bind="new-model"] option').evaluateAll((os:any[])=>os.map(o=>o.value).find(v=>/gpt-6\.1-sol/.test(v)));await page.selectOption('[data-bind="new-model"]',value);
+ await page.waitForTimeout(5200);assert.equal(await page.inputValue('[data-bind="new-model"]'),value,'selection kept after polling');
+ await page.click('button[data-act="new-chat"]');await page.waitForFunction(()=>/^#\/chat\/.+/.test(location.hash));
+ const row=f.store.db.prepare('SELECT model_pref FROM conversations ORDER BY created_at DESC,rowid DESC LIMIT 1').get() as any;assert.match(String(row.model_pref),/gpt-6\.1-sol/);
+});
+test('F5/F6/F7 chat: menu closes after use, an empty send explains itself, drafts survive a reload',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Menu'});await go(page,f.base,'#/chat/'+c.id);
+ await page.locator('.chat-manage summary').click();assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),true);
+ page.once('dialog',(d:any)=>d.dismiss());await page.locator('[data-act="rename-chat"]').click().catch(()=>{});await page.waitForTimeout(300);assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),false,'menu closed after choosing an action');
+ await page.locator('.chat-manage summary').click();await page.keyboard.press('Escape');assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),false,'Esc closes the menu');
+ await page.locator('.chat-manage summary').click();await page.mouse.click(700,500);assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),false,'outside click closes the menu');
+ await page.click('button[data-act="send-chat"]');assert.match(await text(page,'[data-chat-upload-status]'),/mesaj yazın/,'empty send is explained');assert.equal(chat.detail(c.id)!.messages.length,0);
+ await page.fill('.chat-input','Yarım kalan taslak');await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await page.waitForSelector('.chat-input');
+ assert.equal(await page.inputValue('.chat-input'),'Yarım kalan taslak','draft restored after reload');
+ await page.click('button[data-act="send-chat"]');await page.waitForFunction(()=>document.querySelector('.chat-message.user'));assert.equal(await page.inputValue('.chat-input'),'');await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await page.waitForSelector('.chat-input');assert.equal(await page.inputValue('.chat-input'),'','sent draft is not restored');
+});
+test('F8 every page speaks Turkish: headings, breadcrumbs, status text',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{tasks:['completed']});
+ for(const hash of ['#/overview','#/system','#/security','#/events','#/projects','#/runs','#/providers','#/tasks','#/settings']){
+  await go(page,f.base,hash);const h1=await page.$$eval('#view h1',(e:any[])=>e.map(x=>x.textContent.trim()));assert.equal(h1.length>=1,true,hash+' has an h1');
+  assert.ok(h1.every((x:string)=>!/^(System|Security|Events|Projects|Tasks|Overview)$/.test(x)),`${hash}: ${h1}`);
+ }
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.completed);const crumbs=await text(page,'.crumbs');assert.doesNotMatch(crumbs,/Tasks|Projects/);assert.doesNotMatch(await text(page),/COMPLETED/,'no internal status codes in the task overview');
+});
+test('F4 settings validation errors are Turkish, name the field and never leak library text',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{empty:true});await go(page,f.base,'#/settings/tasks');
+ const r=await page.evaluate(async()=>{const cur=await (await fetch('/api/task-defaults')).json();const csrf=(await (await fetch('/api/session')).json()).csrf;const res=await fetch('/api/task-defaults',{method:'POST',headers:{'content-type':'application/json','x-csrf-token':csrf},body:JSON.stringify({revision:cur.revision,maxActiveAgents:-5,allowedProviders:['claude'],budget:{}})});return {status:res.status,body:await res.text()};});
+ assert.ok(r.status>=400&&r.status<500,r.body);assert.doesNotMatch(r.body,/Too small|expected number|Invalid input|maxActiveAgents/);assert.match(r.body,/Eşzamanlı ajan üst sınırı: en az 1 olmalı/);
+});
+test('F10 phone: tabs wrap instead of being clipped and tap targets are at least 44 px',{skip:SKIP},async t=>{
+ const {f,page}=await open(t,{tasks:['completed']},{w:390,h:844});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Targets'});
+ await go(page,f.base,'#/settings');const tabs=await page.$$eval('.tabs',(e:any[])=>e.map(x=>({sw:x.scrollWidth,cw:x.clientWidth})));assert.ok(tabs.every((x:any)=>x.sw<=x.cw+1),'no clipped tab rows: '+JSON.stringify(tabs));
+ const small=async()=>page.evaluate(()=>[...document.querySelectorAll('#app button,#app a.btn,#app select,#app input:not([type=hidden]):not([type=file]):not([type=checkbox]):not([type=radio]),#app summary,.tabs a,.bottom-nav a')].filter((e:any)=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&!e.closest('[hidden]')&&Math.min(r.width,r.height)<43.5;}).map((e:any)=>(e.getAttribute('aria-label')||e.textContent||e.tagName).trim().slice(0,30)+':'+Math.round(e.getBoundingClientRect().height)));
+ for(const hash of ['#/chat','#/chat/'+c.id,'#/tasks','#/settings','#/settings/chat','#/projects']){await go(page,f.base,hash);const s=await small();assert.deepEqual(s,[],`${hash}: ${s.join(', ')}`);}
+});

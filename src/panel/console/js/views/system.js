@@ -13,7 +13,7 @@ import {actionsAllowed} from '../core/logic.js';
 let draft=null;
 const wb={healthy:['ok','sağlıklı'],busy:['info','meşgul'],stopping:['warn','kapanıyor'],offline:['bad','çevrimdışı'],stale:['bad','nabız eski'],recovering:['warn','toparlanıyor']};
 export default {
-  title:()=>'System',crumbs:()=>[{label:'System'}],live:true,
+  title:()=>'Sistem',crumbs:()=>[{label:'Sistem'}],live:true,
   skeleton:()=>h('div',null,section('Sistem durumu',skeleton(5)),section('Zamanlayıcı',skeleton(5))),
   async load(){return {sys:await settle(get('/api/system'))};},
   acts:{
@@ -38,7 +38,7 @@ export default {
         ['Worker raporu',s.worker.reportsEffectiveConfig?'etkin ayarlar + sandbox probe bildiriyor':'etkin ayar/probe bildirmiyor (eski worker sürümü olabilir)'],['Panel',`PID ${s.panel.pid} · ${fmtDur(s.panel.uptimeMs)} · ${s.panel.bind}:${s.panel.port} · ${s.panel.sessions} oturum`],['Bakım',s.maintenance.active?toneBadge('warn','Sürüyor','alert'):'yok'],['Bekleyen yeniden başlatma',s.pendingRestart?toneBadge('warn','Var','clock'):'yok']]),
       kv([['Sürüm',s.build.version||'bilinmiyor'],['Git',s.build.head?h('span',null,mono(s.build.head.slice(0,12)),' ',s.build.branch?tag(s.build.branch):tag('detached')):'okunamadı'],['Derleme',s.build.builtAt?fmtDateTime(s.build.builtAt):'bilinmiyor'],['Node / claw',`${s.build.node} · ${s.build.claw||'?'}`],
         ['Veritabanı',h('span',null,s.db.integrity==='ok'?toneBadge('ok','bütünlük ok','check'):s.db.integrity?toneBadge('bad','bütünlük: '+s.db.integrity,'x'):toneBadge('unk','bütünlük bilinmiyor','help'),` · şema v${s.db.schemaVersion} · ${fmtBytes(s.db.sizeBytes)}${s.db.walBytes?' (+WAL '+fmtBytes(s.db.walBytes)+')':''} · ${fmtNum(s.db.events)} olay`)],['Ayar dosyası',s.configError?toneBadge('bad','okunamadı: '+s.configError,'x'):toneBadge('ok','geçerli','check')]])),{id:'status'});
-    return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'System'),h('div',{class:'sub'},'Orkestratör neden bu kapasitede çalışıyor ve sistem sağlıklı mı?'))),
+    return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Sistem'),h('div',{class:'sub'},'Orkestratör neden bu kapasitede çalışıyor ve sistem sağlıklı mı?'))),
       status,scheduler(s,sch,w,cap,now),resources(s),providerCap(s,sch));
   },
 };

@@ -17,9 +17,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 /* ---- shell ---- */
 .app{display:grid;min-height:100vh;grid-template-columns:var(--rail-w) minmax(0,1fr);grid-template-rows:var(--top-h) minmax(0,1fr);grid-template-areas:"rail top" "rail main"}
-.app[data-rail="collapsed"]{grid-template-columns:var(--rail-w-collapsed) minmax(0,1fr)}
 .app[data-drawer="open"]{grid-template-columns:var(--rail-w) minmax(0,1fr) var(--drawer-w);grid-template-areas:"rail top drawer" "rail main drawer"}
-.app[data-rail="collapsed"][data-drawer="open"]{grid-template-columns:var(--rail-w-collapsed) minmax(0,1fr) var(--drawer-w)}
 .rail{grid-area:rail;background:var(--surface);border-right:var(--bw) solid var(--border);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow:hidden;z-index:var(--z-top)}
 .rail .brand{display:flex;align-items:center;gap:var(--s-4);height:var(--top-h);padding:0 var(--s-5);border-bottom:var(--bw) solid var(--border);font-weight:600;white-space:nowrap}
 .brand .mark{width:20px;height:20px;flex:none;color:var(--accent)}
@@ -31,8 +29,12 @@ button,input,select,textarea{font:inherit;color:inherit}
 .rail a.nav svg{width:16px;height:16px;flex:none}
 .rail .foot{border-top:var(--bw) solid var(--border);padding:var(--s-4) var(--s-5);display:flex;flex-direction:column;gap:var(--s-3);font-size:var(--fs-sm);color:var(--text-2)}
 .rail .foot .row{display:flex;align-items:center;gap:var(--s-3);flex-wrap:wrap}
-.app[data-rail="collapsed"] .rail .label,.app[data-rail="collapsed"] .rail .grp,.app[data-rail="collapsed"] .rail .foot .label{display:none}
-.app[data-rail="collapsed"] .rail a.nav{justify-content:center;padding:0}
+@media (min-width:768px){
+ .app[data-rail="collapsed"]{grid-template-columns:var(--rail-w-collapsed) minmax(0,1fr)}
+ .app[data-rail="collapsed"][data-drawer="open"]{grid-template-columns:var(--rail-w-collapsed) minmax(0,1fr) var(--drawer-w)}
+ .app[data-rail="collapsed"] .rail .label,.app[data-rail="collapsed"] .rail .grp,.app[data-rail="collapsed"] .rail .foot .label{display:none}
+ .app[data-rail="collapsed"] .rail a.nav{justify-content:center;padding:0}
+}
 .top{grid-area:top;background:var(--surface);border-bottom:var(--bw) solid var(--border);display:flex;align-items:center;gap:var(--s-4);padding:0 var(--s-5);position:sticky;top:0;z-index:var(--z-top);min-width:0}
 .top .crumbs{flex:1;min-width:0;display:flex;align-items:center;gap:var(--s-3);color:var(--text-2);font-size:var(--fs-sm);overflow:hidden;white-space:nowrap}
 .top .crumbs b{color:var(--text);font-weight:600}
@@ -47,14 +49,19 @@ main#main{grid-area:main;min-width:0;padding:var(--s-6) var(--s-7) var(--s-8);ou
 .bottom-nav{display:none}
 .scrim{display:none}
 
-/* tablet: collapsed rail, overlay drawer */
+/* narrow desktop / tablet: the drawer overlays the page instead of taking a third column */
 @media (max-width:1279px){
- .app,.app[data-drawer="open"]{grid-template-columns:var(--rail-w-collapsed) minmax(0,1fr);grid-template-areas:"rail top" "rail main"}
- .app .rail .label,.app .rail .grp,.app .rail .foot .label{display:none}
- .app .rail a.nav{justify-content:center;padding:0}
+ .app,.app[data-drawer="open"]{grid-template-columns:var(--rail-w) minmax(0,1fr);grid-template-areas:"rail top" "rail main"}
  .drawer{position:fixed;right:0;top:0;width:min(var(--drawer-w),100vw);box-shadow:0 0 0 var(--bw) var(--border)}
  .app[data-drawer="open"] .scrim{display:block;position:fixed;inset:0;background:var(--overlay);z-index:calc(var(--z-drawer) - 1)}
  main#main{padding:var(--s-5) var(--s-6) var(--s-8)}
+}
+@media (min-width:768px) and (max-width:1279px){.app[data-rail="collapsed"],.app[data-rail="collapsed"][data-drawer="open"]{grid-template-columns:var(--rail-w-collapsed) minmax(0,1fr)}}
+/* tablet: labels only fit from 1100 px, below that the rail is icons with tooltips */
+@media (min-width:768px) and (max-width:1099px){
+ .app,.app[data-drawer="open"],.app[data-rail],.app[data-rail][data-drawer="open"]{grid-template-columns:var(--rail-w-collapsed) minmax(0,1fr)}
+ .app .rail .label,.app .rail .grp,.app .rail .foot .label{display:none}
+ .app .rail a.nav{justify-content:center;padding:0}
 }
 /* phone: monitoring first, bottom navigation */
 @media (max-width:767px){
