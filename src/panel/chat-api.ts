@@ -12,7 +12,7 @@ const ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const object=(v:any):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const strict=(v:Record<string,any>,allowed:string[])=>Object.keys(v).every(k=>allowed.includes(k));
 
-export function createChatApi(deps:{store:Store;dataDir?:string;attachmentMaxBytes?:()=>number;now?:()=>number;modelEnabled?:(model:ChatModel)=>boolean;sandboxReady?:()=>boolean;workerReady?:()=>boolean;revertTask?:(taskId:string,expect:{expectCommit:unknown;expectHead:unknown})=>Promise<unknown>}){
+export function createChatApi(deps:{store:Store;dataDir?:string;attachmentMaxBytes?:()=>number;now?:()=>number;modelEnabled?:(model:ChatModel)=>boolean;modelEffortSupported?:(model:ChatModel)=>boolean;sandboxReady?:()=>boolean;workerReady?:()=>boolean;revertTask?:(taskId:string,expect:{expectCommit:unknown;expectHead:unknown})=>Promise<unknown>}){
  const data=new ChatStore(deps.store.db),now=deps.now??Date.now;
  const attachments=deps.dataDir?new ChatAttachments(deps.store.db,deps.dataDir):null;
  const checkModel=(value:any):ChatModel|null=>{
@@ -20,6 +20,7 @@ export function createChatApi(deps:{store:Store;dataDir?:string;attachmentMaxByt
   if(!object(value)||!strict(value,['provider','model','effort'])||typeof value.provider!=='string'||!['claude','codex','antigravity'].includes(value.provider)||typeof value.model!=='string'||!value.model||value.model.length>160||(value.effort!==undefined&&value.effort!==null&&(typeof value.effort!=='string'||!['low','medium','high','xhigh','max'].includes(value.effort))))throw new ControlError('Sohbet modeli geçersiz.',400);
   const model={provider:value.provider,model:value.model,effort:value.effort??null};
   if(!deps.modelEnabled?.(model))throw new ControlError('Bu model kapalı veya desteklenmiyor.',409,'model_unavailable');
+  if(model.effort!==null&&!deps.modelEffortSupported?.(model))throw new ControlError('Bu model seçilen çaba düzeyini desteklemiyor.',409,'model_effort_unavailable');
   return model;
  };
  const project=(value:unknown)=>{
@@ -58,8 +59,8 @@ export function createChatApi(deps:{store:Store;dataDir?:string;attachmentMaxByt
    const values={...b.values};
    if('defaultModel'in values)values.defaultModel=checkModel(values.defaultModel);
    if('autoStart'in values&&typeof values.autoStart!=='boolean'||'sessionReuse'in values&&typeof values.sessionReuse!=='boolean')throw new ControlError('Sohbet tercihi türü geçersiz.',400);
-   if('graceSeconds'in values&&(!Number.isInteger(values.graceSeconds)||values.graceSeconds<1||values.graceSeconds>30))throw new ControlError('Vazgeçme süresi 1–30 saniye olmalıdır.',400);
    if('graceMs'in values&&(!Number.isInteger(values.graceMs)||values.graceMs<0||values.graceMs>30_000))throw new ControlError('Görev vazgeçme süresi 0–30 saniye olmalıdır.',400);
+   if('graceSeconds'in values){if(!Number.isInteger(values.graceSeconds)||values.graceSeconds<1||values.graceSeconds>30)throw new ControlError('Vazgeçme süresi 1–30 saniye olmalıdır.',400);const legacyMs=values.graceSeconds*1000;if('graceMs'in values&&values.graceMs!==legacyMs)throw new ControlError('graceSeconds ile graceMs aynı süreyi belirtmelidir.',400);values.graceMs=legacyMs;delete values.graceSeconds;}
    if('chatConcurrency'in values&&(!Number.isInteger(values.chatConcurrency)||values.chatConcurrency<1||values.chatConcurrency>2))throw new ControlError('Sohbet eşzamanlılığı 1–2 olmalıdır.',400);
    if('timeoutMs'in values&&(!Number.isInteger(values.timeoutMs)||values.timeoutMs<10_000||values.timeoutMs>300_000))throw new ControlError('Sohbet zaman aşımı 10–300 saniye olmalıdır.',400);
    if('attachmentMaxBytes'in values&&(!Number.isInteger(values.attachmentMaxBytes)||values.attachmentMaxBytes<1_000||values.attachmentMaxBytes>10_000_000))throw new ControlError('Ek boyutu sınırı geçersiz.',400);

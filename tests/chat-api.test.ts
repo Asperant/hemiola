@@ -12,7 +12,7 @@ import {recordUsage,usageRecords} from '../src/quota/usage-ledger.js';
 async function setup(t:any){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-chat-api-')),root=join(dir,'project');mkdirSync(root);
  const store=new Store(join(dir,'state.sqlite3'));store.addWorkspace(root,true);store.syncModelCatalog([{provider:'codex',model:'gpt-test',supported:true}]);
- const api=createChatApi({store,dataDir:join(dir,'data'),attachmentMaxBytes:()=>10_000_000,now:()=>1000,modelEnabled:m=>m.provider==='codex'&&m.model==='gpt-test'});
+ const api=createChatApi({store,dataDir:join(dir,'data'),attachmentMaxBytes:()=>10_000_000,now:()=>1000,modelEnabled:m=>m.provider==='codex'&&m.model==='gpt-test',modelEffortSupported:m=>m.provider==='codex'&&m.model==='gpt-test'&&['low','high'].includes(m.effort??'')});
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
  return {api,store,root,dir};
 }
@@ -20,7 +20,7 @@ async function call(api:any,method:string,path:string,body?:unknown){const u=new
 const requireMode=(path:string)=>statSync(path).mode;
 
 test('conversation API validates project roots, persists messages idempotently and supports search/pages',async t=>{
- const {api,root}=await setup(t);
+ const {api,root,store}=await setup(t);
  assert.equal((await call(api,'POST','/api/conversations',{projectRoot:'/'})).status,400);
  assert.equal((await call(api,'POST','/api/conversations',{projectRoot:'/missing'})).status,400);
  assert.equal((await call(api,'POST','/api/conversations',{title:'bad'.repeat(50)})).status,400);
@@ -28,6 +28,9 @@ test('conversation API validates project roots, persists messages idempotently a
  assert.equal(created.status,201);const id=(created.body as any).conversation.id;
  assert.equal((await call(api,'POST','/api/conversations',{modelPref:{provider:'claude',model:'closed'}})).status,409);
  assert.equal((await call(api,'POST','/api/conversations',{modelPref:{provider:'codex',model:'gpt-test',effort:'ultra'}})).status,400);
+ assert.equal((await call(api,'POST','/api/conversations',{modelPref:{provider:'codex',model:'gpt-test',effort:'medium'}})).status,409,'a valid effort enum is still rejected when the model does not advertise it');
+ const withoutCapabilityData=createChatApi({store,modelEnabled:m=>m.provider==='codex'&&m.model==='gpt-test'});
+ assert.equal((await call(withoutCapabilityData,'POST','/api/conversations',{modelPref:{provider:'codex',model:'gpt-test',effort:'low'}})).status,409,'explicit effort is rejected when capability data is unavailable');
  const key='22222222-2222-4222-8222-222222222222',message=await call(api,'POST',`/api/conversations/${id}/messages`,{content:'Explain login flow',turnId:key});
  assert.equal(message.status,202);assert.equal((message.body as any).status,'READY');
  assert.equal((await call(api,'POST',`/api/chat/turns/${key}/cancel`)).status,202);
@@ -70,6 +73,7 @@ test('chat preferences are revisioned, bounded, and reject stale writes',async t
  assert.equal((initial.body as any).revision,0);
  const saved=await call(api,'POST','/api/chat/preferences',{revision:0,values:{autoStart:true,graceSeconds:5,chatConcurrency:1,timeoutMs:60_000,attachmentMaxBytes:2_000_000}});
  assert.equal(saved.status,200);assert.equal((saved.body as any).revision,1000);
+ assert.equal((saved.body as any).values.graceMs,5000);assert.equal('graceSeconds'in (saved.body as any).values,false,'legacy seconds normalize into the runtime millisecond field');
  assert.equal((await call(api,'POST','/api/chat/preferences',{revision:0,values:{autoStart:false}})).status,409);
  assert.equal((await call(api,'POST','/api/chat/preferences',{revision:1000,values:{chatConcurrency:4}})).status,400);
  assert.equal((await call(api,'POST','/api/chat/preferences',{revision:1000,values:{secret:'bad'}})).status,400);

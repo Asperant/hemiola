@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdirSync,writeFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
+import {request} from 'node:http';
 import {startFixture,TOKEN} from './console-fixture-server.js';
 import {ev,addRun,taskRow,snapshot,writeHeartbeat,seedQuota} from './console-fixtures.js';
 import {classify,KNOWN_TYPES,typesOf} from '../src/panel/event-catalog.js';
@@ -16,6 +17,17 @@ import {SCHEMA_VERSION} from '../src/queue/task-store.js';
 async function login(base:string){const r=await fetch(base+'/login?key='+TOKEN,{redirect:'manual'});const cookie=(r.headers.get('set-cookie')||'').split(';')[0]!;const s=await (await fetch(base+'/api/session',{headers:{cookie}})).json() as any;return {cookie,csrf:s.csrf as string};}
 const get=async(base:string,s:{cookie:string},path:string)=>{const r=await fetch(base+path,{headers:{cookie:s.cookie}});return {status:r.status,body:await r.json() as any};};
 const post=(base:string,s:{cookie:string;csrf:string},path:string,body:unknown={})=>fetch(base+path,{method:'POST',headers:{cookie:s.cookie,'content-type':'application/json','x-csrf-token':s.csrf,origin:base},body:JSON.stringify(body)}).then(async r=>({status:r.status,body:await r.json() as any}));
+
+test('oversized fixed-length and chunked attachment uploads return bounded 413 responses and leave the panel usable',async t=>{
+ const f=await startFixture({empty:true});t.after(()=>f.close());const s=await login(f.base),url=new URL(f.base),payload=Buffer.alloc(2_000_001,0x61);
+ const send=(chunked:boolean)=>new Promise<{status:number;body:string;connection:string|null}>((resolve,reject)=>{
+  let settled=false;const req=request({host:url.hostname,port:Number(url.port),path:'/api/chat/attachments?conversation=00000000-0000-4000-8000-000000000001&name=large.txt&type=text%2Fplain',method:'POST',headers:{cookie:s.cookie,origin:f.base,'x-csrf-token':s.csrf,'content-type':'text/plain',...(chunked?{'transfer-encoding':'chunked'}:{'content-length':payload.length})}},res=>{let body='';res.setEncoding('utf8');res.on('data',chunk=>body+=chunk);res.on('end',()=>{settled=true;resolve({status:res.statusCode||0,body,connection:res.headers.connection||null});});});
+  req.on('error',error=>{if(!settled)reject(error);});
+  if(chunked){req.write(payload.subarray(0,1_000_000));req.write(payload.subarray(1_000_000));req.end(Buffer.from('x'));}else req.end(payload);
+ });
+ for(const chunked of [false,true]){const r=await send(chunked);assert.equal(r.status,413,chunked?'chunked upload':'Content-Length upload');assert.match(r.body,/boyut sınırını aşıyor/i);assert.equal(r.connection,'close');}
+ assert.equal((await get(f.base,s,'/api/session')).status,200,'an oversized body does not take down the panel');
+});
 
 test('all new console read endpoints require a session; none accepts a state-changing method',async t=>{
  const f=await startFixture({tasks:['completed']});t.after(()=>f.close());

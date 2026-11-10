@@ -7,7 +7,11 @@ import {screenText} from '../memory/memory.js';
 
 export type ChatAttachment={id:string;conversation_id:string;message_id:number|null;name:string;mime:string;bytes:number;sha256:string;kind:'text'|'image'|'binary';secret_flag:number;created_at:number};
 export class AttachmentTooLarge extends Error{constructor(){super('Dosya eki boyut sınırını aşıyor.');this.name='AttachmentTooLarge';}}
-export async function readBoundedUpload(stream:Readable,maxBytes:number){let size=0;const chunks:Buffer[]=[];for await(const item of stream){const chunk=Buffer.isBuffer(item)?item:Buffer.from(item);size+=chunk.length;if(size>maxBytes){stream.destroy();throw new AttachmentTooLarge();}chunks.push(chunk);}return Buffer.concat(chunks);}
+export async function readBoundedUpload(stream:Readable,maxBytes:number){
+ let size=0;const chunks:Buffer[]=[];const iterator=stream.iterator({destroyOnReturn:false});
+ while(true){const next=await iterator.next();if(next.done)break;const chunk=Buffer.isBuffer(next.value)?next.value:Buffer.from(next.value);size+=chunk.length;if(size>maxBytes){stream.pause();throw new AttachmentTooLarge();}chunks.push(chunk);}
+ return Buffer.concat(chunks);
+}
 const TEXT_EXT=new Set(['.txt','.md','.csv','.json','.xml','.yaml','.yml','.toml','.log','.ts','.tsx','.js','.jsx','.mjs','.cjs','.py','.go','.rs','.java','.kt','.swift','.sh','.sql','.html','.css']);
 const TEXT_MIME=new Set(['text/plain','text/markdown','text/csv','application/json','application/xml','text/xml','application/yaml','text/yaml','text/x-python','text/x-shellscript','text/x-sql','text/html','text/css','text/javascript','application/javascript','application/typescript','text/typescript','application/toml','text/x-rust','text/x-go']);
 const IMAGE_EXT=new Set(['.png','.jpg','.jpeg','.webp','.gif']);

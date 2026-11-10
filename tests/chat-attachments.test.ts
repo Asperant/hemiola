@@ -11,8 +11,8 @@ import {ChatAttachments,readBoundedUpload,AttachmentTooLarge} from '../src/chat/
 
 function rig(t:any){const dir=mkdtempSync(join(tmpdir(),'chat-attachments-')),dataDir=join(dir,'data'),store=new Store(join(dir,'state.sqlite3')),chat=new ChatStore(store.db),conversation=chat.createConversation({});t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});return {dir,dataDir,store,conversation};}
 
-test('streaming attachment reader stops and destroys a body immediately after the cap',async()=>{
- const stream=Readable.from([Buffer.from('1234'),Buffer.from('should-not-be-read')]);await assert.rejects(readBoundedUpload(stream,3),AttachmentTooLarge);assert.equal(stream.destroyed,true);
+test('streaming attachment reader stops retaining bytes at the cap without destroying the response socket',async()=>{
+ const stream=Readable.from([Buffer.from('1234'),Buffer.from('should-not-be-read')]);await assert.rejects(readBoundedUpload(stream,3),AttachmentTooLarge);assert.equal(stream.destroyed,false);stream.destroy();
 });
 
 test('attachment storage rejects symlinked chat directories for write/read/delete without touching the target',t=>{
