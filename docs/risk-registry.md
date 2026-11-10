@@ -26,6 +26,15 @@ Statuses describe remaining exposure, not feature completeness. Revisit affected
 
 Project-specific details stay here under Project Memory Sync Rules. Reusable quota-evidence and crash-reconciliation lessons may be summarized in project memory; this review does not modify the vault.
 
+## Chat C8 integration coverage
+
+| Risk | Mitigation and evidence |
+| --- | --- |
+| A chat request, task result, or hostile user/project/attachment text crosses the chat boundary unexpectedly | `tests/chat-e2e.isolated.test.ts` uses temporary SQLite/Git fixtures, the fake executor, and a mandatory provider tripwire. It covers all three text origins, a nonce-valid task action rejected from a question, linked task result context, explicit revert-action confirmation through production `revertTaskCommit`, hostile inherited Git path overrides, quota/auth boundaries, chat/task-node recovery, clarification linkage, and bounded 200-message context. No real provider or external database is used; production revert is tested only against the disposable fixture. |
+| A passing fake-executor run is mistaken for real provider verification | Plan §15 provider/session/image compatibility checks remain a separate authorized smoke-test requirement. The C8 isolated suite provides no evidence for real provider behavior. |
+
+Task quota resume and an in-flight worker stop are exercised in existing focused scheduler/chat-runner suites; the C8 suite verifies durable task quota waiting and user cancellation/recovery state at the chat boundary.
+
 Update startup uses an external stable launcher and stable WorkingDirectory, tested by launching against a missing-source fixture. Default configPath is passed to backup. Shared-repository scope audit and canonical alias/subdirectory locks are verified; they do not create OS isolation.
 
 ## Follow-up mitigations — 2026-10-18

@@ -32,6 +32,12 @@ const plant=(at:string,sh:string)=>{init(at);git(at,'config','filter.evil.clean'
 const plantQuiet=(at:string,sh:string,file:string)=>{init(at);git(at,'config','filter.evil.clean',sh);mkdirSync(join(at,'.git/info'),{recursive:true});writeFileSync(join(at,'.git/info/attributes'),`${file} filter=evil\n`);git(at,'add',file);const later=new Date(Date.now()+60000);utimesSync(join(at,file),later,later);};
 const handoffDiff=(cwd:string)=>execFileSync('git',[...GIT_HARDENING,'diff',...GIT_NO_EXEC_DIFF,'--stat'],{cwd,env:gitEnv(),encoding:'utf8',stdio:['ignore','pipe','ignore']});
 
+test('trusted Git environment removes all inherited GIT_* overrides while preserving ordinary variables',()=>{
+ const env=gitEnv({HOME:'/tmp/hermetic-home',PATH:'/usr/bin',GIT_INDEX_FILE:'/tmp/attacker-index',GIT_DIR:'/tmp/attacker-git',GIT_WORK_TREE:'/tmp/attacker-worktree',GIT_CONFIG_COUNT:'1',GIT_OBJECT_DIRECTORY:'/tmp/attacker-objects'});
+ assert.equal(env.HOME,'/tmp/hermetic-home');assert.equal(env.PATH,'/usr/bin');
+ assert.deepEqual(Object.keys(env).filter(key=>key.startsWith('GIT_')).sort(),['GIT_TERMINAL_PROMPT']);
+});
+
 test('GP1 capturePin: repository top-level, git directory, common directory and control fingerprint; no repository = none',t=>{
  const d=tmp(t,'pin-1-');assert.deepEqual({none:(capturePin(d) as any).none},{none:true});
  init(d);w(join(d,'sub/a.txt'));const p=capturePin(join(d,'sub'));assert.ok(isPinned(p));if(isPinned(p)){assert.equal(p.top,d);assert.equal(p.gitDir,join(d,'.git'));assert.equal(p.commonDir,join(d,'.git'));assert.match(p.control,/^[0-9a-f]{64}$/);}

@@ -10,8 +10,8 @@ import {join} from 'node:path';
 export const GIT_HARDENING:readonly string[]=['--no-optional-locks','-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null','-c','core.pager=cat','-c','core.sshCommand=false'];
 /** Extra flags for `git diff`/`git show`: never launch an external diff program or a textconv filter. */
 export const GIT_NO_EXEC_DIFF:readonly string[]=['--no-ext-diff','--no-textconv'];
-/** Environment for trusted Git commands: no external diff, no askpass/editor programs from the ambient environment. */
-export const gitEnv=(env:NodeJS.ProcessEnv=process.env):NodeJS.ProcessEnv=>{const e={...env};for(const k of ['GIT_EXTERNAL_DIFF','GIT_SSH_COMMAND','GIT_SSH','GIT_ASKPASS','GIT_EDITOR','GIT_PAGER'])delete e[k];e.GIT_TERMINAL_PROMPT='0';return e;};
+/** Environment for trusted Git commands: no inherited Git override can redirect repositories, indexes, config, objects, or helper programs. */
+export const gitEnv=(env:NodeJS.ProcessEnv=process.env):NodeJS.ProcessEnv=>{const e={...env};for(const k of Object.keys(e))if(k.startsWith('GIT_'))delete e[k];e.GIT_TERMINAL_PROMPT='0';return e;};
 
 /** The repository files through which Git runs programs. They are fingerprinted at the task baseline and again before any trusted commit/rollback. */
 const CONTROL_FILES=['config','config.worktree','info/attributes'];

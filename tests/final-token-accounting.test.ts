@@ -145,7 +145,7 @@ test('C5 batch ve adaptif aynı ledger yolunu kullanır: aynı kullanım nesnesi
  const src=readFileSync(new URL('../../src/coordinator.ts',import.meta.url),'utf8');
  const taskInvoke=src.slice(src.indexOf('private async invoke('));
  assert.equal((taskInvoke.match(/usageRecords\(callId,/g)||[]).length,3,'success, stopped and failed task paths stay centralized in invoke()');
- assert.equal((src.match(/usageRecords\(callId,p,/g)||[]).length,2,'chat success and failure paths use the same usage ledger');
+ assert.equal((src.match(/usageRecords\(callId,p,/g)||[]).length,3,'chat success, session-reset failure and ordinary failure paths use the same usage ledger');
  void until;
 });
 

@@ -38,3 +38,7 @@ Worker side: the heartbeat now carries `effective` (the configuration the runnin
 ## Tests
 
 `console-api` (read APIs, retry guard, config freshness), `console-static` (static serving, traversal, CSP/XSS source scan, root mapping), `console-logic` (dictionaries vs source, WCAG contrast of tokens, router, decision band, DAG/Gantt layout), `console-browser` (real Chrome via playwright-core: keyboard, state preservation, partial failures, XSS, dialogs, responsive, DAG, a11y, reconnect). The browser suite skips with an explicit message when no Chrome/playwright-core is found (`PLAYWRIGHT_CORE`, `CHROME_BIN`).
+
+## Chat workspace verification
+
+The chat workspace is exercised by `tests/chat-e2e.isolated.test.ts` through temporary SQLite and Git fixtures. The suite checks question replies, task results, `revertChatAction` confirmation through production `revertTaskCommit`, quota/auth failures, task ordering, clarification continuation, chat/task-node recovery, cancellation, untrusted user/project/attachment text, and large conversations. Production revert is exercised only against the disposable fixture; a hostile inherited `GIT_INDEX_FILE` is verified not to change an external index. Trusted Git removes inherited `GIT_*` variables; fixture commands also disable global/system Git configuration and hooks. A fake executor is used; network isolation is mandatory and no provider CLI stub may run. This does not verify real provider session/image support; see autonomous-chat plan §15 for separately authorized checks.
