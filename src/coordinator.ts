@@ -19,7 +19,7 @@ import {parsePlanDetailed,planningPrompt,type Plan} from './planner.js';
 import {readyNodes} from './scheduler.js';
 import {rankProviders,classifyError,nextQuotaCheck,type RouteOptions} from './router.js';
 import {QuotaGuard,ALL_SCOPE,type QuotaScope} from './quota/quota-guard.js';
-import {classifyTask,requirements as requirementsOf,quotaWeight,type TaskProfile,type ModelOverride,type Tier,type Effort} from './selection.js';
+import {classifyTask,requirements as requirementsOf,quotaWeight,modelKey,type TaskProfile,type ModelOverride,type Tier,type Effort} from './selection.js';
 import {planParallelism,adaptiveCapacity,type ProviderLoad} from './parallelism.js';
 import {ensureTool,type ToolOutcome} from './tools/tool-installer.js';
 import {usageRecords,recordUsage,taskTokenUsage} from './quota/usage-ledger.js';
@@ -237,7 +237,9 @@ export class Coordinator {
   const profile:TaskProfile={kind:'research',complexity:1,reasons:['read-only conversation'],source:'heuristic'};
   const configDisabled=this.caps.filter(c=>!this.config.providers.includes(c.provider)||this.config.providerPolicy[c.provider]?.enabled===false).map(c=>c.provider);
   const pool=this.caps.filter(c=>this.config.providers.includes(c.provider)).map(c=>({...c,imageInput:c.provider==='claude'?'file-read' as const:'unverified' as const}));
-  const common=this.routeOptions('chat',profile,{model:i.pref?.model,effort:i.pref?.effort??'low',disabledProviders:[...new Set([...this.store.disabledProviderKeys(),...configDisabled])],active:p=>(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0)});
+  // The effort the user picked for THIS conversation is an explicit choice for that model: without it the router picks the cheapest effort for a light read-only question, the selected option would never match and the turn would silently run on another provider.
+  const chatEfforts=i.pref?.effort?{...this.store.modelEffortMap(),[modelKey(i.pref.provider,i.pref.model)]:i.pref.effort}:undefined;
+  const common=this.routeOptions('chat',profile,{model:i.pref?.model,effort:i.pref?.effort??'low',...(chatEfforts?{modelEfforts:chatEfforts}:{}),disabledProviders:[...new Set([...this.store.disabledProviderKeys(),...configDisabled])],active:p=>(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0)});
   const preferredResult=rankProviders(pool,this.quota,p=>this.state(p),common);
   const preferred=preferredResult.ranked;
   const auto=this.routeOptions('chat',profile,{effort:'low',disabledProviders:[...new Set([...this.store.disabledProviderKeys(),...configDisabled])],active:p=>(this.providerActive.get(p)||0)+(this.chatProviderActive.get(p)||0)});
