@@ -11,7 +11,6 @@ import {icon} from './icons.js';
 
 const num=(el)=>{const v=el.value.trim();if(v==='')return undefined;const n=Number(v);return Number.isFinite(n)?n:NaN;};
 export function openNewTask(pre={}){
-  if(!actionsAllowed(window.innerWidth).newTask){toast('Yeni görev yalnızca masaüstünden başlatılır.',{tone:'bad'});return null;}
   const f={prompt:h('textarea',{rows:6,maxlength:20000,placeholder:'Ne yapılmasını istiyorsunuz?','data-autofocus':'1','aria-label':'Görev açıklaması'}),
     cwd:h('input',{type:'text',placeholder:'/home/kullanici/proje',spellcheck:'false','aria-label':'Proje klasörünün mutlak yolu'}),
     priority:h('input',{type:'number',min:0,max:100,placeholder:'0'}),mode:'auto',desired:h('input',{type:'number',min:1,max:64,placeholder:'ör. 3'}),maxActive:h('input',{type:'number',min:1,max:64,placeholder:'sınırsız','aria-label':'Eşzamanlı ajan üst sınırı'}),
@@ -30,8 +29,8 @@ export function openNewTask(pre={}){
     h('div',null,'Ajan dosya koruması: ',h('b',null,SANDBOX_MODE[p.sandbox.mode]||p.sandbox.mode)),h('div',null,'Süreç denetimi: ',h('b',null,CONTAINMENT_MODE[p.containment.mode]||p.containment.mode)),
     h('div',{class:'muted'},'Ajanlar proje dizininde dosya yazar. Görev politikası global limitleri yalnızca sıkılaştırabilir.'));}).catch(()=>{summary.replaceChildren(h('b',null,'Özet'),h('div',{class:'muted'},'Güvenlik duruşu okunamadı.'));});
   const seg=(key,opts)=>{const wrap=h('div',{class:'seg',role:'group'});const btns=opts.map(([v,l])=>h('button',{type:'button','aria-pressed':String(f[key]===v)},l));btns.forEach((b,i)=>b.addEventListener('click',()=>{f[key]=opts[i][0];btns.forEach((x,j)=>x.setAttribute('aria-pressed',String(j===i)));sync();}));wrap.append(...btns);return wrap;};
-  const manualAgents=h('div',{class:'grid',style:{gridTemplateColumns:'1fr 1fr',gap:'8px'},hidden:true},h('label',{class:'field'},'İstenen ajan sayısı',f.desired),h('label',{class:'field'},'Eşzamanlı ajan üst sınırı',f.maxActive));
-  const manualBreak=h('div',{class:'grid',style:{gridTemplateColumns:'1fr 1fr 1fr',gap:'8px'},hidden:true},h('label',{class:'field'},'Düğüm başına dosya',f.files),h('label',{class:'field'},'Düğüm başına en çok dk',f.nodeMin),h('label',{class:'field'},'En çok düğüm',f.maxNodes));
+  const manualAgents=h('div',{class:'grid nt-grid2',style:{gap:'8px'},hidden:true},h('label',{class:'field'},'İstenen ajan sayısı',f.desired),h('label',{class:'field'},'Eşzamanlı ajan üst sınırı',f.maxActive));
+  const manualBreak=h('div',{class:'grid nt-grid3',style:{gap:'8px'},hidden:true},h('label',{class:'field'},'Düğüm başına dosya',f.files),h('label',{class:'field'},'Düğüm başına en çok dk',f.nodeMin),h('label',{class:'field'},'En çok düğüm',f.maxNodes));
   const sync=()=>{manualAgents.hidden=f.mode!=='manual';manualBreak.hidden=f.breakdown!=='manual';};
   const create=h('button',{class:'btn primary',type:'button'},'Görevi başlat');const cancel=h('button',{class:'btn',type:'button','data-modal-close':'1'},'Vazgeç');
   const body=h('div',{class:'stack',style:{gap:'12px'}},
@@ -42,7 +41,7 @@ export function openNewTask(pre={}){
       h('div',{class:'stack',style:{gap:'6px'}},h('span',{class:'muted'},'Ajan sayısı'),seg('mode',[['auto','Otomatik'],['manual','Elle']]),manualAgents),
       h('div',{class:'stack',style:{gap:'6px'}},h('span',{class:'muted'},'İzinli sağlayıcılar (hepsi seçiliyse kısıt yok)'),h('div',{class:'row'},provs.map(x=>h('label',{class:'check'},x.el,PROVIDER_NAME[x.p])))),
       h('div',{class:'stack',style:{gap:'6px'}},h('span',{class:'muted'},'İş bölümü'),seg('breakdown',[['auto','Otomatik'],['manual','Elle']]),manualBreak),
-      h('div',{class:'grid',style:{gridTemplateColumns:'1fr 1fr 1fr',gap:'8px'}},h('label',{class:'field'},'Çağrı bütçesi (≥3)',f.calls),h('label',{class:'field'},'Süre bütçesi (dk)',f.minutes),h('label',{class:'field'},'Token bütçesi',f.tokens)),
+      h('div',{class:'grid nt-grid3',style:{gap:'8px'}},h('label',{class:'field'},'Çağrı bütçesi (≥3)',f.calls),h('label',{class:'field'},'Süre bütçesi (dk)',f.minutes),h('label',{class:'field'},'Token bütçesi',f.tokens)),
       h('p',{class:'muted'},'En az 3 çağrı gerekir (plan + düğüm + sonuç raporu). Bütçe görev başladıktan sonra bu ekrandan artırılamaz.'))));
   const m=openModal({title:'Yeni görev',body,footer:[cancel,create],wide:true});
   create.addEventListener('click',async()=>{

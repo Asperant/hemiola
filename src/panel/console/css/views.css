@@ -77,9 +77,10 @@
  input[type=text],input[type=search],input[type=number],select{height:44px;font-size:16px}
  textarea{font-size:16px}
  .srow>input,.srow>select{width:100%;flex:none}
- label.check{min-height:44px}
+ /* One rule for every checkbox in the app: the whole label (box + text + padding) is the 44 px tap target and the box itself is a little larger. */
+ label.check{min-height:44px;min-width:44px;padding:0 var(--s-3);gap:var(--s-3)}
  .rail a.nav{height:44px}
- input[type=checkbox],input[type=radio]{width:22px;height:22px}
+ input[type=checkbox],input[type=radio]{width:24px;height:24px;flex:none}
  .tabs{flex-wrap:wrap;overflow:visible}
  .tabs a{height:44px}
  table.t td a[href]{display:inline-flex;align-items:center;min-width:44px;min-height:44px}

@@ -14,7 +14,7 @@ export const NAV=[
 export const SYSTEM_TABS=[['overview','Durum'],['runs','Çalıştırmalar'],['providers','Sağlayıcılar'],['system','Kaynaklar'],['security','Güvenlik'],['events','Olaylar']];
 export const systemTabs=active=>tabs(SYSTEM_TABS.map(([id,label])=>({id,label,href:'#/'+id})),active,'Sistem bölümleri');
 export const ROUTE_TITLE={chat:'Sohbet',overview:'Sistem durumu',tasks:'Görevler',runs:'Çalıştırmalar',providers:'Sağlayıcılar',system:'Kaynaklar',security:'Güvenlik',events:'Olaylar',projects:'Projeler',settings:'Ayarlar'};
-const WORKER={healthy:['ok','Servis sağlıklı','check'],busy:['info','Servis meşgul','play'],stopping:['warn','Servis kapanıyor','alert'],offline:['bad','Servis çevrimdışı','x'],stale:['bad','Servis yanıt vermiyor','alert'],recovering:['warn','Servis toparlanıyor','clock']};
+const WORKER={healthy:['ok','Servis sağlıklı','check'],busy:['info','Servis çalışıyor','play'],stopping:['warn','Servis kapanıyor','alert'],offline:['bad','Servis çevrimdışı','x'],stale:['bad','Servis yanıt vermiyor','alert'],recovering:['warn','Servis toparlanıyor','clock']};
 export const workerBadge=(w,sse)=>{
   // a healthy or busy background service is not news; the badge appears only when something needs the person's attention
   if(sse!=='lost'&&w&&(w.state==='healthy'||w.state==='busy'))return null;
@@ -44,7 +44,7 @@ export function renderRail(route,prefs){
 export function renderRailFoot(st,build){
   const w=st.res&&st.res.worker;const m=w&&WORKER[w.state];
   return [
-    h('div',{class:'row nw'},h('span',{class:['dot',m?'tone-'+m[0]:'tone-unk'],'aria-hidden':'true'}),h('span',{class:'label'},m?m[1]:'Servis: bilinmiyor')),
+    h('div',{class:'row nw'},h('span',{class:['dot',m?'tone-'+m[0]:'tone-unk'],'aria-hidden':'true'}),h('span',{class:'label',title:w&&w.state==='busy'?`Servis sağlıklı; şu an ${w.activeCalls||1} sağlayıcı çağrısı sürüyor.`:null},m?(w.state==='busy'&&w.activeCalls?`${m[1]} · ${w.activeCalls} çağrı`:m[1]):'Servis: bilinmiyor')),
     h('div',{class:'label mono faint',title:build&&build.head?`${build.branch||'(detached)'} @ ${build.head}`:'Sürüm bilgisi alınamadı'},build?`v${build.version||'?'} · ${build.head?build.head.slice(0,7):'—'}`:'v? · —'),
     h('div',{class:'row nw'},
       h('button',{class:'iconbtn',type:'button','data-act':'theme','aria-label':'Temayı değiştir (şu an: '+({auto:'otomatik',light:'açık',dark:'koyu'})[st.prefs.theme]+')',title:'Tema: '+({auto:'otomatik',light:'açık',dark:'koyu'})[st.prefs.theme]},icon(st.prefs.theme==='dark'?'moon':'sun')),
@@ -58,7 +58,7 @@ export function renderTop(crumbs,st,route){
     h('button',{class:'iconbtn mobile-only',type:'button','data-act':'menu','aria-label':'Menüyü aç'},icon('menu')),
     h('nav',{class:'crumbs','aria-label':'Konum'},crumbs.flatMap((c,i)=>[i?icon('chevron',{size:12}):null,c.href&&i<crumbs.length-1?h('a',{href:c.href},c.label):(i===crumbs.length-1?h('b',null,c.label):h('span',null,c.label))])),
     h('button',{class:'search',type:'button','data-act':'palette','aria-label':'Ara veya komut çalıştır (Ctrl+K)'},icon('search',{size:14}),h('span',null,'Ara veya komut çalıştır…'),h('kbd',null,'Ctrl K')),
-    route&&['chat','tasks'].includes(route.route)?null:h('button',{class:'btn primary desktop-only',type:'button','data-act':'new-task'},icon('plus'),'Yeni görev'),
+    route&&['chat','tasks'].includes(route.route)?null:h('button',{class:'btn primary',type:'button','data-act':'new-task'},icon('plus'),'Yeni görev'),
     h('button',{class:'iconbtn',type:'button','data-act':'attention','aria-label':n?`Dikkat gerektiren ${n} konu`:'Dikkat gerektiren konu yok',title:n?`${n} konu dikkat gerektiriyor`:'Müdahale gerektiren bir durum yok'},icon('bell'),n?h('span',{class:'count',style:{background:crit?'var(--bad)':'var(--warn)'}},String(Math.min(n,99))):null),
     workerBadge(st.res&&st.res.worker,st.sse),
   ];

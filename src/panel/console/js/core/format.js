@@ -23,3 +23,10 @@ export function midTrunc(p,max=48){p=String(p??'');if(p.length<=max)return p;con
 export const baseName=p=>String(p??'').split('/').filter(Boolean).pop()||String(p??'');
 export const callTail=id=>{const s=String(id??'');return s.length>14?'…'+s.slice(-12):s;};
 export const clampPct=v=>Math.max(0,Math.min(100,v));
+
+/** Antigravity carries the effort inside the model id (gemini-3.8-flash-low): shown as "gemini-3.8-flash · düşük" so every provider reads the same way. The id itself is never changed. */
+const EFFORT_TR={low:'düşük',medium:'orta',high:'yüksek',xhigh:'çok yüksek',max:'en yüksek'};
+export const modelLabel=(model,effort=null)=>{const m=/^(.+)-(low|medium|high|xhigh|max)$/.exec(String(model));const base=m&&!effort?m[1]:String(model);const e=effort||(m?m[2]:null);return e?`${base} · ${EFFORT_TR[e]||e}`:base;};
+
+/** Which providers/models actually run a task's steps (from its nodes): "Claude · sonnet, Codex · gpt-5.6-terra"; null until a step has been assigned. */
+export const executorsOf=(nodes,providerName)=>{const seen=new Set();for(const n of Array.isArray(nodes)?nodes:[]){if(n&&n.provider&&!(n.readOnly&&seen.size))seen.add(`${providerName(n.provider)}${n.model?' · '+n.model:''}`);}return seen.size?[...seen].join(', '):null;};

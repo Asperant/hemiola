@@ -37,7 +37,9 @@ export async function runTaskAction(taskId,action,{refresh}={}){
   }
   if(action==='cancel'){
     const running=EXEC.includes(task.status);
-    await confirmDialog({title:'Görevi iptal et',summary:`“${title}” iptal edilsin mi?`,confirmLabel:'Görevi iptal et',danger:true,typeId:running?shortId(id):null,
+    await confirmDialog({title:'Görevi iptal et',summary:`“${title}” iptal edilsin mi?`,confirmLabel:'Görevi iptal et',danger:true,
+      // The stale-screen guard is the server-side expectStatus; a running task asks for one explicit acknowledgement instead of typing an 8-character id.
+      checks:running?[{id:'cancel-ack',label:'Çalışan çağrının sonlandırılacağını ve yapılmış dosya değişikliklerinin geri alınmayacağını anlıyorum.'}]:[],
       effects:[['Ne olacak',running?'İptal isteği kaydedilir; worker çalışan çağrıyı sonlandırır ve yeni çağrı başlatmaz.':'Görev kalıcı olarak İPTAL EDİLDİ durumuna alınır.'],['Etki','Yapılmış dosya değişiklikleri SİLİNMEZ ve geri alınmaz.'],['Geri alma','İptal geri alınamaz; aynı istekle yeni görev başlatabilirsiniz.'],['Koruma','Durum değiştiyse işlem reddedilir (eski ekran koruması).']],
       run:async()=>{const r=await send(id,'cancel',{expectStatus});done(r.message?'İptal isteği kaydedildi (henüz uygulanmadı).':'Görev iptal edildi.');}});
     return;

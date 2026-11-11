@@ -20,7 +20,7 @@ export function openPalette({refresh}={}){
   const input=h('input',{type:'text',role:'combobox','aria-expanded':'true','aria-controls':'pal-list','aria-autocomplete':'list',placeholder:'Sayfa, görev kimliği, istem metni, proje, sağlayıcı…','aria-label':'Komut paleti',autocomplete:'off',spellcheck:'false'});
   const list=h('ul',{id:'pal-list',role:'listbox','aria-label':'Sonuçlar'});
   const el=h('div',{class:'modal-wrap',role:'presentation'},h('div',{class:'palette',role:'dialog','aria-modal':'true','aria-label':'Komut paleti'},input,list,h('div',{class:'hint'},'↑↓ seç · Enter çalıştır · Esc kapat · Tehlikeli işlemler onay penceresinden geçer')));
-  const mobile=!actionsAllowed(window.innerWidth).newTask;
+  const mobile=false;
   const pages=()=>NAV.flatMap(g=>g.items.map(([r,l,ic,t])=>({g:'Sayfalar',label:l,sub:t,ic,run:()=>navigate({route:r})})));
   const actions=()=>[
     ...(mobile?[]:[{g:'Eylemler',label:'Yeni görev',sub:'Görev oluştur',ic:'plus',run:()=>openNewTask()}]),

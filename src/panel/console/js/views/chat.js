@@ -5,7 +5,7 @@ import {get,post,settle,qs} from '../core/api.js';
 import {link,setQuery} from '../core/router.js';
 import {section,empty,skeleton,errBox,meter,kv,toneBadge,btn} from '../ui/components.js';
 import {openNewTask} from '../ui/newtask.js';
-import {fmtAgo,fmtDur,firstLine,promptTitle,midTrunc} from '../core/format.js';
+import {fmtAgo,fmtDur,firstLine,promptTitle,midTrunc,modelLabel,executorsOf} from '../core/format.js';
 import {providerName,TASK_STATUS,stopInfo} from '../core/i18n.js';
 import {toast} from '../ui/toast.js';
 import {icon} from '../ui/icons.js';
@@ -178,7 +178,7 @@ function parseModelPref(value){try{return typeof value==='string'?JSON.parse(val
 /** Compact model picker. "Otomatik" is the default; models are grouped by provider so the list stays scannable. */
 function modelSelect(models,value,name,revision=null){
  const groups=new Map();for(const m of models){const list=groups.get(m.provider)||[];list.push(m);groups.set(m.provider,list);}
- const optionsFor=m=>(m.effortOptions?.length?m.effortOptions:[null]).map(e=>{const option={provider:m.provider,model:m.model,effort:e};return h('option',{value:modelKey(option),selected:modelKey(value)===modelKey(option),title:m.label||null},`${m.model}${e?' · '+effortName(e):''}`);});
+ const optionsFor=m=>(m.effortOptions?.length?m.effortOptions:[null]).map(e=>{const option={provider:m.provider,model:m.model,effort:e};return h('option',{value:modelKey(option),selected:modelKey(value)===modelKey(option),title:m.label||null},modelLabel(m.model,e));});
  return h('select',{class:'input model-select','data-bind':name,'data-user-state':name==='new-model'?'':null,'data-revision':revision==null?null:String(revision),'data-saved-value':modelKey(value),'aria-label':'Model','title':'Yanıtı hangi modelin vereceği. Otomatik seçim uygun modeli kendisi seçer.'},
   h('option',{value:'auto',selected:!value},'Model: Otomatik'),[...groups].map(([provider,list])=>h('optgroup',{label:providerName(provider)},list.flatMap(optionsFor))));
 }
@@ -320,6 +320,7 @@ function approvalCard(action){
   risks.length?h('ul',{class:'chat-action-risks','aria-label':'Onay gerektiren riskler'},risks.map(r=>h('li',{'data-code':r.code,title:r.reason},RISK_TEXT[r.code]||r.reason))):null,
   h('p',{class:'chat-card-task'},'Başlatılacak görev: ',h('b',null,actionTitle||'—')),
   h('p',{class:'faint'},'Görev, git ile korunan proje klasöründe çalışır. Bittiğinde değişiklikleri inceleyebilir ve geri alabilirsiniz.'),
+  h('p',{class:'faint'},'Görevi hangi sağlayıcının yürüteceği otomatik yönlendirmeyle belirlenir; sohbet için seçtiğiniz model yalnızca sohbet yanıtlarını etkiler.'),
   h('details',{class:'chat-edit'},h('summary',null,'Görevi düzenle'),
    h('div',{class:'stack'},
     h('label',{class:'field'},h('b',null,'Görev başlığı'),h('input',{class:'input',type:'text',maxlength:80,value:actionTitle,'aria-label':'Onaylanan görev başlığı','data-chat-approved-title':'','data-bind':`chat-approval-title:${action.id}:${action.decided_at??0}`})),
@@ -349,9 +350,10 @@ function renderTaskCard(id,data,action,conv){
  const needsAttention=['BLOCKED','FAILED'].includes(status);const code=(task.outcome&&task.outcome.code)||(task.blocked&&task.blocked.reason);
  const canRevert=action?.kind==='suggest_revert'&&action.status==='needs_confirmation'&&diff?.revertAvailable&&diff.commit&&diff.head;
  return h('section',{class:['chat-live-task','chat-card','task-card','tone-card-'+meta.tone],'aria-label':'Bağlı görev'},
-  h('div',{class:'chat-card-head'},icon('list'),h('b',{class:'trunc'},title),h('span',{class:'sp'}),toneBadge(meta.tone,meta.label,meta.icon)),
+  h('div',{class:'chat-card-head'},icon('list'),h('b',{class:'trunc'},title),h('span',{class:'sp'}),toneBadge(meta.tone,meta.label,meta.icon),task.reverted?toneBadge('warn','geri alındı','refresh'):null),
   active||status==='COMPLETED'?meter('İlerleme',status==='COMPLETED'?100:progress,{text:`%${Math.round(status==='COMPLETED'?100:progress)}${nodes.length?` · ${done}/${nodes.length} adım`:''}`,tone:status==='COMPLETED'?'ok':'info'}):null,
   phase?h('div',{class:'faint'},phase):null,
+  h('div',{class:'faint','data-task-executor':''},executorsOf(nodes,providerName)?'Yürüten: '+executorsOf(nodes,providerName):'Yürüten sağlayıcı otomatik seçilir (sohbet modelinizden bağımsız).'),
   needsAttention?h('p',{class:'chat-card-note'},stopInfo(code).title,'. ',h('span',{class:'faint'},stopInfo(code).explain)):null,
   files.length?h('div',{class:'chat-task-files-wrap'},h('span',{class:'faint'},`${files.length} dosya değişti`),h('ul',{class:'chat-task-files','aria-label':'Değişen dosyalar'},files.slice(0,6).map(f=>h('li',null,midTrunc?midTrunc(f,40):f)))):null,
   actions.length?h('div',{class:'chat-retry-actions'},actions):null,
@@ -379,9 +381,9 @@ export function parseInline(text){
   if(token[0]==='`')out.push({type:'code',text:token.slice(1,-1)});
   else if(token.startsWith('**'))out.push({type:'strong',text:token.slice(2,-2)});
   else if(token[0]==='*')out.push({type:'em',text:token.slice(1,-1)});
-  else {const m=/^\[([^\]]+)\]\(([^)]+)\)$/.exec(token),url=m?.[2]||'';if(m&&/^(https?:|mailto:)/i.test(url))out.push({type:'link',text:m[1],href:url});else out.push(token);}
+  else {const m=/^\[([^\]]+)\]\(([^)]+)\)$/.exec(token),url=m?.[2]||'';if(m&&/^(https?:|mailto:)/i.test(url))out.push({type:'link',text:m[1],href:url});else if(m&&/^file:\/\//i.test(url)){let path=url.replace(/^file:\/\//i,'');try{path=decodeURIComponent(path);}catch{/* keep the raw path */}out.push({type:'code',text:m[1],title:path});}/* a local file link cannot be opened from a browser page: show the name as code, the full path as a tooltip */else out.push(token);}
   at=index+token.length;
  }
  if(at<text.length)out.push(text.slice(at));return out;
 }
-function renderInline(text){return parseInline(text).map(part=>{if(typeof part==='string')return part;if(part.type==='code')return h('code',null,part.text);if(part.type==='strong')return h('strong',null,part.text);if(part.type==='em')return h('em',null,part.text);return h('a',{href:part.href,target:'_blank',rel:'noopener noreferrer'},part.text);});}
+function renderInline(text){return parseInline(text).map(part=>{if(typeof part==='string')return part;if(part.type==='code')return h('code',{title:part.title||null},part.text);if(part.type==='strong')return h('strong',null,part.text);if(part.type==='em')return h('em',null,part.text);return h('a',{href:part.href,target:'_blank',rel:'noopener noreferrer'},part.text);});}

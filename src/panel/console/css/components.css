@@ -34,6 +34,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .row{display:flex;align-items:center;gap:var(--s-4);flex-wrap:wrap}.row.nw{flex-wrap:nowrap}.stack{display:flex;flex-direction:column;gap:var(--s-4)}
 .sp{flex:1}
 .grid{display:grid;gap:var(--gap)}
+.nt-grid2{grid-template-columns:1fr 1fr}.nt-grid3{grid-template-columns:1fr 1fr 1fr}@media (max-width:560px){.nt-grid2,.nt-grid3{grid-template-columns:1fr}}
 .sec{background:var(--surface);border:var(--bw) solid var(--border);border-radius:var(--r-2);min-width:0}
 .sec>header{display:flex;align-items:center;gap:var(--s-4);padding:var(--s-4) var(--s-5);border-bottom:var(--bw) solid var(--border);min-height:36px}
 .sec>header h2,.sec>header h3{font-size:var(--fs-md)}
@@ -105,8 +106,9 @@ button.chip{cursor:pointer}button.chip[aria-pressed="true"]{background:var(--acc
 .impact{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:var(--s-3)}
 .impact li{display:grid;grid-template-columns:96px 1fr;gap:var(--s-4)}.impact li b{color:var(--text-2);font-weight:600}
 /* notifications sit at the top, below the bar: at the bottom they covered the composer's send button and the dialogs' confirm buttons */
-#toasts{position:fixed;right:var(--s-6);top:calc(var(--top-h) + var(--s-4));display:flex;flex-direction:column;gap:var(--s-3);z-index:var(--z-toast);max-width:min(420px,calc(100vw - 32px));pointer-events:none}/* text only: clicks always reach the controls underneath */
-@media (max-width:767px){#toasts{left:var(--s-4);right:var(--s-4);max-width:none}}
+/* Bottom corner, not under the top bar: toasts used to cover the page's primary action buttons (Yeni görev, Proje ekle…) for six seconds. */
+#toasts{position:fixed;right:var(--s-6);bottom:var(--s-6);display:flex;flex-direction:column;gap:var(--s-3);z-index:var(--z-toast);max-width:min(420px,calc(100vw - 32px));pointer-events:none}/* text only: clicks always reach the controls underneath */
+@media (max-width:767px){#toasts{left:var(--s-4);right:var(--s-4);max-width:none;bottom:calc(var(--bottom-h) + var(--s-4))}}
 .toast{background:var(--text);color:var(--text-inverse);padding:var(--s-4) var(--s-5);border-radius:var(--r-2);display:flex;gap:var(--s-4);align-items:flex-start}
 .toast.bad{background:var(--bad);color:var(--text-inverse)}
 .palette{width:min(620px,100%);background:var(--surface);border:var(--bw) solid var(--control-border);border-radius:var(--r-3);overflow:hidden}
