@@ -104,3 +104,11 @@ test('M13 mevcut davranış: bayraklı sağlayıcıda (codex) "--effort destekle
  assert.equal(seen.length,2,'one rejected call with the flag, one retry without it');assert.ok(seen[0]!==undefined&&seen[1]===undefined,JSON.stringify(seen));
  assert.equal(r.events(id,'model_incompatible').length,1);
 });
+
+test('M-help the effort levels are found in the real, wrapped Claude Code help layout',async()=>{
+ const {parseHelpEfforts}=await import('../src/claw/capability-check.js');
+ const claude2312='  --effort <level>                      Effort level for the current session\n                                        (low, medium, high, xhigh, max)\n  --environment <environment_id>        Create a new cloud session';
+ assert.deepEqual(parseHelpEfforts(claude2312),['low','medium','high','xhigh','max']);
+ assert.deepEqual(parseHelpEfforts('  --effort            Reasoning effort for the current CLI session (low|medium|high|xhigh|max)'),['low','medium','high','xhigh','max']);
+ assert.deepEqual(parseHelpEfforts('no such flag (low, medium)'),[]);
+});

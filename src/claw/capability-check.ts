@@ -10,6 +10,8 @@ export type ModelMeta={description?:string;efforts?:string[];priority?:number;/*
 export type Capability={provider:Provider;available:boolean;version:string;efforts:string[];models:string[];fullAccess:boolean;health:'healthy'|'unknown'|'unavailable';metadata?:Record<string,ModelMeta>;imageInput?:'file-read'|'none'|'unverified';/** Result of the local non-interactive contract check (absent when not checked). */contract?:ContractResult;/** Why the provider is unavailable when that is a contract failure (`provider_contract: ...`). */reason?:string};
 export type ContractMode='off'|'warn'|'enforce';
 const ROUTABLE_EFFORTS=new Set(['low','medium','high','xhigh','max']);
+/** `--effort <level>  Effort level for the current session (low, medium, …)`: the option text wraps, so the level list can sit a few hundred characters after the flag (Claude Code 2.1.312 puts it ~120 away; a 100-character window silently found nothing and left every Claude model without effort choices). */
+export function parseHelpEfforts(helpText:string):string[]{const m=/--effort[\s\S]{0,400}?\(([^)]+)\)/i.exec(helpText);return m?.[1]?.split(/[,|]/).map(e=>e.trim()).filter(e=>ROUTABLE_EFFORTS.has(e))??[];}
 /** The current adapter contract only routes Gemini models; other CLI catalog entries stay visible as unsupported. */
 export const antigravityModelEligible=(model:string)=>/^gemini-/i.test(model);
 /** `opts.contract`: 'off' (default for programmatic callers) skips the check; 'warn' records it; 'enforce' marks a provider that definitely lacks what the orchestrator launches it with as unavailable. Only `--version`/`--help` are run: no model call, no credentials. */
@@ -27,8 +29,7 @@ export async function discover(provider:Provider,overrideCommand?:string,opts:{c
 
  if(provider==='antigravity'){const r=await command(bin,['models']);if(r.ok){const discovered=[...new Set([...r.stdout.matchAll(/\b(?:gemini|claude|gpt)-[a-z0-9.]+(?:-[a-z0-9.]+)*/g)].map(m=>m[0]))];for(const line of r.stdout.split('\n')){const [id,label]=line.split('\t');if(id&&label&&discovered.includes(id.trim()))metadata[id.trim()]={description:label.trim().slice(0,120),routing:antigravityModelEligible(id.trim())?'eligible':'disabled'};}models=discovered;health='healthy';}}
  // Runtime provider defaults are valid fallback; no guessed model id is sent.
- const effortMatch=/--effort[\s\S]{0,100}?\(([^)]+)\)/i.exec(helpText);
- const helpEfforts=effortMatch?.[1]?.split(/[,|]/).map(e=>e.trim()).filter(e=>ROUTABLE_EFFORTS.has(e))??[];
+ const helpEfforts=parseHelpEfforts(helpText);
  if(provider==='claude')for(const model of models){
   const supported=model==='opus'?helpEfforts:helpEfforts.filter(e=>['low','medium','high'].includes(e));
   metadata[model]={efforts:supported};
