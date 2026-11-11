@@ -113,12 +113,16 @@ export default {
    if(!content){if(status){status.textContent='Göndermek için bir mesaj yazın.';status.dataset.error='1';}input?.focus();return;}
    el.disabled=true;
    try{
+    const createdHere=!ctx.route.id&&!form._conversationId;
     const id=ctx.route.id||await ensureConversation(form);
     const hasImage=(form._chatAttachments||[]).some(a=>a.kind==='image'),model=form._chatSelectedModel;
     await post('/api/conversations/'+escPath(id)+'/messages',{content,attachmentIds:(form._chatAttachments||[]).map(a=>a.id),...(form._imageContinue===true&&hasImage&&model?{unverifiedImageModel:{provider:model.provider,model:model.model,effort:model.effort??null}}:{})});
     if(input)input.value='';saveDraft(ctx.route.id||'new','');form._chatAttachments=[];form._imageContinue=false;form._conversationId=null;
     if(!ctx.route.id)location.hash='#/chat/'+encodeURIComponent(id);else ctx.refresh();
-   }catch(e){toast(e.message||'Mesaj gönderilemedi; metniniz korunuyor.',{tone:'bad'});el.disabled=false;}
+   }catch(e){
+    // A first message that fails (missing project folder, unavailable model) must not leave an empty "Yeni sohbet" behind or keep the project picker locked: the person has to be able to fix the choice and send again.
+    if(createdHere&&form?._conversationId&&!(form._chatAttachments||[]).length){const orphan=form._conversationId;form._conversationId=null;try{await post('/api/conversations/'+escPath(orphan)+'/delete',{});}catch{/* the empty chat stays in the list; nothing else to do */}const picker=form.querySelector('[data-bind="new-project"]');if(picker){picker.disabled=false;picker.title='';}}
+    toast(e.message||'Mesaj gönderilemedi; metniniz korunuyor.',{tone:'bad'});el.disabled=false;}
   },
   'choose-chat-files'(arg,el){el.closest('[data-chat-composer]')?.querySelector('[data-chat-files]')?.click();},
   async 'remove-chat-attachment'(arg,el,ctx){const form=el.closest('[data-chat-composer]'),index=Number(el.dataset.index),attachment=form?._chatAttachments?.[index];if(!form||!attachment)return;el.disabled=true;try{await post('/api/chat/attachments/'+escPath(attachment.id)+'/delete',{conversationId:ctx.route.id||form._conversationId});removeChatAttachment(form,index);}catch(e){toast(e.message||'Dosya eki kaldırılamadı.',{tone:'bad'});el.disabled=false;}},

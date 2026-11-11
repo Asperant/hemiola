@@ -61,3 +61,12 @@ test('a durably marked attachment cannot bind to a new message and bound marked 
  const file=join(dataDir,'attachments',conversation.id,(store.db.prepare('SELECT sha256 FROM attachments WHERE id=?').get(attachment.id) as any).sha256);
  assert.deepEqual(service.recoverPendingDeletes(),{recovered:0,pending:1});assert.equal(existsSync(file),true,'recovery refuses to unlink an unexpectedly bound flagged attachment');
 });
+
+test('a very long file name keeps its extension and an empty file gets an honest message',t=>{
+ const {dataDir,store,conversation}=rig(t),service=new ChatAttachments(store.db,dataDir);
+ const name='a'.repeat(180)+'.txt';
+ const added=service.add({conversationId:conversation.id,name,mime:'text/plain',data:Buffer.from('hello'),configuredMax:1_000_000}) as any;
+ const saved=store.db.prepare('SELECT name FROM attachments WHERE conversation_id=?').get(conversation.id) as {name:string};
+ assert.ok(saved.name.length<=160);assert.ok(saved.name.endsWith('.txt'),saved.name);void added;
+ assert.throws(()=>service.add({conversationId:conversation.id,name:'empty.txt',mime:'text/plain',data:Buffer.alloc(0),configuredMax:1_000_000}),/Dosya boş\./);
+});

@@ -15,7 +15,8 @@ export async function readBoundedUpload(stream:Readable,maxBytes:number){
 const TEXT_EXT=new Set(['.txt','.md','.csv','.json','.xml','.yaml','.yml','.toml','.log','.ts','.tsx','.js','.jsx','.mjs','.cjs','.py','.go','.rs','.java','.kt','.swift','.sh','.sql','.html','.css']);
 const TEXT_MIME=new Set(['text/plain','text/markdown','text/csv','application/json','application/xml','text/xml','application/yaml','text/yaml','text/x-python','text/x-shellscript','text/x-sql','text/html','text/css','text/javascript','application/javascript','application/typescript','text/typescript','application/toml','text/x-rust','text/x-go']);
 const IMAGE_EXT=new Set(['.png','.jpg','.jpeg','.webp','.gif']);
-function displayName(value:string){const base=value.replace(/\\/g,'/').split('/').pop()||'attachment';return base.replace(/[\u0000-\u001f\u007f]/g,'').slice(0,160)||'attachment';}
+/** Long names are shortened in the middle: cutting the end would drop the extension, and a valid .txt would then be refused as an unsupported type. */
+function displayName(value:string){const base=(value.replace(/\\/g,'/').split('/').pop()||'attachment').replace(/[\u0000-\u001f\u007f]/g,'');if(base.length<=160)return base||'attachment';const ext=extname(base).slice(0,16);return base.slice(0,160-ext.length)+ext;}
 function classify(name:string,mime:string,data:Buffer):'text'|'image'|'binary'{
  const ext=extname(name).toLowerCase(),type=mime.trim().toLowerCase();if(!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(type))throw new Error('MIME türü geçersiz.');
  if(IMAGE_EXT.has(ext)){
@@ -38,7 +39,8 @@ export class ChatAttachments{
   return this.db.transaction(()=>{
   if(!this.db.prepare('SELECT 1 FROM conversations WHERE id=?').get(input.conversationId))throw new Error('Sohbet bulunamadı.');
   const name=displayName(input.name),kind=classify(name,input.mime,input.data),max=Math.min(input.configuredMax,input.preferenceMax??input.configuredMax,kind==='image'?10_000_000:2_000_000);
-  if(input.data.length<1||input.data.length>max)throw new Error('Dosya boyutu bu sohbetin sınırını aşıyor.');
+  if(input.data.length<1)throw new Error('Dosya boş.');
+  if(input.data.length>max)throw new Error('Dosya boyutu bu sohbetin sınırını aşıyor.');
   const pending=this.db.prepare('SELECT COUNT(*) n FROM attachments WHERE conversation_id=? AND message_id IS NULL AND delete_pending=0').get(input.conversationId) as {n:number};if(pending.n>=10)throw new Error('Bir mesaja en fazla 10 dosya eklenebilir.');
   const screen=kind==='text'?screenText(input.data.toString('utf8'),{general:true}):null,secretFlag=screen&&!screen.ok?1:0,sha256=createHash('sha256').update(input.data).digest('hex'),id=randomUUID(),dir=this.chatDir(input.conversationId,true),path=join(dir,sha256);let created=false;
   if(this.db.prepare('SELECT 1 FROM attachments WHERE conversation_id=? AND sha256=? AND delete_pending=1 LIMIT 1').get(input.conversationId,sha256))throw new Error('Ek temizliği beklemede; lütfen yeniden deneyin.');
