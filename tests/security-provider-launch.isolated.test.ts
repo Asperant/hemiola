@@ -75,3 +75,12 @@ test('failed IPC send never reports a provider request as dispatched and termina
  assert.equal(sendIntercepted,true,'the test intercepts the spawned sandbox supervisor send');assert.equal(sandboxEstablished,true,'the sandbox is established before the request send');assert.equal(dispatched,false,'a failed IPC send is not evidence that the request reached the worker');assert.equal(rejection?.code,'channel');assert.equal(rejection?.termination?.treeTerminated,true,'the worker process tree is confirmed gone before rejection');
  assert.equal(providerWasExecuted(),'','the provider tripwire remains empty');
 });
+
+test('owner acceptance does not launch outside enforce-agents, for another provider, or for a blocked policy',async()=>{
+ const spawned:number[]=[];const hooks={onSpawn:(pid:number)=>spawned.push(pid)};
+ for(const mode of ['off','enforce-readonly'] as const)await assert.rejects(createExecutor(worker,{mode,dataDir:HERMETIC.root,acceptedProviders:['claude']})(request('claude',hooks)),(error:any)=>error instanceof SandboxError&&error.code==='provider-policy'&&/policy is unverified/.test(error.message),mode);
+ await assert.rejects(createExecutor(worker,{mode:'enforce-agents',dataDir:HERMETIC.root,acceptedProviders:['claude']})(request('codex',hooks)),(error:any)=>error instanceof SandboxError&&error.code==='provider-policy');
+ const policy=policyFor('claude')!,prior=policy.status;
+ try{policy.status='blocked';await assert.rejects(createExecutor(worker,{mode:'enforce-agents',dataDir:HERMETIC.root,acceptedProviders:['claude']})(request('claude',hooks)),(error:any)=>error instanceof SandboxError&&/policy is blocked/.test(error.message));}finally{policy.status=prior;}
+ assert.deepEqual(spawned,[],'no worker was spawned');assert.equal(providerWasExecuted(),'','provider tripwire remains empty');
+});

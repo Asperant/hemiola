@@ -10,6 +10,10 @@ Live use requires an end-to-end reviewed policy that prevents agents from readin
 
 The follow-up source audit found no safe mount-only adjustment for the direct CLIs: Claude's mounted `~/.claude` contains login/configuration and conversation state, Codex's `~/.codex` contains `auth.json`, configuration and sessions, and Antigravity's dedicated mount still exposes its token and conversation state to that worker. All three also share host network egress. A viable `verified` design needs a provider-compatible host-side credential broker so secrets never enter worker mounts, environment, arguments, IPC or logs, plus default-deny per-provider egress through a reviewed proxy/network boundary that the host verifies before dispatch. That infrastructure is not present; narrowing mounts or marking policies verified would not close the exposure.
 
+### Owner acceptance of the residual risk (2026-11-11, opt-in)
+
+The `unverified` status is not changed. The owner can accept the documented residual risk **per provider** with the config field `acceptedProviderRisk` (e.g. `["claude","codex","antigravity"]`; default `[]`, file-only, not editable from the panel). Effects: the provider-policy refusal is lifted for exactly those providers **only** when `sandboxMode` is `enforce-agents` (the agent sandbox, private HOME, read-only `.git`, PID containment still apply); `blocked` policies can never be accepted; the service logs `provider_risk_accepted` on start. What is accepted: the provider's own worker can read that provider's login/session state (the same exposure as running that CLI yourself) and the network is shared. It is not a credential broker or an egress boundary; neither exists.
+
 ## Historical status — 2026-10-24 (superseded)
 
 The design was then described as implemented, enabled in production and accepted. Historical validation included Claude/Codex/Antigravity attempts in separate instances and production runs. Those records describe earlier conditions only; the current fail-closed decision above governs.

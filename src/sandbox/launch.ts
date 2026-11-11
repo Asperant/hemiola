@@ -20,6 +20,8 @@ export type SandboxSettings=Supervision&{
  /** Pinned absolute path of bwrap (default /usr/bin/bwrap). Never looked up through PATH; must pass the trust checks in trust.ts. */
  bwrapPath?:string;
  home?:string;node?:string;
+ /** Providers whose OWNER explicitly accepted the residual risk of an `unverified` policy (config `acceptedProviderRisk`). Never lifts a `blocked` policy and never lifts `enforce-agents`. */
+ acceptedProviders?:readonly string[];
  /** TEST SEAMS ONLY. They are not part of the configuration schema and nothing in the service sets them. They let hermetic tests exercise mock launches. */
  testing?:{trustedOwners?:number[];trustFs?:TrustFs;mutateArgs?:(args:string[])=>string[];/** hermetic mechanism tests only: permit mock workers with an UNVERIFIED policy; blocked policies remain refused */allowUnverifiedProviderPolicy?:boolean;/** agent sandbox only: where the provider command is found (a fake provider in tests) */resolveBinary?:(provider:string)=>string|null};
 };

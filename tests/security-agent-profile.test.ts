@@ -123,6 +123,15 @@ const fakeHome=(t:any)=>{
  const bin=join(b,'bin/claude');w(bin,'#!/bin/sh\n');chmodSync(bin,0o755);const worker=join(b,'w/worker.mjs');w(worker,'//');
  return {b,home,data,proj,bin,worker,settings:{mode:'enforce-agents' as const,dataDir:data,home,testing:{allowUnverifiedProviderPolicy:true,resolveBinary:(p:string)=>p==='claude'?bin:null}}};
 };
+test('AP4c owner acceptance is per provider, never lifts a blocked policy, and the profile stays the confined agent profile',t=>{
+ const f=fakeHome(t);const settings={mode:'enforce-agents' as const,dataDir:f.data,home:f.home,acceptedProviders:['claude'],testing:{resolveBinary:(p:string)=>p==='claude'?f.bin:null}};
+ const p=deriveAgentProfile({cwd:f.proj,entry:f.worker,provider:'claude',readOnly:false},settings);
+ assert.deepEqual(p.state.map(s=>s.path),[join(f.home,'.claude')],'only the accepted provider\'s own reviewed state is mounted');assert.deepEqual(p.overlays,[join(f.proj,'.git')],'.git overlay is unchanged');
+ assert.throws(()=>deriveAgentProfile({cwd:f.proj,entry:f.worker,provider:'codex',readOnly:false},settings),(error:any)=>error instanceof SandboxError&&error.code==='provider-policy'&&/policy is unverified/.test(error.message),'an unaccepted provider stays refused');
+ const policy=PROVIDER_POLICY.claude,prior=policy.status;
+ try{policy.status='blocked';assert.throws(()=>deriveAgentProfile({cwd:f.proj,entry:f.worker,provider:'claude',readOnly:false},settings),(error:any)=>error instanceof SandboxError&&/policy is blocked/.test(error.message),'owner acceptance cannot lift a blocked policy');}finally{policy.status=prior;}
+ assert.deepEqual(schema.parse({}).acceptedProviderRisk,[],'default: no provider risk accepted');assert.throws(()=>schema.parse({acceptedProviderRisk:['nonesuch']}));
+});
 test('AP5 derivation from a fake HOME: reviewed state only, program link, .git overlay for writers, nothing sensitive else',t=>{
  const f=fakeHome(t);const p=deriveAgentProfile({cwd:f.proj,entry:f.worker,provider:'claude',readOnly:false},f.settings);
  assert.equal(p.access,'write');assert.deepEqual(p.state.map(s=>s.path),[join(f.home,'.claude')]);assert.deepEqual(p.overlays,[join(f.proj,'.git')]);assert.deepEqual(p.bins,[{name:'claude',target:f.bin}]);

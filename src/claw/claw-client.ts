@@ -65,9 +65,10 @@ export const createExecutor=(workerUrl:URL=PROVIDER_WORKER,sandbox?:SandboxSetti
  if(input.signal?.aborted){reject(new ProviderAborted(true,null,0,null));return;}// never spawn after a stop
  const policy=policyFor(input.provider);
  const testingOverride=policy?.status==='unverified'&&(sandbox?.testing?.allowUnverifiedProviderPolicy===true||containment?.testing?.allowUnverifiedProviderPolicy===true);
- const verifiedLaunch=policy?.status==='verified'&&sandbox?.mode==='enforce-agents';
+ const ownerAccepted=policy?.status==='unverified'&&sandbox?.acceptedProviders?.includes(input.provider)===true;
+ const verifiedLaunch=(policy?.status==='verified'||ownerAccepted)&&sandbox?.mode==='enforce-agents';
  if(isProviderWorker&&!testingOverride&&!verifiedLaunch){
-  const reason=!policy?`no provider policy exists for ${input.provider}`:policy.status!=='verified'?`the ${input.provider} provider policy is ${policy.status}; provider credentials/session state can be read by the worker and network egress is shared`:`the verified ${input.provider} policy requires sandboxMode "enforce-agents" (current mode: ${sandbox?.mode??'off'})`;
+  const reason=!policy?`no provider policy exists for ${input.provider}`:policy.status!=='verified'?`the ${input.provider} provider policy is ${policy.status}; provider credentials/session state can be read by the worker and network egress is shared${policy.status==='unverified'?` (the owner may accept this residual risk per provider with config "acceptedProviderRisk"; the agent sandbox is still required)`:''}`:`the verified ${input.provider} policy requires sandboxMode "enforce-agents" (current mode: ${sandbox?.mode??'off'})`;
   reject(new SandboxError(`Provider launch refused (provider-policy): ${reason}. The provider worker was not started`,'provider-policy'));return;
  }
  if(input.inactivityMs&&input.inactivityMs>0&&containment?.mode!=='pidns-required'){reject(new Error(`Inactivity watchdog refused: it requires processContainment "pidns-required" (verified, fail-closed process-tree termination), not "${containment?.mode??'off'}"; nothing was started`));return;}// a stall report is only truthful when the tree end is verified
