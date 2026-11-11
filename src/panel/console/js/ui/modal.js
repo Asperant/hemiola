@@ -39,10 +39,10 @@ export const closeModal=()=>{if(current)current.close();};
  *  typeId:  the exact text the operator must type (task id) before the confirm button enables
  *  run():   async → resolves to close the dialog; a thrown error is shown inline and the dialog stays open
  */
-export function confirmDialog({title,summary,effects=[],checks=[],typeId=null,confirmLabel='Onayla',danger=false,run}){
+export function confirmDialog({title,summary,effects=[],checks=[],typeId=null,confirmLabel='Onayla',cancelLabel='Vazgeç',danger=false,run}){
   return new Promise(resolve=>{
     const state={};const confirm=h('button',{class:['btn',danger?'danger solid':'primary'],type:'button',},confirmLabel);
-    const cancel=h('button',{class:'btn',type:'button','data-modal-close':'1'},'Vazgeç');
+    const cancel=h('button',{class:'btn',type:'button','data-modal-close':'1'},cancelLabel);
     const typed=typeId?h('input',{type:'text',autocomplete:'off',spellcheck:'false','aria-label':'Görev kimliğini yazın',placeholder:typeId,'data-autofocus':'1'}):null;
     const boxes=checks.map(c=>({c,el:h('input',{type:'checkbox','aria-label':c.label})}));
     const ready=()=>(!typed||typed.value.trim()===typeId)&&boxes.every(b=>b.el.checked);

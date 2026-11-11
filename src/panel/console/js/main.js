@@ -7,7 +7,7 @@ import {parseHash,drawerOf,setQuery,navigate,link} from './core/router.js';
 import {connect,on,serverNow} from './core/sse.js';
 import {tickText,skeleton,errBox} from './ui/components.js';
 import {buildShell,renderRail,renderRailFoot,renderTop,renderBottom,ROUTE_TITLE} from './ui/shell.js';
-import {closeModal,modalOpen} from './ui/modal.js';
+import {closeModal,modalOpen,confirmDialog} from './ui/modal.js';
 import {openPalette,paletteOpen,closePalette} from './ui/palette.js';
 import {openNewTask} from './ui/newtask.js';
 import {runTaskAction} from './ui/actions.js';
@@ -92,7 +92,24 @@ async function syncDrawer(force){
 function closeDrawer(){const r=parseHash();if(r.route==='runs'&&r.id&&!r.query.drawer)navigate({route:'runs',query:r.query},{replace:false});else setQuery({drawer:null},{replace:false});}
 
 // ---------- navigation ----------
+// Unsaved edits: leaving a page whose view reports `dirty()` (Settings) asks first. The hash has already changed when the browser tells us, so the previous one is put back and the person decides.
+let committedHash=location.hash,allowedHash=null,guardOpen=false;
+const dirtyView=()=>!!(page.view&&typeof page.view.dirty==='function'&&page.view.dirty());
+function guardedRoute(){
+  const next=location.hash;
+  if(allowedHash===next){allowedHash=null;route();return;}
+  const target=parseHash(next),cur=page.route;
+  const same=cur&&target.route===cur.route&&target.id===cur.id&&target.tab===cur.tab;
+  if(same||!dirtyView()){route();return;}
+  history.replaceState(null,'',committedHash);
+  if(guardOpen)return;guardOpen=true;
+  confirmDialog({title:'Kaydedilmemiş değişiklikler var',summary:'Bu sayfada kaydetmediğiniz değişiklikler var. Şimdi ayrılırsanız kaybolur.',
+    effects:[['Kal','Ayarlar sayfasında kalıp değişiklikleri kaydedebilirsiniz.'],['Ayrıl','Kaydedilmemiş değişiklikler atılır; kayıtlı değerler değişmez.']],
+    confirmLabel:'Değişiklikleri at ve ayrıl',cancelLabel:'Sayfada kal',danger:true,run:async()=>{}}).then(left=>{guardOpen=false;if(left){allowedHash=next;location.hash=next;}});
+}
+window.addEventListener('beforeunload',e=>{if(dirtyView()){e.preventDefault();e.returnValue='';}});
 function route(){
+  committedHash=location.hash;
   const r=parseHash();const view=pick(r);const key=pageKey(r);const prevKey=page.key;
   const sameQuery=(a,b)=>{const x={...a.query},y={...b.query};delete x.drawer;delete y.drawer;return JSON.stringify(x)===JSON.stringify(y);};
   const prev=page.route;
@@ -176,7 +193,7 @@ async function boot(){
   const root=$('#app');app=buildShell();root.append(app);viewEl=$('#view');
   paintShell();
   document.addEventListener('click',onClick);document.addEventListener('keydown',onKey);document.addEventListener('input',onInput);document.addEventListener('change',onChange);
-  window.addEventListener('hashchange',route);
+  window.addEventListener('hashchange',guardedRoute);
   subscribe(()=>{paintShell();});
   on('rev',refreshSoon);
   on('res',()=>{paintShell();if(page.view&&page.view.live&&page.model)paint();});
