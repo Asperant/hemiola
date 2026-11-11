@@ -68,7 +68,7 @@ export function providerSummary(d:Deps,p:ProviderName){
  const disabled=!!(info?.userDisabled)||!enabledBySettings||policy?.enabled===false||!d.config.providers.includes(p);
  const authError=cap?.status==='auth_error';
  return {provider:p,
-  availability:{cliAvailable:capab?capab.available:null,health:capab?.health??null,version:capab?.version??null,fullAccess:capab?.fullAccess??null,workerSees:info?{available:!!info.available,health:info.health??null}:null},
+  availability:{discoveryNote:capab?.discoveryNote??null,cliAvailable:capab?capab.available:null,health:capab?.health??null,version:capab?.version??null,fullAccess:capab?.fullAccess??null,workerSees:info?{available:!!info.available,health:info.health??null}:null},
   auth:{state:authError?'auth_required':'not_observed',note:'Oturum durumu doğrudan doğrulanmaz; yalnızca yetki hatası gözlenirse bildirilir.'},
   policy:{enabled:!disabled,enabledByConfig,userDisabled:!!info?.userDisabled,maxConcurrency:policy?.maxConcurrency??null},routing:{enabledModels,supportedModels,ready:!disabled&&!!capab?.available&&enabledModels>0},
   settings:{enabled:enabledBySettings,canEnable:enabledByConfig,revision:d.store.settingsRevision()},

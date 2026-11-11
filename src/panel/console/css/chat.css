@@ -98,3 +98,4 @@
  .chat-composer-foot .model-select,.chat-composer-foot .project-select{height:44px}
  .chat-composer-foot .model-select,.chat-composer-foot .project-select{max-width:44%;font-size:14px}
 }
+.chat-older{display:flex;align-items:center;gap:var(--s-3);flex-wrap:wrap;justify-content:center;padding:var(--s-3) 0}

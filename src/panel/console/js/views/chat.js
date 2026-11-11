@@ -114,6 +114,7 @@ export default {
    if(!content){if(status){status.textContent='Göndermek için bir mesaj yazın.';status.dataset.error='1';}input?.focus();return;}
    el.disabled=true;
    try{
+    if(pendingModelSave&&(await pendingModelSave)===false){toast('Model değişikliği kaydedilemedi; mesaj eski modelle gönderilmesin diye bekletildi. Modeli yeniden seçip tekrar deneyin.',{tone:'warn'});el.disabled=false;return;}
     const createdHere=!ctx.route.id&&!form._conversationId;
     const id=ctx.route.id||await ensureConversation(form);
     const hasImage=(form._chatAttachments||[]).some(a=>a.kind==='image'),model=form._chatSelectedModel;
@@ -126,6 +127,8 @@ export default {
     toast(e.message||'Mesaj gönderilemedi; metniniz korunuyor.',{tone:'bad'});el.disabled=false;}
   },
   'start-task-from-chat'(arg){const hint=taskHints.get(String(arg));if(!hint){toast('İstek metni bulunamadı; Görevler sayfasından başlatın.',{tone:'warn'});return;}openNewTask({cwd:hint.cwd,prompt:hint.prompt});},
+  async 'load-more-chats'(arg,el,ctx){const last=ctx.model?.list?.ok?[...ctx.model.list.data.items,...moreChats.items].at(-1):null;if(!last)return;el.disabled=true;try{const q=ctx.route.query.q||'',archived=ctx.route.query.archived==='1';const r=await get('/api/conversations'+qs({q,limit:60,archived:archived?'1':null,before:last.updated_at}));moreChats.items=[...moreChats.items,...(r.items||[])];if((r.items||[]).length<60)moreChats.done=true;ctx.refresh();}catch(e){toast(e.message||'Sohbetler yüklenemedi.',{tone:'bad'});el.disabled=false;}},
+  async 'load-older-messages'(arg,el,ctx){const conv=currentConversation(ctx);if(!conv)return;el.disabled=true;try{const r=await get('/api/conversations/'+escPath(conv.id)+qs({before:arg,limit:50}));const prev=olderByConv.get(conv.id)||{messages:[],nextBefore:null};olderByConv.set(conv.id,{messages:[...(r.messages||[]),...prev.messages],nextBefore:r.nextBefore??null});ctx.refresh();}catch(e){toast(e.message||'Önceki mesajlar yüklenemedi.',{tone:'bad'});el.disabled=false;}},
   'choose-chat-files'(arg,el){el.closest('[data-chat-composer]')?.querySelector('[data-chat-files]')?.click();},
   async 'remove-chat-attachment'(arg,el,ctx){const form=el.closest('[data-chat-composer]'),index=Number(el.dataset.index),attachment=form?._chatAttachments?.[index];if(!form||!attachment)return;el.disabled=true;try{await post('/api/chat/attachments/'+escPath(attachment.id)+'/delete',{conversationId:ctx.route.id||form._conversationId});removeChatAttachment(form,index);}catch(e){toast(e.message||'Dosya eki kaldırılamadı.',{tone:'bad'});el.disabled=false;}},
   'insert-chat-file'(arg,el){const form=el.closest('[data-chat-composer]'),input=form?.querySelector('textarea'),path=el.dataset.path;if(!input||!path)return;input.value=input.value.replace(/@([^\s]*)$/,'@'+path+' ');form.querySelector('[data-chat-file-suggest]').hidden=true;input.focus();},
@@ -154,7 +157,9 @@ export default {
   async 'task-control'(arg,el,ctx){const [id,operation]=String(arg||'').split(':');if(id&&operation)await runTaskAction(id,operation,{refresh:ctx.refresh});},
  },
  render(m,route,ctx){
-  const rows=m.list?.ok?m.list.data.items:[];const projects=m.projects?.ok?m.projects.data.items:[];const available=modelsOf(m.models);const detail=m.detail?.ok?m.detail.data:null;
+  // The list shows the newest 60 chats; "Daha eski sohbetler" appends further pages (cursor = updated_at of the last row) for the same search / archive view.
+ const listKey=(route.query.q||'')+'|'+(route.query.archived==='1'?'1':'0');if(moreChats.key!==listKey){moreChats.key=listKey;moreChats.items=[];moreChats.done=false;}
+ const firstPage=m.list?.ok?m.list.data.items:[];const rows=[...firstPage,...moreChats.items.filter(x=>!firstPage.some(y=>y.id===x.id))];const projects=m.projects?.ok?m.projects.data.items:[];const available=modelsOf(m.models);const detail=m.detail?.ok?m.detail.data:null;
   const configuredMax=Number(m.config?.ok?m.config.data.config?.chatAttachmentMaxBytes:10_000_000)||10_000_000;const preferenceMax=Number(m.prefs?.ok?m.prefs.data.values?.attachmentMaxBytes:0)||configuredMax;const maxAttachmentBytes=Math.min(configuredMax,preferenceMax);
   const archived=route.query.archived==='1';
   const rail=h('aside',{class:'chat-list','aria-label':'Sohbetler'},
@@ -162,6 +167,7 @@ export default {
    h('button',{class:'btn primary chat-new',type:'button','data-act':'new-chat'},icon('plus'),'Yeni sohbet'),
    h('input',{class:'input chat-search',type:'search',value:route.query.q||'','data-bind':'search',placeholder:'Sohbetlerde ara…','aria-label':'Sohbetlerde ara'}),
    !m.list?.ok?errBox(m.list?.error||'Sohbetler alınamadı.'):rows.length?h('nav',{class:'chat-conversations','aria-label':archived?'Arşivlenmiş sohbetler':'Konuşma listesi'},rows.map(c=>h('a',{class:['chat-row',route.id===c.id&&'selected'],href:link({route:'chat',id:c.id,query:archived?{archived:'1'}:{}}),'aria-current':route.id===c.id?'page':null},h('b',{class:'trunc'},c.title||'Yeni sohbet'),h('span',{class:'chat-preview'},c.last_message||'Henüz mesaj yok'),h('span',{class:'faint'},fmtAgo(c.updated_at,ctx.serverNow()))))):empty(route.query.q?'Eşleşen sohbet yok':archived?'Arşivlenmiş sohbet yok':'Henüz sohbet yok',route.query.q?'Farklı bir kelime deneyin.':archived?'Arşivlenen sohbetler burada görünür.':'Aşağıdaki kutuya yazarak başlayın.'),
+   firstPage.length>=60&&!moreChats.done?h('button',{class:'btn ghost sm',type:'button','data-act':'load-more-chats'},'Daha eski sohbetler'):null,
    h('button',{class:'btn ghost sm chat-archive-toggle',type:'button','data-act':'toggle-archived','data-arg':archived?'1':'0'},archived?'Etkin sohbetlere dön':'Arşivlenmiş sohbetler'));
   const main=route.id?renderThread({m,detail,available,ctx,route,maxAttachmentBytes}):renderWelcome({m,projects,available,ctx,maxAttachmentBytes});
   return h('div',{class:['chat-layout',route.id&&'has-thread']},rail,h('section',{class:'chat-main','aria-label':route.id?'Konuşma':'Yeni sohbet'},main));
@@ -214,12 +220,24 @@ function renderWelcome({m,projects,available,ctx,maxAttachmentBytes}){
    controls:[projectSelect(projects,'new-project',project),modelSelect(available,model||null,'new-model')]}),
   !projects.length?h('p',{class:'faint chat-welcome-hint'},'Henüz proje eklemediniz. Projesiz sohbetle başlayabilir ya da ',h('a',{href:'#/projects'},'bir proje ekleyebilirsiniz'),'.'):null);
 }
-async function saveConversationModel(value,el,ctx){
- if(!ctx.route.id)return;let model;try{model=parseModel(value);}catch{return;}
+// A message sent right after a model change must use the NEW model: send-chat waits for this promise.
+let pendingModelSave=null;
+function saveConversationModel(value,el,ctx){return pendingModelSave=doSaveConversationModel(value,el,ctx).finally(()=>{pendingModelSave=null;});}
+async function doSaveConversationModel(value,el,ctx){
+ if(!ctx.route.id)return true;let model;try{model=parseModel(value);}catch{return true;}
  const form=document.querySelector('[data-chat-composer]'),previous=form?._chatSelectedModel??null,previousSelectValue=el.dataset.savedValue??'auto';
- updateChatComposerModel(form,model);const revision=Number(el.dataset.revision);el.disabled=true;
- try{const saved=await post('/api/conversations/'+escPath(ctx.route.id),{modelPref:model,revision});if(Number.isSafeInteger(saved?.conversation?.updated_at))el.dataset.revision=String(saved.conversation.updated_at);el.dataset.savedValue=el.value;el.disabled=false;rememberChoice({model:model?modelKey(model):null});}
- catch(e){updateChatComposerModel(form,previous);el.value=previousSelectValue;toast(e.status===409?'Sohbet başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Model tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;}
+ updateChatComposerModel(form,model);let revision=Number(el.dataset.revision);el.disabled=true;
+ const save=()=>post('/api/conversations/'+escPath(ctx.route.id),{modelPref:model,revision});
+ try{
+  let saved;
+  try{saved=await save();}
+  catch(e){
+   // The conversation moved on since the picker was drawn (a reply arrived a moment ago): that is not "another screen", take the current revision and save once more.
+   if(e.status!==409)throw e;const fresh=await get('/api/conversations/'+escPath(ctx.route.id));revision=Number(fresh?.conversation?.updated_at);if(!Number.isSafeInteger(revision))throw e;saved=await save();
+  }
+  if(Number.isSafeInteger(saved?.conversation?.updated_at))el.dataset.revision=String(saved.conversation.updated_at);el.dataset.savedValue=el.value;el.disabled=false;rememberChoice({model:model?modelKey(model):null});return true;
+ }
+ catch(e){updateChatComposerModel(form,previous);el.value=previousSelectValue;toast(e.status===409?'Sohbet başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Model tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;return false;}
 }
 function renameDialog(conv,ctx){
  const input=h('input',{type:'text',class:'input',maxlength:120,value:conv.title||'Yeni sohbet','aria-label':'Sohbet başlığı','data-autofocus':'1'});
@@ -252,7 +270,11 @@ async function loadTaskCards(detail){
 
 function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
  if(!m.detail?.ok)return h('div',{class:'chat-error'},errBox(m.detail?.error||'Sohbet bulunamadı.'),h('a',{href:'#/chat'},'Sohbet listesine dön'));
- const conv=detail.conversation,turns=detail.turns||[],messages=detail.messages||[],active=turns.find(isLive),latest=turns.at(-1);
+ const conv=detail.conversation,turns=detail.turns||[],active=turns.find(isLive),latest=turns.at(-1);
+ // The server sends the newest 50 messages; older ones are fetched page by page and kept while this conversation stays open.
+ const older=olderByConv.get(conv.id),newest=detail.messages||[];
+ const messages=older?[...older.messages.filter(o=>!newest.some(x=>x.id===o.id)),...newest]:newest;
+ const nextBefore=older?older.nextBefore:detail.nextBefore;
  const actionById=new Map((detail.actions||[]).map(a=>[a.id,a]));
  // One live card per task: the proposal message and every later milestone message point at the same task, so only the LAST one carries the card.
  const cardOwner=new Map();for(const msg of messages){const a=actionById.get(msg.action_id);const tid=msg.task_id||a?.task_id||(a?.kind==='suggest_revert'?a.payload?.action?.task:null);if(tid)cardOwner.set(tid,msg.id);}
@@ -273,13 +295,15 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
     h('button',{type:'button','data-act':'chat-details'},'Ayrıntılar ve kullanım'),
     h('button',{type:'button',class:'danger-text','data-act':'delete-chat'},'Sohbeti sil')))),
   notice(m),
-  h('div',{class:'chat-messages',role:'log','aria-label':'Sohbet mesajları','aria-live':'polite'},h('div',{class:'chat-flow'},messagesView,status,actions)),
+  h('div',{class:'chat-messages',role:'log','aria-label':'Sohbet mesajları','aria-live':'polite'},h('div',{class:'chat-flow'},nextBefore?h('div',{class:'chat-older',role:'note'},h('span',{class:'faint'},'Bu sohbetin daha eski mesajları var. '),btn('Önceki mesajları göster',{act:'load-older-messages',arg:String(nextBefore),cls:'sm'})):null,messagesView,status,actions)),
   composer({disabled:!ctx.route.id,conversationId:ctx.route.id,projectRoot:conv.project_root,selectedModel,models:available,maxAttachmentBytes,activeTurn:active||null,
    controls:[modelSelect(available,conv.model_pref?parseModelPref(conv.model_pref):null,'thread-model',conv.updated_at)]}));
 }
 function failureText(code){return ({sandbox_required:'Korumalı alan kapalı olduğu için yanıt güvenli biçimde başlatılmadı.',security_refused:'Güvenlik denetimi sağlayıcı çağrısını başlatmadı.',attachment_integrity:'Bir ek doğrulanamadı. Eki kaldırıp yeniden yükleyin.',quota:'Kota şu anda uygun değil.',auth_required:'Sağlayıcı oturumu veya aboneliği gerekiyor.',worker_shutdown:'Servis kapandı; bu yanıt yeniden başlatılmadı.'})[code]||'Yanıt tamamlanamadı. Mesajınız ve sohbet geçmişiniz korundu.';}
 
 const taskHints=new Map();
+const olderByConv=new Map();
+const moreChats={key:null,items:[],done:false};
 function renderMessage(msg,turns,ctx,action,taskCards={},conv=null,cardOwner=null,previousUser=null){
  const turn=turnFor(msg,turns),event=msg.role==='event',assistant=msg.role==='assistant';const meta=msg.meta||{};
  if(msg.kind==='summary_marker')return h('details',{class:'chat-message chat-summary-marker'},h('summary',null,'Önceki sohbet özeti'),h('div',{class:'chat-markdown'},safeMarkdown(msg.content||'')));
