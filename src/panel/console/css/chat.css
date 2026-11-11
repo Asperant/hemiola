@@ -4,7 +4,8 @@
 .chat-list{min-width:0;display:flex;flex-direction:column;gap:var(--s-4);padding:var(--s-5);background:var(--surface);border-right:var(--bw) solid var(--border);overflow:auto}
 .chat-list-head{display:flex;align-items:center}.chat-list-head h2{font-size:var(--fs-lg)}
 .chat-new{justify-content:center;height:36px}
-.chat-search{height:34px}
+.chat-search{height:34px;flex:none}
+.chat-list>*{flex-shrink:0}
 .chat-conversations{display:grid;gap:var(--s-1);margin:0 calc(-1 * var(--s-2))}
 .chat-row{display:grid;gap:2px;min-width:0;padding:var(--s-4);border-radius:var(--r-2);color:var(--text);text-decoration:none;border:var(--bw) solid transparent}
 .chat-row:hover{background:var(--surface-2);text-decoration:none}.chat-row.selected{background:var(--accent-bg);border-color:transparent}

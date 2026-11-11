@@ -247,7 +247,9 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
  if(!m.detail?.ok)return h('div',{class:'chat-error'},errBox(m.detail?.error||'Sohbet bulunamadı.'),h('a',{href:'#/chat'},'Sohbet listesine dön'));
  const conv=detail.conversation,turns=detail.turns||[],messages=detail.messages||[],active=turns.find(isLive),latest=turns.at(-1);
  const actionById=new Map((detail.actions||[]).map(a=>[a.id,a]));
- const messagesView=messages.length?messages.map(msg=>renderMessage(msg,turns,ctx,actionById.get(msg.action_id),m.taskCards||{},conv)):h('div',{class:'chat-empty'},h('b',null,'Bu sohbet yeni.'),h('span',null,'İlk mesajınızı aşağıya yazın.'));
+ // One live card per task: the proposal message and every later milestone message point at the same task, so only the LAST one carries the card.
+ const cardOwner=new Map();for(const msg of messages){const a=actionById.get(msg.action_id);const tid=msg.task_id||a?.task_id||(a?.kind==='suggest_revert'?a.payload?.action?.task:null);if(tid)cardOwner.set(tid,msg.id);}
+ const messagesView=messages.length?messages.map(msg=>renderMessage(msg,turns,ctx,actionById.get(msg.action_id),m.taskCards||{},conv,cardOwner)):h('div',{class:'chat-empty'},h('b',null,'Bu sohbet yeni.'),h('span',null,'İlk mesajınızı aşağıya yazın.'));
  const status=active?h('div',{class:'chat-typing','aria-live':'polite'},h('span',{class:'chat-pulse','aria-hidden':'true'}),'Yanıtlıyor…',active.status==='READY'?' · Sırada':''):latest?.status==='INTERRUPTED'?h('p',{class:'chat-warning',role:'status'},'Servis kapanırken yanıt kesildi. İsterseniz yeniden deneyin.'):latest?.status==='FAILED'?h('p',{class:'chat-warning',role:'status'},failureText(latest.error_code)):null;
  const canRetry=latest&&['FAILED','INTERRUPTED'].includes(latest.status);
  const otherModelAvailable=canRetry&&available.some(x=>x.provider!==latest.provider||x.model!==latest.model);
@@ -270,13 +272,13 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
 }
 function failureText(code){return ({sandbox_required:'Korumalı alan kapalı olduğu için yanıt güvenli biçimde başlatılmadı.',security_refused:'Güvenlik denetimi sağlayıcı çağrısını başlatmadı.',attachment_integrity:'Bir ek doğrulanamadı. Eki kaldırıp yeniden yükleyin.',quota:'Kota şu anda uygun değil.',auth_required:'Sağlayıcı oturumu veya aboneliği gerekiyor.',worker_shutdown:'Servis kapandı; bu yanıt yeniden başlatılmadı.'})[code]||'Yanıt tamamlanamadı. Mesajınız ve sohbet geçmişiniz korundu.';}
 
-function renderMessage(msg,turns,ctx,action,taskCards={},conv=null){
+function renderMessage(msg,turns,ctx,action,taskCards={},conv=null,cardOwner=null){
  const turn=turnFor(msg,turns),event=msg.role==='event',assistant=msg.role==='assistant';const meta=msg.meta||{};
  if(msg.kind==='summary_marker')return h('details',{class:'chat-message chat-summary-marker'},h('summary',null,'Önceki sohbet özeti'),h('div',{class:'chat-markdown'},safeMarkdown(msg.content||'')));
  const isStart=action?.payload?.action?.action==='start_task';
  const canConfirm=action?.status==='needs_confirmation'&&isStart&&action.reason!=='project_required';
  if(action?.id!=null&&!canConfirm)clearApprovalDraft(action.id);
- const taskId=msg.task_id||action?.task_id||(action?.kind==='suggest_revert'?action.payload?.action?.task:null);const card=taskId?taskCards[taskId]:null;
+ const taskId=msg.task_id||action?.task_id||(action?.kind==='suggest_revert'?action.payload?.action?.task:null);const card=taskId&&(!cardOwner||cardOwner.get(taskId)===msg.id)?taskCards[taskId]:null;
  const attachments=msg.attachments?.length?h('div',{class:'chat-message-attachments'},msg.attachments.map(a=>h('a',{class:'chat-attachment-chip',href:`/api/chat/attachments/${escPath(a.id)}?conversation=${escPath(ctx.route.id)}`,download:a.name},`${a.name} · ${Math.ceil(a.bytes/1024)} KB`,a.secret_flag?' · gizli bilgi uyarısı':''))):null;
  const secretNote=msg.attachments?.some(a=>a.secret_flag)?h('p',{class:'chat-warning',role:'status'},'Gizli bilgiye benzeyen ek asistana veya göreve gönderilmedi.'):null;
  const role=event?'Görev güncellemesi':assistant?'Asistan':'Siz';

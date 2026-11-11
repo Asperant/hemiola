@@ -24,19 +24,19 @@ export function dagSvg(nodes,{selected=null,hrefFor=()=>null,compact=false,now=D
       s('title',null,label+' — '+trunc(n.goal,200)),
       s('rect',{class:'box',width:p.w,height:p.h,rx:3}),
       s('rect',{class:'bar',width:n.readOnly?0:4,height:p.h}),
-      s('text',{class:'k',x:12,y:16},trunc(n.key,compact?18:30)),
+      s('text',{class:'k',x:12,y:16},trunc(n.key,compact?18:20)),
       s('text',{class:'g',x:12,y:compact?29:32},trunc(n.goal,compact?26:38)),
       compact?null:s('text',{class:'m',x:12,y:48},trunc(route+(n.redirected?' · yeniden yönlendirildi':''),36)),
       compact?null:s('text',{class:'attempt',x:12,y:64,'data-tick':ticking?'elapsed':null,'data-ts':ticking?String(n.startedAt):null},trunc(attempt+(total?' · '+total:''),37)),
       s('text',{class:'st',x:p.w-8,y:p.h-7,'text-anchor':'end'},wait?'Bekliyor: '+(WAIT_REASON[n.wait.reason]||n.wait.reason):stl),
-      compact?null:s('text',{class:'rw',x:p.w-8,y:16,'text-anchor':'end'},n.readOnly?'Salt okunur':'Dosya değiştirir'));});
+      compact?null:s('text',{class:'rw',x:p.w-8,y:16,'text-anchor':'end'},n.readOnly?'Salt okunur':'Yazıcı'));});
   const vp=s('g',{class:'dag-vp'},...edges,...els);
   const sc0=1;
   const svg=s('svg',{class:'dag-svg','data-keep-attrs':'width height data-sc data-fitted',viewBox:`0 0 ${W} ${H}`,width:Math.round(W*sc0),height:Math.round(H*sc0),role:'group','aria-label':`Bağımlılık grafiği, ${nodes.length} düğüm`,'data-vw':String(W),'data-vh':String(H),'data-sc':String(sc0)},
     s('defs',null,s('marker',{id:'arr',viewBox:'0 0 8 8',refX:7,refY:4,markerWidth:7,markerHeight:7,orient:'auto-start-reverse'},s('path',{d:'M0 0L8 4L0 8z',class:'dag-arrow'}))),vp);
   return svg;
 }
-export const dagLegend=()=>h('div',{class:'lg'},h('span',null,'Dosya değiştirir'),h('span',null,'Salt okunur'),h('span',null,'Doğrulama adımı'),h('span',null,'Plana sonradan eklendi'));
+export const dagLegend=()=>h('div',{class:'lg'},h('span',null,'Yazıcı (dosya değiştirir)'),h('span',null,'Salt okunur'),h('span',null,'Doğrulama adımı'),h('span',null,'Plana sonradan eklendi'));
 // ---- interaction (installed once) ----
 // Zoom = resize the svg inside a scrollable box (text stays crisp and legible); pan = drag to scroll the box. The size attributes are preserved across live refreshes.
 const resize=(svg,sc)=>{sc=Math.max(.2,Math.min(3,sc));svg.dataset.sc=String(sc);svg.setAttribute('width',String(Math.round(+svg.dataset.vw*sc)));svg.setAttribute('height',String(Math.round(+svg.dataset.vh*sc)));};
