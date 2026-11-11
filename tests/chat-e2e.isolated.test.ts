@@ -2,9 +2,9 @@ import {HERMETIC,providerWasExecuted} from './hermetic.js';// MUST be first: net
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {Store} from '../src/queue/task-store.js';
 import {ChatStore} from '../src/chat/store.js';
 import {ChatRunner} from '../src/chat/runner.js';
@@ -23,8 +23,9 @@ import {controlTask} from '../src/panel/control.js';
 const wait=async(check:()=>boolean)=>{for(let i=0;i<150;i++){if(check())return;await new Promise(r=>setTimeout(r,10));}throw new Error('timed out waiting for isolated chat fixture');};
 const fixtureGitEnv=()=>{const env={...process.env};for(const key of Object.keys(env))if(key.startsWith('GIT_'))delete env[key];Object.assign(env,{HOME:HERMETIC.root,XDG_CONFIG_HOME:join(HERMETIC.root,'xdg'),GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_ATTR_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0'});return env;};
 const git=(cwd:string,args:string[])=>execFileSync('git',[...GIT_HARDENING,...args],{cwd,env:fixtureGitEnv(),encoding:'utf8',stdio:['ignore','pipe','ignore']});
-function fixture(t:any,executor:Executor,opts:{sandbox?:'enforce-readonly'|'enforce-agents';quota?:number}={}){
+function fixture(t:any,executor:Executor,opts:{sandbox?:'enforce-readonly'|'enforce-agents';quota?:number;files?:Record<string,string>}={}){
  const dir=mkdtempSync(join(tmpdir(),'chat-e2e-isolated-')),cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'README.md'),'fixture project\n');
+ for(const [path,content] of Object.entries(opts.files??{})){const file=join(cwd,path);mkdirSync(dirname(file),{recursive:true});writeFileSync(file,content);}
  for(const args of [['init','-q'],['config','user.name','Fixture'],['config','user.email','fixture@example.invalid'],['add','.'],['commit','-qm','fixture baseline']])git(cwd,args);
  const store=new Store(join(dir,'state.sqlite3'));store.addWorkspace(cwd,true);t.after(()=>{try{store.close();}catch{}rmSync(dir,{recursive:true,force:true});});
  const cap:Capability={provider:'codex',available:true,version:'fixture',fullAccess:true,health:'healthy',efforts:['low','medium'],models:['fixture-model']};
@@ -44,31 +45,33 @@ test('C8.1 question receives an answer and creates no task',async t=>{
  assert.equal(f.chat.detail(f.conversation.id)?.messages.at(-1)?.content,'The fixture contains a README.');assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as any).n,0);assert.equal(f.chat.detail(f.conversation.id)?.turns[0]?.id,turn.turnId);noProviders();
 });
 
-test('C8.2 change action executes a fixture task, result appears in follow-up context, and production revert is explicitly confirmed',async t=>{
- let prompt='',secondPrompt='';const f=fixture(t,async input=>{
-  if(input.prompt.includes('What changed?')){secondPrompt=input.prompt;return {text:'The task result is available.'};}
-  if(input.prompt.startsWith('You are the planner.'))return {text:JSON.stringify({nodes:[{key:'update_readme',goal:'Update the fixture README',dependsOn:[],priority:10,scopes:['README.md'],readOnly:false,kind:'code',complexity:1}],checks:[{cmd:process.execPath,args:['-e','process.exit(0)']}]})};
-  if(input.prompt.startsWith('Read-only final response.'))return {text:'Fixture task completed.'};
-  if(input.prompt.includes('Subtask:\nUpdate the fixture README')){writeFileSync(join(input.cwd,'README.md'),'Updated by the isolated fake executor.\n');return {text:'Updated README.md in the temporary fixture.'};}
+test('C8.2 chat drives a temporary code task through verification and diff, then explicitly reverts the production task commit',async t=>{
+ let prompt='',secondPrompt='';
+ const codeFixture=fixture(t,async input=>{
+  if(input.prompt.includes('What changed?')){secondPrompt=input.prompt;return {text:'The verified code task result is available.'};}
+  if(input.prompt.startsWith('You are the planner.'))return {text:JSON.stringify({nodes:[{key:'add_sum',goal:'Implement a small sum helper',dependsOn:[],priority:10,scopes:['sum.mjs'],readOnly:false,kind:'code',complexity:1}],checks:[{cmd:process.execPath,args:['--test','sum.test.mjs']}]})};
+  if(input.prompt.startsWith('Read-only final response.'))return {text:'Fixture code task completed and the sum test passed.'};
+  if(input.prompt.includes('Subtask:\nImplement a small sum helper')){writeFileSync(join(input.cwd,'sum.mjs'),'export const sum = (a, b) => a + b;\n');return {text:'Implemented sum.mjs.'};}
   prompt=input.prompt;return actionFrom(input);
- });await f.coordinator.refreshQuota();f.chat.sendMessage(f.conversation.id,'Please update README.md.',Date.now(),'20000000-0000-4000-8000-000000000002');const runner=new ChatRunner(f.store.db,f.coordinator,5);void runner.start();try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');await wait(()=>Number((f.store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as any).n)>0);}finally{await runner.stop();}
- const task=f.store.tasks()[0]!;await f.coordinator.tick();assert.equal(f.store.get(task.id)?.status,'COMPLETED',JSON.parse(f.store.get(task.id)!.payload).error);assert.equal(readFileSync(join(f.cwd,'README.md'),'utf8'),'Updated by the isolated fake executor.\n');const commit=JSON.parse(f.store.get(task.id)!.payload).commit as string;assert.match(commit,/^[a-f0-9]{40}$/);projectChatTasks(f.store);
- const latest=f.chat.detail(f.conversation.id)!.messages.at(-1)!;assert.equal(latest.kind,'task_result');assert.match(latest.content,/Fixture task completed/);
- assert.equal(f.chat.sendMessage(f.conversation.id,'What changed?',Date.now(),'20000000-0000-4000-8000-000000000003')?.turnId!==undefined,true);
- const followRunner=new ChatRunner(f.store.db,f.coordinator,5);void followRunner.start();try{await wait(()=>f.chat.detail(f.conversation.id)?.turns.length===2&&f.chat.detail(f.conversation.id)?.turns[1]?.status==='DONE');}finally{await followRunner.stop();}
- assert.match(prompt,/Please update README\.md/);assert.match(secondPrompt,/Fixture task completed/);
- const turn=f.chat.sendMessage(f.conversation.id,'Undo the completed change.',Date.now(),'20000000-0000-4000-8000-000000000004')!;const suggestion=recordAssistantAction(f.store,{conversationId:f.conversation.id,turnId:turn.turnId!,attempt:1,userRequest:'Undo the completed change.',action:{action:'suggest_revert',task:task.id},sandboxReady:false,workerReady:false});assert.ok('actionId'in suggestion);assert.equal(suggestion.status,'needs_confirmation');
- assert.equal(git(f.cwd,['rev-parse','HEAD']).trim(),commit,'suggestion alone does not alter Git');
- const hostileIndex=join(f.dir,'hostile.index');copyFileSync(join(f.cwd,'.git','index'),hostileIndex);const externalIndexBefore=readFileSync(hostileIndex);
+ },{files:{'sum.test.mjs':"import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {sum} from './sum.mjs';\ntest('sum adds two numbers',()=>assert.equal(sum(2,3),5));\n"}});
+ await codeFixture.coordinator.refreshQuota();codeFixture.chat.sendMessage(codeFixture.conversation.id,'Please add a small sum helper and verify it.',Date.now(),'20000000-0000-4000-8000-000000000002');const runner=new ChatRunner(codeFixture.store.db,codeFixture.coordinator,5);void runner.start();try{await wait(()=>codeFixture.chat.detail(codeFixture.conversation.id)?.turns[0]?.status==='DONE');await wait(()=>Number((codeFixture.store.db.prepare('SELECT COUNT(*) n FROM tasks').get() as any).n)>0);}finally{await runner.stop();}
+ const task=codeFixture.store.tasks()[0]!;await codeFixture.coordinator.tick();assert.equal(codeFixture.store.get(task.id)?.status,'COMPLETED',JSON.parse(codeFixture.store.get(task.id)!.payload).error);assert.equal(readFileSync(join(codeFixture.cwd,'sum.mjs'),'utf8'),'export const sum = (a, b) => a + b;\n');const commit=JSON.parse(codeFixture.store.get(task.id)!.payload).commit as string;assert.match(commit,/^[a-f0-9]{40}$/);projectChatTasks(codeFixture.store);
+ const latest=codeFixture.chat.detail(codeFixture.conversation.id)!.messages.at(-1)!;assert.equal(latest.kind,'task_result');assert.match(latest.content,/sum test passed/);
+ assert.equal(codeFixture.chat.sendMessage(codeFixture.conversation.id,'What changed?',Date.now(),'20000000-0000-4000-8000-000000000003')?.turnId!==undefined,true);
+ const followRunner=new ChatRunner(codeFixture.store.db,codeFixture.coordinator,5);void followRunner.start();try{await wait(()=>codeFixture.chat.detail(codeFixture.conversation.id)?.turns.length===2&&codeFixture.chat.detail(codeFixture.conversation.id)?.turns[1]?.status==='DONE');}finally{await followRunner.stop();}
+ assert.match(prompt,/Please add a small sum helper/);assert.match(secondPrompt,/sum test passed/);
+ const turn=codeFixture.chat.sendMessage(codeFixture.conversation.id,'Undo the completed change.',Date.now(),'20000000-0000-4000-8000-000000000004')!;const suggestion=recordAssistantAction(codeFixture.store,{conversationId:codeFixture.conversation.id,turnId:turn.turnId!,attempt:1,userRequest:'Undo the completed change.',action:{action:'suggest_revert',task:task.id},sandboxReady:false,workerReady:false});assert.ok('actionId'in suggestion);assert.equal(suggestion.status,'needs_confirmation');
+ assert.equal(git(codeFixture.cwd,['rev-parse','HEAD']).trim(),commit,'suggestion alone does not alter Git');
+ const hostileIndex=join(codeFixture.dir,'hostile.index');copyFileSync(join(codeFixture.cwd,'.git','index'),hostileIndex);const externalIndexBefore=readFileSync(hostileIndex);
  const inheritedGit=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.startsWith('GIT_')));
  try{
   for(const key of Object.keys(process.env))if(key.startsWith('GIT_'))delete process.env[key];
-  process.env.GIT_INDEX_FILE=hostileIndex;process.env.GIT_DIR=join(f.dir,'attacker.git');process.env.GIT_WORK_TREE=join(f.dir,'attacker-worktree');process.env.GIT_CONFIG_COUNT='1';process.env.GIT_CONFIG_KEY_0='core.fsmonitor';process.env.GIT_CONFIG_VALUE_0='true';
-  const reverted=await revertChatAction(f.store,{actionId:suggestion.actionId,expectStatus:'needs_confirmation',expectCommit:commit,expectHead:commit,revert:async(taskId,expect)=>{assert.equal(taskId,task.id);return revertTaskCommit(f.store,taskId,expect);}});assert.equal(reverted.status,'reverted');
+  process.env.GIT_INDEX_FILE=hostileIndex;process.env.GIT_DIR=join(codeFixture.dir,'attacker.git');process.env.GIT_WORK_TREE=join(codeFixture.dir,'attacker-worktree');process.env.GIT_CONFIG_COUNT='1';process.env.GIT_CONFIG_KEY_0='core.fsmonitor';process.env.GIT_CONFIG_VALUE_0='true';
+  const reverted=await revertChatAction(codeFixture.store,{actionId:suggestion.actionId,expectStatus:'needs_confirmation',expectCommit:commit,expectHead:commit,revert:async(taskId,expect)=>{assert.equal(taskId,task.id);return revertTaskCommit(codeFixture.store,taskId,expect);}});assert.equal(reverted.status,'reverted');
  }finally{
   for(const key of Object.keys(process.env))if(key.startsWith('GIT_'))delete process.env[key];Object.assign(process.env,inheritedGit);
  }
- assert.deepEqual(readFileSync(hostileIndex),externalIndexBefore,'hostile inherited GIT_INDEX_FILE cannot redirect the production revert');assert.equal((f.store.db.prepare('SELECT reason FROM chat_actions WHERE id=?').get(suggestion.actionId) as any).reason,'reverted');assert.notEqual(git(f.cwd,['rev-parse','HEAD']).trim(),commit);assert.equal(git(f.cwd,['status','--porcelain']).trim(),'');assert.equal(f.store.events(task.id).some((e:any)=>e.type==='task_git_reverted'),true);noProviders();
+ assert.deepEqual(readFileSync(hostileIndex),externalIndexBefore,'hostile inherited GIT_INDEX_FILE cannot redirect the production revert');assert.equal((codeFixture.store.db.prepare('SELECT reason FROM chat_actions WHERE id=?').get(suggestion.actionId) as any).reason,'reverted');assert.notEqual(git(codeFixture.cwd,['rev-parse','HEAD']).trim(),commit);assert.equal(git(codeFixture.cwd,['status','--porcelain']).trim(),'');assert.equal(existsSync(join(codeFixture.cwd,'sum.mjs')),false,'revert removes the task-created code file and leaves the baseline test fixture');assert.equal(codeFixture.store.events(task.id).some((e:any)=>e.type==='task_git_reverted'),true);noProviders();
 });
 
 test('C8.3 active task does not prevent a chat answer or silently enqueue unrelated second work',async t=>{
