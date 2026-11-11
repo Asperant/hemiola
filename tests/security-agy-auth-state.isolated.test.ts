@@ -54,7 +54,7 @@ function fx(t:any,o:{dedicated?:boolean}={}):Fx{
  for(const [p,name] of [['claude','claude-prog'],['codex','codex-prog'],['antigravity','agy-prog']] as const){const f=join(bin,name);w(f,`#!/bin/sh\necho ${p}\n`);chmodSync(f,0o755);bins[p]=f;}
  bins.codex=join(home,'.codex/packages/standalone/bin/codex-real');
  const worker=join(base,'w','worker.mjs');w(worker,WORKER);
- return {base,home,data,proj,auth,worker,bins,settings:{mode:'enforce-agents',dataDir:data,home,stopGraceMs:700,hardWaitMs:2000,testing:{resolveBinary:(p:string)=>bins[p]??null}}};
+ return {base,home,data,proj,auth,worker,bins,settings:{mode:'enforce-agents',dataDir:data,home,stopGraceMs:700,hardWaitMs:2000,testing:{allowUnverifiedProviderPolicy:true,resolveBinary:(p:string)=>bins[p]??null}}};
 }
 type Opts={cwd?:string;readOnly?:boolean;provider?:'claude'|'codex'|'antigravity';hooks?:any;settings?:SandboxSettings};
 const call=(f:Fx,body:string,o:Opts={})=>{assertMockWorker(f.worker);return createExecutor(pathToFileURL(f.worker),o.settings??f.settings)({id:'t',provider:o.provider??'antigravity',cwd:o.cwd??f.proj,prompt:body,readOnly:'readOnly' in o?o.readOnly:false,timeout:20000,hooks:o.hooks});};

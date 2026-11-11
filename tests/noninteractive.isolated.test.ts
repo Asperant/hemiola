@@ -30,7 +30,7 @@ const probe=await probeContainment();
 const live=(name:string,fn:(t:any)=>any)=>test(name,{skip:probe.available?false:`PID-namespace containment unavailable here: ${probe.reason}`},fn);
 const real=(p:string)=>realpathSync(p);
 const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-const CONT:ContainmentSettings={mode:'pidns-required',stopGraceMs:2500,hardWaitMs:3000,goneTimeoutMs:2000,verifyTimeoutMs:5000,deadlineGraceMs:300};
+const CONT:ContainmentSettings={mode:'pidns-required',stopGraceMs:2500,hardWaitMs:3000,goneTimeoutMs:2000,verifyTimeoutMs:5000,deadlineGraceMs:300,testing:{allowUnverifiedProviderPolicy:true}};
 let counter=0;
 
 type Rig=Awaited<ReturnType<typeof rig>>;
@@ -167,7 +167,7 @@ live('E10 a CLI waiting for terminal input is stopped as "stalled": bounded, evi
 });
 
 live('E10b (D) a stall whose process-tree cleanup could NOT be verified says so everywhere: structured payload, error text, recommended action and panel view — no cleanup is implied',async t=>{
- const r=await rig(t,{node:'stdin-wait',tree:true,term:'ignore',containment:{...CONT,goneTimeoutMs:300,testing:{namespaceEmpty:async()=>false}}});const s=await r.run();
+ const r=await rig(t,{node:'stdin-wait',tree:true,term:'ignore',containment:{...CONT,goneTimeoutMs:300,testing:{...CONT.testing,namespaceEmpty:async()=>false}}});const s=await r.run();
  assert.equal(s.status,'BLOCKED');const p=r.payload(s.id),b=p.blocked;assert.equal(b.reason,'stalled');
  assert.equal(b.termination.treeTerminated,false,'the verification failed, so the payload says false');assert.equal(b.termination.containment,'active');
  assert.equal(b.action,RECOMMENDED_ACTION.stalled);assert.match(b.action,/NOT confirmed/);assert.match(b.action,/before retrying/);
@@ -207,7 +207,7 @@ test('E14 (B, C) the watchdog cannot run without "pidns-required": off and best-
   const why=containment?.mode??'off';
   await assert.rejects(rig(t,{node:'silent',containment}),/Invalid configuration:.*pidns-required/s,'coordinator, '+why);
   // the runtime boundary on its own (a caller that bypasses the Coordinator): refused before any spawn
-  const exec=createExecutor(pathToFileURL(REAL_WORKER),undefined,containment);
+  const exec=createExecutor(pathToFileURL(REAL_WORKER),undefined,containment??{mode:'off',testing:{allowUnverifiedProviderPolicy:true}});
   const mock=real(mkdtempSync(join(tmpdir(),'orchestrator-ni-refuse-')));t.after(()=>rmSync(mock,{recursive:true,force:true}));
   const before=process.env.MOCK_DIR;process.env.MOCK_DIR=mock;
   try{await assert.rejects(exec({id:'x',provider:'claude',cwd:mock,prompt:'hi',inactivityMs:1200}),/Inactivity watchdog refused.*pidns-required.*nothing was started/s,'executor, '+why);}

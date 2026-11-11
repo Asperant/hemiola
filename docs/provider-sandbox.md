@@ -1,6 +1,16 @@
 # Provider (agent) filesystem sandbox — `sandboxMode: "enforce-agents"`
 
-Status (2026-10-24): **implemented, OFF by default in the configuration schema, ENABLED in production** (`sandboxMode: "enforce-agents"` in the production configuration since 2026-10-23 01:25, commit `04f06a7` deployed) and **accepted by the owner as the production design**. Real-provider history: Codex and Claude PASSED and Antigravity FAILED in a separate validation instance on 2026-10-21 (local report `ai-orchestrator-provider-sandbox-activation.md`); after the dedicated Antigravity login (section 9) the production canary (Antigravity, task `30b431de…`) and a 4-call parallel run (Antigravity + Claude, task `c4688a5f…`) completed on 2026-10-23 (local report `ai-orchestrator-three-provider-deployment-final.md`). Codex has been validated in the separate instance only, not yet in the production sandbox. Sections 6 and 7 below are the original pre-activation design notes and are kept for traceability; section 10 is the current owner decision and the verified privilege/tool behaviour.
+## Current security decision — 2026-11-11
+
+**Production provider calls are blocked by code.** The Claude, Codex and Antigravity policies remain `unverified`: each provider worker can read its mounted authentication/session state, and its network egress is shared. This is an exposure boundary, not evidence that a credential was stolen. No real credentials or private session history were read for this review.
+
+`createExecutor()` now refuses the real `provider-worker.js` before spawning it in every sandbox mode unless the policy is `verified` and `sandboxMode` is `enforce-agents`. The agent profile repeats the status check before inspecting HOME/provider state. The unverified-policy override exists only in the hermetic test settings; the config schema strips it and the service never sets it. It is still an internal constructor option, so a future in-process caller could deliberately pass it; keep it confined to hermetic tests. Historical real-provider successes below remain historical evidence and do not satisfy this current security gate.
+
+Live use requires an end-to-end reviewed policy that prevents agents from reading provider credentials/private sessions and controls outbound network access. The current Bubblewrap profile does not provide those two controls, so no live provider call or real-code task was started in this review.
+
+## Historical status — 2026-10-24 (superseded)
+
+The design was then described as implemented, enabled in production and accepted. Historical validation included Claude/Codex/Antigravity attempts in separate instances and production runs. Those records describe earlier conditions only; the current fail-closed decision above governs.
 Evidence labels: **MEASURED** (run on this host with real Bubblewrap and mock workers), **OBSERVED** (read from code / installed layout), **UNVERIFIED** (needs a real provider call).
 
 ## 1. What it is, and what it is not
@@ -13,7 +23,7 @@ Three different mechanisms exist and must not be conflated:
 | Verification isolation | `verificationIsolation` | the orchestrator's OWN verification commands (`verify-sandbox.ts`). Untouched by this work. |
 | **Agent filesystem sandbox** | **`sandboxMode: "enforce-agents"`** | **what the provider worker, and every program the provider starts, can see and write.** |
 
-`sandboxMode: "off"` keeps its meaning exactly (providers see the real filesystem). `"enforce-readonly"` keeps its phase-1 meaning (read-only calls only; real providers cannot run there). `"enforce-agents"` is new: **every** provider call (planner, node, reporter; read-only or writer) runs in Bubblewrap or does not run. There is no fallback to an unconfined launch on this path.
+The configuration still defaults to `sandboxMode: "off"`, but the real production provider worker now refuses to start in that mode. `"enforce-readonly"` is not sufficient for provider calls because it does not protect writer calls or provider state. A real worker can start only with `"enforce-agents"` and a verified provider policy. There is no fallback to an unconfined launch.
 
 ## 2. The profile (one per call, derived fresh every time)
 
@@ -49,7 +59,7 @@ The executor spawns bwrap, then inspects `/proc` from the host: the worker is a 
 
 | Key | Default | Notes |
 |---|---|---|
-| `sandboxMode` | `off` | new value `enforce-agents`. `enforce-agents` **requires** `processContainment: "pidns-required"` (validated at start; same convention as the inactivity watchdog rule). |
+| `sandboxMode` | `off` | new value `enforce-agents`. A production provider worker requires `enforce-agents` plus a verified provider policy; `enforce-agents` also **requires** `processContainment: "pidns-required"`. |
 | `sandboxReadOnlyPaths` | `[]` | extra read-only paths, same phase-1 rules (sensitive paths, the data directory and provider state can never be listed; there is no override). |
 | `sandboxBwrapPath` | `/usr/bin/bwrap` | same trusted-binary resolver as containment. |
 
@@ -109,7 +119,7 @@ Preconditions: operator approval, a throw-away project, `sandboxMode: "enforce-a
 
 ## 10. Owner decision (2026-10-24), privileges and agent-side tools
 
-**Decision.** The `enforce-agents` production design is accepted and stays on.
+**Historical decision, superseded 2026-11-11:** the `enforce-agents` production design was accepted at the time. That old decision and the historical runs above do not authorize current provider calls. The current launch gate is fail-closed until credential/session isolation and egress controls are reviewed and verified.
 * **Host side (decision #11):** the orchestrator itself may perform the administrative operations it needs without approval (`/etc/sudoers.d/ai-orchestrator-full`, `orchestrator admin …`, coordinator-side tool installation, `doctor`). **Provider/agent processes inside the sandbox get no general sudo/root.**
 * **Working directory (decision #12):** tasks run in the real project `cwd`, without a Git worktree; provider/agent processes are isolated by Bubblewrap as described above.
 

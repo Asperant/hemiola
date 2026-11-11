@@ -22,7 +22,7 @@ export type ContainmentSettings=Supervision&{
  /** Pinned absolute path of bwrap (default /usr/bin/bwrap); the same trusted resolver as the sandbox. */
  bwrapPath?:string;
  /** TEST SEAMS ONLY (not in the configuration schema; nothing in the service sets them). */
- testing?:{trustedOwners?:number[];trustFs?:TrustFs;mutateArgs?:(args:string[])=>string[];probe?:()=>Promise<{available:boolean;reason:string|null}>;namespaceEmpty?:(link:string)=>Promise<boolean>};
+ testing?:{trustedOwners?:number[];trustFs?:TrustFs;mutateArgs?:(args:string[])=>string[];/** Explicit hermetic mechanism-test seam only; never accepted by service configuration. */allowUnverifiedProviderPolicy?:boolean;probe?:()=>Promise<{available:boolean;reason:string|null}>;namespaceEmpty?:(link:string)=>Promise<boolean>};
 };
 /** Process containment could not be provided where it is required. Subclass of SandboxError, so the task layer treats it as permanent. */
 export class ContainmentError extends SandboxError{constructor(message:string,code:string){super(message,code);this.name='ContainmentError';}}

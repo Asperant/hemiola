@@ -83,7 +83,7 @@ const stat=(pid:number)=>{const f=readFileSync(`/proc/${pid}/stat`,'utf8');const
 const nsOf=(pid:number)=>readlinkSync(`/proc/${pid}/ns/pid`);
 
 // ---------------------------------------------------------------- running
-const CONT:ContainmentSettings={mode:'pidns-required',stopGraceMs:3000,hardWaitMs:3000,goneTimeoutMs:2000,verifyTimeoutMs:5000,deadlineGraceMs:300};
+const CONT:ContainmentSettings={mode:'pidns-required',stopGraceMs:3000,hardWaitMs:3000,goneTimeoutMs:2000,verifyTimeoutMs:5000,deadlineGraceMs:300,testing:{allowUnverifiedProviderPolicy:true}};
 type Col={cont:ContainmentReport[];sandbox:SandboxReport[];signals:string[];hooks:any;workerPid:()=>number};
 const col=():Col=>{const c:any={cont:[],sandbox:[],signals:[]};c.hooks={onContainment:(r:ContainmentReport)=>c.cont.push(r),onSandbox:(r:SandboxReport)=>c.sandbox.push(r),onTerminate:(i:any)=>c.signals.push(i.signal)};c.workerPid=()=>c.cont.find((r:ContainmentReport)=>r.state==='established')?.worker?.pid??c.sandbox.find((r:SandboxReport)=>r.state==='established')?.worker?.pid??0;return c;};
 type RunOpts={executor?:ReturnType<typeof createExecutor>;holdEnv?:boolean;signal?:AbortSignal;timeout?:number;hooks?:any;containment?:ContainmentSettings|undefined;sandbox?:any;readOnly?:boolean};
@@ -188,7 +188,7 @@ import {createExecutor} from ${JSON.stringify(new URL('../src/claw/claw-client.j
 const [worker,mockBin,root,proj]=process.argv.slice(2);
 assertNoNetworkEgress();assertRealWorkerWithMockCli(worker,process.env,mockBin);
 assertProvidersAreMocks({env:agentEnv(),mockBin,managedBin:managedBinDirectory(),commandFor:p=>providerCommand(p),hermeticRoot:root});
-createExecutor(new URL('file://'+worker),undefined,{mode:'pidns-required'})({id:'h',provider:'claude',cwd:proj,prompt:'x',timeout:60000}).catch(()=>{});
+createExecutor(new URL('file://'+worker),undefined,{mode:'pidns-required',testing:{allowUnverifiedProviderPolicy:true}})({id:'h',provider:'claude',cwd:proj,prompt:'x',timeout:60000}).catch(()=>{});
 setInterval(()=>{},1000);
 `);
  const env={...process.env,...sc.env};
@@ -246,14 +246,14 @@ live('P12 abort while the namespace is still being established: no IPC request i
 
 live('P13 confirmed is truthful: if the namespace cannot be shown empty, confirmed is false and the tree is not reported terminated',async t=>{
  const sc=scenario(t);const ac=new AbortController();
- const p=runSimple(sc,{tree:true,after:'hang'},{signal:ac.signal,containment:{...CONT,testing:{namespaceEmpty:async()=>false},goneTimeoutMs:300}});p.catch(()=>{});assert.ok(await waitFor(()=>events(sc).includes('request')));
+ const p=runSimple(sc,{tree:true,after:'hang'},{signal:ac.signal,containment:{...CONT,testing:{...CONT.testing,namespaceEmpty:async()=>false},goneTimeoutMs:300}});p.catch(()=>{});assert.ok(await waitFor(()=>events(sc).includes('request')));
  ac.abort();await assert.rejects(p,(e:any)=>{assert.ok(e instanceof ProviderAborted);assert.equal(e.confirmed,false);assert.equal(e.termination!.treeTerminated,false);assert.match(e.message,/NOT confirmed/);return true;});
  killAll(sc);
 });
 
 live('P14 the strict read-only sandbox uses the same supervised lifecycle: graceful stop, held reply, verified namespace',async t=>{
  const sc=scenario(t);const c=col();const ac=new AbortController();
- const sandbox={mode:'enforce-readonly' as const,dataDir:join(sc.root,'data'),home:join(sc.root,'home'),stopGraceMs:800,hardWaitMs:2000,readOnlyPaths:[sc.dir]};mkdirSync(sandbox.dataDir);mkdirSync(sandbox.home);
+ const sandbox={mode:'enforce-readonly' as const,dataDir:join(sc.root,'data'),home:join(sc.root,'home'),stopGraceMs:800,hardWaitMs:2000,readOnlyPaths:[sc.dir],testing:{allowUnverifiedProviderPolicy:true}};mkdirSync(sandbox.dataDir);mkdirSync(sandbox.home);
  const done=await runSimple(sc,{after:'reply'},{sandbox,readOnly:true,containment:undefined,hooks:c.hooks});
  assert.equal(done.text,'done');assert.deepEqual(done.termination,{containment:'active',treeTerminated:true,basis:'namespace-empty',path:'exited'});
  const c2=col();
@@ -267,7 +267,7 @@ live('P14 the strict read-only sandbox uses the same supervised lifecycle: grace
 // ================================================================================================ modes
 live('P15 best effort ("pidns") when containment is unavailable: the worker runs uncontained, LOUDLY, and a cancel is never confirmed',async t=>{
  const sc=scenario(t,{term:'ignore'});const c=col();const ac=new AbortController();let probes=0;
- const containment:ContainmentSettings={...CONT,mode:'pidns',testing:{probe:async()=>{probes++;return {available:false,reason:'simulated: user namespaces are disabled'};}}};
+ const containment:ContainmentSettings={...CONT,mode:'pidns',testing:{...CONT.testing,probe:async()=>{probes++;return {available:false,reason:'simulated: user namespaces are disabled'};}}};
  const p=runReal(sc,{signal:ac.signal,hooks:c.hooks,containment,holdEnv:true});p.catch(()=>{});
  assert.ok(await ready(sc));
  assert.deepEqual(c.cont.map(r=>r.state),['unavailable']);assert.match(c.cont[0]!.reason,/WITHOUT containment/);assert.match(c.cont[0]!.reason,/simulated: user namespaces are disabled/);
@@ -280,7 +280,7 @@ live('P15 best effort ("pidns") when containment is unavailable: the worker runs
 
 live('P16 best effort, available: contained like the required mode; the capability probe is cached across calls',async t=>{
  const sc=scenario(t,{mode:'reply',delay:50});let probes=0;const c=col();
- const containment:ContainmentSettings={...CONT,mode:'pidns',testing:{probe:async()=>{probes++;return {available:true,reason:null};}}};
+ const containment:ContainmentSettings={...CONT,mode:'pidns',testing:{...CONT.testing,probe:async()=>{probes++;return {available:true,reason:null};}}};
  const executor=createExecutor(pathToFileURL(REAL_WORKER),undefined,containment);
  const r1=await runReal(sc,{hooks:c.hooks,executor,holdEnv:true});assert.equal(r1.termination?.containment,'active');assert.deepEqual(survivors(sc),[]);
  const sc2=scenario(t,{mode:'reply',delay:50});await runReal(sc2,{executor,holdEnv:true});assert.equal(probes,1,'one probe served both calls');
@@ -298,7 +298,7 @@ live('P17 required mode fails closed: missing bwrap, untrusted bwrap, a launch t
  }
  // a supervisor that starts but does not create a pid namespace (argument mutated): the proof fails, the worker gets no request
  const c=col();
- await assert.rejects(runSimple(sc,{tree:true,after:'reply'},{containment:{...CONT,testing:{mutateArgs:a=>a.filter(x=>x!=='--unshare-pid')}},hooks:c.hooks}),(e:any)=>{assert.ok(e instanceof ContainmentError);assert.equal(e.code,'containment-verify');assert.match(e.message,/pid namespace/);return true;});
+ await assert.rejects(runSimple(sc,{tree:true,after:'reply'},{containment:{...CONT,testing:{...CONT.testing,mutateArgs:a=>a.filter(x=>x!=='--unshare-pid')}},hooks:c.hooks}),(e:any)=>{assert.ok(e instanceof ContainmentError);assert.equal(e.code,'containment-verify');assert.match(e.message,/pid namespace/);return true;});
  assert.deepEqual(c.cont.map(r=>r.state),['requested','failed']);assert.ok(c.cont.every(r=>r.state!=='established'));assert.deepEqual(survivors(sc),[]);assert.ok(!events(sc).includes('request'));
 });
 
@@ -309,9 +309,9 @@ live('P18 a throwing containment hook fails the call closed: the supervised work
 });
 
 test('P19 default OFF preserves today\'s behaviour: no supervisor, no reports, the legacy meaning of confirmed, and — as before — a detached helper outlives its worker',async t=>{
- for(const containment of [undefined,{mode:'off' as const,bwrapPath:'/definitely/not/there'}]){
+ for(const containment of [undefined,{mode:'off' as const,bwrapPath:'/definitely/not/there',testing:{allowUnverifiedProviderPolicy:true}}]){
   const sc=scenario(t,{term:'ignore'});const c=col();const ac=new AbortController();
-  const p=runReal(sc,{signal:ac.signal,hooks:c.hooks,containment});p.catch(()=>{});assert.ok(await ready(sc));
+  const p=runReal(sc,{signal:ac.signal,hooks:c.hooks,containment,sandbox:{mode:'off',testing:{allowUnverifiedProviderPolicy:true}}});p.catch(()=>{});assert.ok(await ready(sc));
   const cli=+spawnSync('pgrep',['-f',sc.script],{encoding:'utf8'}).stdout.trim().split('\n')[0]!;assert.equal(nsOf(cli),readlinkSync('/proc/self/ns/pid'),'no pid namespace');
   ac.abort();
   await assert.rejects(p,(e:any)=>{assert.ok(e instanceof ProviderAborted);assert.equal(e.confirmed,true,'legacy meaning: the worker group exited');assert.deepEqual(e.termination,{containment:'off',treeTerminated:null,basis:'worker-exit',path:'exited'},'but no claim about descendants');return true;});
@@ -335,7 +335,7 @@ live('P20 containment is process isolation only: the contained worker sees the s
 
 live('P21 writers are contained too (containment is independent of the sandbox mode), and the sandbox stays off for them',async t=>{
  const sc=scenario(t);const c=col();
- const r=await runSimple(sc,{after:'reply'},{hooks:c.hooks,readOnly:false,sandbox:{mode:'enforce-readonly',dataDir:join(sc.root,'d'),stopGraceMs:800}});
+ const r=await runSimple(sc,{after:'reply'},{hooks:c.hooks,readOnly:false,sandbox:{mode:'enforce-readonly',dataDir:join(sc.root,'d'),stopGraceMs:800,testing:{allowUnverifiedProviderPolicy:true}}});
  assert.equal(r.termination?.containment,'active');assert.deepEqual(c.sandbox.map(x=>x.state),['skipped']);assert.deepEqual(c.cont.map(x=>x.state),['requested','established','stopped']);
 });
 

@@ -59,7 +59,7 @@ function fx(t:any,o:{claudeState?:boolean;simple?:boolean}={}):Fx{
  // the codex "install" lives INSIDE its state directory, like the real standalone package
  bins.codex=join(home,'.codex/packages/standalone/bin/codex-real');
  if(!o.simple){symlinkSync(victim,join(proj,'out-file'));symlinkSync(outside,join(proj,'out-dir'));symlinkSync(join(home,'.ssh'),join(proj,'to-ssh'));symlinkSync(other,join(proj,'to-other'));symlinkSync('..',join(proj,'up'));}
- return {base,home,data,proj,sub:join(proj,'sub'),outside,victim,other,worker,bins,settings:{mode:'enforce-agents',dataDir:data,home,stopGraceMs:700,hardWaitMs:2000,testing:{resolveBinary:(p:string)=>bins[p]??null}}};
+ return {base,home,data,proj,sub:join(proj,'sub'),outside,victim,other,worker,bins,settings:{mode:'enforce-agents',dataDir:data,home,stopGraceMs:700,hardWaitMs:2000,testing:{allowUnverifiedProviderPolicy:true,resolveBinary:(p:string)=>bins[p]??null}}};
 }
 type Opts={cwd?:string;readOnly?:boolean;scratchDir?:string;provider?:'claude'|'codex'|'antigravity';signal?:AbortSignal;timeout?:number;hooks?:any;settings?:SandboxSettings;sessionId?:string};
 const call=(f:Fx,body:string,o:Opts={})=>{assertMockWorker(f.worker);return createExecutor(pathToFileURL(f.worker),o.settings??f.settings)({id:'t',provider:o.provider??'claude',cwd:o.cwd??f.proj,prompt:body,readOnly:'readOnly' in o?o.readOnly:false,scratchDir:o.scratchDir,signal:o.signal,timeout:o.timeout??20000,hooks:o.hooks,sessionId:o.sessionId});};
@@ -197,7 +197,7 @@ live('AS12 FAIL CLOSED: every unsatisfiable condition ends in a typed SandboxErr
   await assert.rejects(call(f,'return 1',{hooks:{onSandbox:(r:SandboxReport)=>reports.push(r)}}),(e:any)=>e instanceof SandboxError&&e.code==='provider-state'&&/claude needs .*\.claude/.test(e.message));
   assert.deepEqual(reports.map(r=>[r.state,r.applied,r.code]),[['failed',false,'provider-state']],'one structured failed report with the stable code');assert.ok(!JSON.stringify(reports).includes(DUMMY.claude));}
  // provider program missing
- {const f=fx(t);await assert.rejects(call(f,'return 1',{settings:{...f.settings,testing:{resolveBinary:()=>null}}}),(e:any)=>e instanceof SandboxError&&e.code==='provider-binary');}
+ {const f=fx(t);await assert.rejects(call(f,'return 1',{settings:{...f.settings,testing:{...f.settings.testing!,resolveBinary:()=>null}}}),(e:any)=>e instanceof SandboxError&&e.code==='provider-binary');}
  // unknown provider
  {const f=fx(t);await assert.rejects(call(f,'return 1',{provider:'nonesuch' as any}),(e:any)=>e instanceof SandboxError&&e.code==='provider-policy');}
  // bwrap missing/untrusted: no fallback

@@ -233,6 +233,7 @@ function dedicatedSource(home:string,spec:{rel:string;source?:string;requiredFil
 export function deriveAgentProfile(input:{cwd:string;entry:string;provider:string;readOnly:boolean;scratchDir?:string;/** only scripts/antigravity-login.mjs: the dedicated login file may not exist yet */loginSetup?:boolean},settings:SandboxSettings,baseEnv:NodeJS.ProcessEnv=process.env):AgentProfile{
  const policy=policyFor(input.provider);
  if(!policy)throw new SandboxError(`Sandbox profile refused (provider-policy): no reviewed sandbox policy exists for provider ${JSON.stringify(input.provider)}; the worker was not started`,'provider-policy');
+ if(policy.status!=='verified'&&!(policy.status==='unverified'&&settings.testing?.allowUnverifiedProviderPolicy===true))throw new SandboxError(`Sandbox profile refused (provider-policy): the ${input.provider} provider policy is ${policy.status}; provider state can be read by the agent and network egress is shared. The worker was not started`,'provider-policy');
  const home=canon(settings.home??homedir(),'home directory');
  const dataDir=existsSync(settings.dataDir)?realpathSync(settings.dataDir):resolve(settings.dataDir);
  const cwd=canon(input.cwd,'working directory'),project=resolveProjectRoot(cwd);

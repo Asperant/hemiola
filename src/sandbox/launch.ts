@@ -11,7 +11,7 @@ import type {Supervision} from './contain.js';
 export type SandboxMode='off'|'enforce-readonly'|'enforce-agents';
 export type SandboxSettings=Supervision&{
  /** `off`: nothing changes. `enforce-readonly`: read-only agents run inside bwrap or do not run at all; writers are NOT sandboxed in this phase (and are reported as such).
-  *  `enforce-agents`: EVERY provider call (read-only and writer) runs inside the agent sandbox (agent.ts) or does not run at all. Opt-in, off by default; real-provider compatibility is UNVERIFIED (docs/provider-sandbox.md). */
+  *  `enforce-agents`: EVERY provider call (read-only and writer) runs inside the agent sandbox (agent.ts) or does not run at all. Real provider-worker launches require this mode and a verified provider policy; see docs/provider-sandbox.md. */
  mode:SandboxMode;
  /** Orchestrator state directory: never mounted, and no operator extra may live inside it. */
  dataDir:string;
@@ -20,8 +20,8 @@ export type SandboxSettings=Supervision&{
  /** Pinned absolute path of bwrap (default /usr/bin/bwrap). Never looked up through PATH; must pass the trust checks in trust.ts. */
  bwrapPath?:string;
  home?:string;node?:string;
- /** TEST SEAMS ONLY. They are not part of the configuration schema and nothing in the service sets them. They let tests exercise broken or weakened launches without a privileged binary. */
- testing?:{trustedOwners?:number[];trustFs?:TrustFs;mutateArgs?:(args:string[])=>string[];/** agent sandbox only: where the provider command is found (a fake provider in tests) */resolveBinary?:(provider:string)=>string|null};
+ /** TEST SEAMS ONLY. They are not part of the configuration schema and nothing in the service sets them. They let hermetic tests exercise mock launches. */
+ testing?:{trustedOwners?:number[];trustFs?:TrustFs;mutateArgs?:(args:string[])=>string[];/** hermetic mechanism tests only: permit mock workers with an UNVERIFIED policy; blocked policies remain refused */allowUnverifiedProviderPolicy?:boolean;/** agent sandbox only: where the provider command is found (a fake provider in tests) */resolveBinary?:(provider:string)=>string|null};
 };
 export type SandboxLaunch={/** absolute, verified path of the bwrap binary to spawn */command:string;executable:TrustedExecutable;args:string[];env:NodeJS.ProcessEnv;profile:SandboxProfile};
 

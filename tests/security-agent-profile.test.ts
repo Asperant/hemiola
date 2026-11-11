@@ -10,14 +10,16 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {planAgentMounts,buildAgentBwrapArgs,agentSandboxEnv,deriveAgentProfile,findGitPaths,AGENT_BIN_DIR,AGENT_SCRATCH_PATH,type AgentProfile} from '../src/sandbox/agent.js';
+import type {SandboxSettings} from '../src/sandbox/launch.js';
 import {PROVIDER_POLICY,policyFor} from '../src/sandbox/provider-policy.js';
 import {SENSITIVE_HOME_RELATIVE} from '../src/sandbox/sensitive.js';
 import {SandboxError} from '../src/sandbox/bwrap.js';
 import {schema,agentSandboxProblem} from '../config/schema.js';
-import {Coordinator} from '../src/coordinator.js';
+import {ChatUnavailable,Coordinator} from '../src/coordinator.js';
 import {Store} from '../src/queue/task-store.js';
 import {arig,node} from './adaptive-helpers.js';
 import {taskLive} from '../src/panel/live.js';
+import {retryAdvice} from '../src/panel/retry-advice.js';
 
 const tmp=(t:any,name:string)=>{const d=mkdtempSync(join(tmpdir(),name));t.after(()=>rmSync(d,{recursive:true,force:true}));return d;};
 const w=(p:string,c='x')=>{mkdirSync(join(p,'..'),{recursive:true});writeFileSync(p,c);};
@@ -97,12 +99,29 @@ test('AP4 the provider table is reviewed: relative, exact, never a home/parent, 
  }
  assert.equal(policyFor('constructor'),undefined,'prototype keys are not providers');assert.equal(policyFor('nonesuch'),undefined);assert.ok(policyFor('claude')&&policyFor('codex')&&policyFor('antigravity'));
 });
+test('AP4b production profiles refuse every unverified provider before touching HOME or provider state',()=>{
+ const settings:SandboxSettings={mode:'enforce-agents',dataDir:'/never-read/orchestrator-data',home:'/never-read/provider-home'};
+ for(const provider of ['claude','codex','antigravity'] as const){
+  const policy=policyFor(provider)!;assert.equal(policy.status,'unverified');
+  assert.throws(()=>deriveAgentProfile({cwd:'/never-read/project',entry:'/never-read/worker.mjs',provider,readOnly:false},settings,{}),(error:any)=>{
+   assert.ok(error instanceof SandboxError);assert.equal(error.code,'provider-policy');
+   assert.match(error.message,/provider policy is unverified/);assert.match(error.message,/provider state can be read by the agent/);assert.match(error.message,/network egress is shared/);assert.match(error.message,/The worker was not started/);
+   return true;
+  },provider);
+ }
+ const claudePolicy=PROVIDER_POLICY.claude,priorStatus=claudePolicy.status;
+ try{
+  claudePolicy.status='blocked';
+  assert.throws(()=>deriveAgentProfile({cwd:'/never-read/project',entry:'/never-read/worker.mjs',provider:'claude',readOnly:false},{...settings,testing:{allowUnverifiedProviderPolicy:true}},{}),(error:any)=>error instanceof SandboxError&&error.code==='provider-policy'&&/policy is blocked/.test(error.message)&&/The worker was not started/.test(error.message),'the mechanism-test seam cannot bypass a blocked policy');
+ }finally{claudePolicy.status=priorStatus;}
+ assert.equal(Object.hasOwn(schema.parse({testing:{allowUnverifiedProviderPolicy:true}}),'testing'),false,'test bypass is not accepted from configuration');
+});
 const fakeHome=(t:any)=>{
  const b=tmp(t,'agent-profile-');const home=join(b,'home'),data=join(home,'.local/share/ai-orchestrator'),proj=join(b,'proj');
  w(join(home,'.claude/.credentials.json'),'DUMMY-CRED');w(join(home,'.codex/auth.json'),'DUMMY-CRED');w(join(home,'.ssh/id_rsa'),'DUMMY');mkdirSync(data,{recursive:true});
  w(join(proj,'a.txt'));execFileSync('git',['init','-q'],{cwd:proj});
  const bin=join(b,'bin/claude');w(bin,'#!/bin/sh\n');chmodSync(bin,0o755);const worker=join(b,'w/worker.mjs');w(worker,'//');
- return {b,home,data,proj,bin,worker,settings:{mode:'enforce-agents' as const,dataDir:data,home,testing:{resolveBinary:(p:string)=>p==='claude'?bin:null}}};
+ return {b,home,data,proj,bin,worker,settings:{mode:'enforce-agents' as const,dataDir:data,home,testing:{allowUnverifiedProviderPolicy:true,resolveBinary:(p:string)=>p==='claude'?bin:null}}};
 };
 test('AP5 derivation from a fake HOME: reviewed state only, program link, .git overlay for writers, nothing sensitive else',t=>{
  const f=fakeHome(t);const p=deriveAgentProfile({cwd:f.proj,entry:f.worker,provider:'claude',readOnly:false},f.settings);
@@ -118,13 +137,13 @@ test('AP6 derivation FAILS CLOSED with a typed code: missing required state, sym
  const f=fakeHome(t);const d=(over:any={},s=f.settings,provider='claude')=>()=>deriveAgentProfile({cwd:f.proj,entry:f.worker,provider,readOnly:false,...over},s);
  const code=(c:string)=>(e:any)=>e instanceof SandboxError&&e.code===c;
  assert.throws(d({},f.settings,'codex' as any),code('provider-binary'));                                    // resolver has no codex program
- assert.throws(d({},{...f.settings,testing:{resolveBinary:()=>null}}),code('provider-binary'));
+ assert.throws(d({},{...f.settings,testing:{...f.settings.testing!,resolveBinary:()=>null}}),code('provider-binary'));
  assert.throws(d({},f.settings,'nonesuch' as any),code('provider-policy'));
  rmSync(join(f.home,'.claude'),{recursive:true});assert.throws(d(),(e:any)=>e.code==='provider-state'&&/claude needs "~\/\.claude"/.test(e.message)&&!/DUMMY/.test(e.message));
  symlinkSync(f.proj,join(f.home,'.claude'));assert.throws(d(),(e:any)=>e.code==='provider-state'&&/symbolic link/.test(e.message));rmSync(join(f.home,'.claude'));
  w(join(f.home,'.claude'),'a file, not a directory');assert.throws(d(),(e:any)=>e.code==='provider-state'&&/not a dir/.test(e.message));
  // a program that is a directory
- rmSync(join(f.home,'.claude'));mkdirSync(join(f.home,'.claude'));assert.throws(d({},{...f.settings,testing:{resolveBinary:()=>f.b}}),code('provider-binary'));
+ rmSync(join(f.home,'.claude'));mkdirSync(join(f.home,'.claude'));assert.throws(d({},{...f.settings,testing:{...f.settings.testing!,resolveBinary:()=>f.b}}),code('provider-binary'));
 });
 test('AP7 operator-supplied read-only extras keep the phase-1 rules: there is NO operator override for provider credentials or the orchestrator\'s own state',t=>{
  const f=fakeHome(t);
@@ -134,7 +153,7 @@ test('AP7 operator-supplied read-only extras keep the phase-1 rules: there is NO
 test('AP8 managed provider installs: the install directory and the link directory are exposed read-only, nothing else of the data directory',t=>{
  const f=fakeHome(t);const real=join(f.data,'provider-cli/claude/versions/1/command');w(real,'#!/bin/sh\n');chmodSync(real,0o755);mkdirSync(join(f.data,'provider-cli/bin'),{recursive:true});symlinkSync('../claude/versions/1/command',join(f.data,'provider-cli/bin/claude'));
  w(join(f.data,'state.sqlite3'),'DUMMY-DB');
- const p=deriveAgentProfile({cwd:f.proj,entry:f.worker,provider:'claude',readOnly:false},{...f.settings,testing:{resolveBinary:()=>join(f.data,'provider-cli/bin/claude')}});
+ const p=deriveAgentProfile({cwd:f.proj,entry:f.worker,provider:'claude',readOnly:false},{...f.settings,testing:{...f.settings.testing!,resolveBinary:()=>join(f.data,'provider-cli/bin/claude')}});
  assert.ok(p.readOnly.includes(join(f.data,'provider-cli/claude')));assert.ok(p.readOnly.includes(join(f.data,'provider-cli/bin')));
  assert.ok(!planAgentMounts(p).some(m=>m.path===f.data||m.path===join(f.data,'state.sqlite3')),'the database and the data directory itself are never mounted');
 });
@@ -172,18 +191,48 @@ test('AF1 a sandbox refusal ends the task with a typed, secret-free security_ref
  const run=r.run();await run.done;
  assert.equal(calls,1,'one attempt only: never retried, never failed over to another provider');
  const st=r.store.get(run.id)!;assert.equal(st.status,'BLOCKED');const p=r.payload(run.id);assert.equal(p.outcome.code,'security_refused');assert.equal(p.outcome.userInputRequired,true);assert.equal(p.outcome.retrySafe,true,'the call never ran, so a retry cannot duplicate work');
- assert.equal(p.outcome.details.enforcement,'agent_sandbox');assert.equal(p.outcome.details.refusal,'provider-state');assert.equal(p.outcome.details.workMayHaveStarted,false);assert.match(p.outcome.recommendedAction,/not run/);
- const ev=r.events(run.id,'security_refused');assert.equal(ev.length,1);assert.equal(ev[0].refusal,'provider-state');assert.ok(!JSON.stringify(ev).includes('DUMMY'));
+ assert.equal(p.outcome.details.enforcement,'agent_sandbox');assert.equal(p.outcome.details.refusal,'provider-state');assert.equal(p.outcome.details.workMayHaveStarted,false);assert.match(p.outcome.recommendedAction,/not started/);
+ const ev=r.events(run.id,'security_refused');assert.equal(ev.length,1);assert.equal(ev[0].refusal,'provider-state');assert.equal(ev[0].workMayHaveStarted,false);assert.ok(!JSON.stringify(ev).includes('DUMMY'));
  assert.notEqual(r.statuses(run.id).a,'COMPLETED');assert.equal(r.events(run.id,'provider_error').length,0,'not recorded as an ordinary provider failure');
  for(const prov of ['claude','codex','antigravity'])assert.equal(r.store.provider(prov as any).failures??0,0,prov+' health is not penalised for a policy refusal');
  const head=execFileSync('git',['log','--oneline'],{cwd:r.cwd,encoding:'utf8'}).trim().split('\n').length;assert.equal(head,1,'no commit');
  const v=taskLive(r.store,run.id,null,Date.now()) as any;assert.equal(v.task.outcome.code,'security_refused');
 });
+test('AF1b an unverified provider launch is refused in every sandbox mode without failover or provider penalty',async t=>{
+ let calls=0;
+ const r=arig(t,{config:{sandboxMode:'off',processContainment:'off'},nodes:[node('a',{scopes:['pkg'],goal:'Write pkg'})],fail:()=>{calls++;return new SandboxError('Provider launch refused (provider-policy): the provider policy is unverified; the provider worker was not started','provider-policy');}});
+ const run=r.run();await run.done;
+ assert.equal(calls,1,'the global launch refusal is not retried or failed over');
+ assert.equal(r.store.get(run.id)!.status,'BLOCKED');const p=r.payload(run.id);assert.equal(p.outcome.code,'security_refused');assert.equal(p.outcome.details.enforcement,'provider_policy');assert.equal(p.outcome.details.refusal,'provider-policy');assert.equal(p.outcome.details.workMayHaveStarted,false);
+ assert.match(p.outcome.recommendedAction,/verified, confined provider policy/);
+ const ev=r.events(run.id,'security_refused');assert.equal(ev.length,1);assert.equal(ev[0].enforcement,'provider_policy');assert.equal(ev[0].workMayHaveStarted,false);assert.equal(ev[0].note,'the provider call was not started; no fail-over or retry');
+ assert.equal(r.events(run.id,'provider_error').length,0);for(const prov of ['claude','codex','antigravity'])assert.equal(r.store.provider(prov as any).failures??0,0,prov+' health is not penalised');
+});
+test('AF1c chat reports an unverified provider policy refusal accurately without penalizing provider health',async t=>{
+ const r=arig(t,{config:{sandboxMode:'enforce-readonly'},fail:()=>new SandboxError('Provider launch refused (provider-policy): policy is unverified; the provider worker was not started','provider-policy')});
+ await r.coordinator.refreshQuota();
+ await assert.rejects(r.coordinator.invokeChat({conversationId:'provider-policy-chat',turnId:'turn-1',cwd:r.cwd,prompt:'hello'}),(error:any)=>error instanceof ChatUnavailable&&error.code==='security_refused'&&/verified, confined provider policy/.test(error.message)&&/call was not started/.test(error.message));
+ for(const provider of ['claude','codex','antigravity'])assert.equal(r.store.provider(provider as any).failures??0,0,provider+' health is not penalized for a policy refusal');
+});
+test('AF1d a read-only planner worker failure does not mark project files partial or demand reconciliation',async t=>{
+ const r=arig(t,{config:cfg,planCall:async()=>{throw new SandboxError('Worker channel failed after start','channel');}});
+ const run=r.run();await run.done;const p=r.payload(run.id);assert.equal(p.outcome.code,'security_refused');assert.equal(p.outcome.retrySafe,true);assert.equal(p.outcome.reconcilable,null);assert.deepEqual(p.outcome.partialNodes,[]);
+ const ev=r.events(run.id,'security_refused')[0];assert.equal(ev.workerMayHaveStarted,true);assert.equal(ev.requestDispatched,true);assert.equal(ev.workMayHaveStarted,false);assert.match(ev.note,/read-only request/);
+ assert.deepEqual(retryAdvice({status:'BLOCKED',outcome:p.outcome}),{allowed:true,level:'safe',requires:[],reasons:[]});
+});
 test('AF2 a refusal AFTER the writer already changed files preserves them and marks the situation as needing reconciliation (retry is not "safe")',async t=>{
  const r=arig(t,{config:cfg,nodes:[node('a',{scopes:['pkg'],goal:'Write pkg'})],nodeCall:(g,input)=>{writeFileSync((()=>{mkdirSync(join(input.cwd,'pkg'),{recursive:true});return join(input.cwd,'pkg/partial.py');})(),'partial\n');throw new SandboxError('Sandboxed worker exited before reply (1); no unsandboxed fallback was attempted','exit');}});
  const run=r.run();await run.done;const p=r.payload(run.id);
- assert.equal(p.outcome.code,'security_refused');assert.equal(p.outcome.details.workMayHaveStarted,true);assert.ok(p.outcome.retrySafe===false||p.outcome.reconcilable===false||p.outcome.userInputRequired,'work may have started: not presented as a clean retry');
+ assert.equal(p.outcome.code,'security_refused');assert.equal(p.outcome.details.workMayHaveStarted,true);assert.equal(p.outcome.retrySafe,false);assert.equal(p.outcome.reconcilable,true);assert.deepEqual(p.outcome.partialNodes,['a']);
+ assert.deepEqual(retryAdvice({status:'BLOCKED',outcome:p.outcome}),{allowed:true,level:'caution',requires:['reconcile'],reasons:['partial_work']});
+ const ev=r.events(run.id,'security_refused');assert.equal(ev[0].workerMayHaveStarted,true);assert.equal(ev[0].workMayHaveStarted,true);assert.match(ev[0].note,/files may have changed/);
  assert.equal(existsSync(join(r.cwd,'pkg/partial.py')),true,'the partial file is never deleted');
+});
+test('AF2b writer failure before IPC dispatch does not claim partial work or require reconciliation',async t=>{
+ const r=arig(t,{config:cfg,nodes:[node('a',{scopes:['pkg'],goal:'Write pkg'})],preDispatch:()=>{throw new SandboxError('Worker channel failed before request dispatch','channel');}});
+ const run=r.run();await run.done;const p=r.payload(run.id);
+ assert.equal(p.outcome.code,'security_refused');assert.equal(p.outcome.details.workerMayHaveStarted,true);assert.equal(p.outcome.details.requestDispatched,false);assert.equal(p.outcome.details.workMayHaveStarted,false);assert.equal(p.outcome.retrySafe,true);assert.equal(p.outcome.reconcilable,null);assert.deepEqual(p.outcome.partialNodes,[]);
+ const ev=r.events(run.id,'security_refused')[0];assert.match(ev.note,/IPC send was not confirmed/);assert.equal(existsSync(join(r.cwd,'pkg/partial.py')),false);
 });
 test('AF3 the old sandbox modes keep their behaviour exactly: a SandboxError under off/enforce-readonly is still the ordinary node failure (no new outcome code, no security_refused event)',async t=>{
  for(const mode of ['off','enforce-readonly']){

@@ -24,7 +24,7 @@ export const node=(key:string,o:Record<string,unknown>={})=>({key,goal:`do ${key
 
 export function arig(t:any,o:{
  nodes?:any[];plan?:Record<string,unknown>;checks?:any[];config?:Record<string,unknown>;res?:Partial<Resources>;caps?:Capability[];quota?:()=>Snapshot[];
- git?:boolean;setup?:(cwd:string)=>void;manual?:boolean;delay?:number;results?:Record<string,string>;
+ git?:boolean;setup?:(cwd:string)=>void;manual?:boolean;delay?:number;results?:Record<string,string>;preDispatch?:(input:any)=>void;
  /** provider trace attached to every agent reply (the coordinator records it in model_call) */trace?:(provider:string,goal:string)=>unknown;/** exact reply text of an agent per attempt (1-based); undefined = the usual `results`/'ok' */reply?:(goal:string,attempt:number,prompt:string)=>string|undefined;continuation?:(prompt:string)=>string;/** exact provider text returned for the planning call (instead of the generated JSON) */planText?:string;/** exact text for the n-th planning call (0-based); later calls reuse the last entry */planTexts?:string[];afterPlan?:(r:any)=>void;onNode?:(goal:string,cwd:string,provider:string,input?:any)=>void|Promise<void>;fail?:(goal:string,provider:string,attempt:number,model?:string,effort?:string)=>Error|null;usage?:(provider:string,goal:string)=>any;/** hook for the planning call n (1-based); may hang until input.signal aborts, throw a timeout, etc. */planCall?:(n:number,input:any)=>Promise<void>;/** hook for node calls (receives the invocation) */nodeCall?:(goal:string,input:any)=>Promise<void>;
 }={}){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-adaptive-'));const cwd=join(dir,'project');mkdirSync(cwd);writeFileSync(join(cwd,'input.txt'),'data\n');
@@ -36,6 +36,7 @@ export function arig(t:any,o:{
  const activeBy:Record<string,number>={};const maxBy:Record<string,number>={};let active=0,peak=0,seq=0;const attempts=new Map<string,number>();const calls:{role:string;provider:string;model?:string;effort?:string;prompt:string;timeout?:number;extend?:{ceilingMs:number;quietMs:number};readOnly?:boolean;sessionId?:string}[]=[];
  let sessSeq=0;const planNodes=o.nodes??[node('a')];let planCalls=0;
  const executor=async(input:any)=>{
+  o.preDispatch?.(input);input.hooks?.onDispatch?.();
   const isPlan=input.prompt.startsWith('You are the planner.'),isFinal=input.prompt.startsWith('Read-only final response.');
   calls.push({role:isPlan?'plan':isFinal?'final':input.prompt.startsWith('You are the planner continuing')?'continue':'node',provider:input.provider,model:input.model,effort:input.effort,prompt:input.prompt,timeout:input.timeout,extend:input.extend,readOnly:input.readOnly,sessionId:input.sessionId});
   if(isPlan){planCalls++;if(o.planCall)await o.planCall(planCalls,input);const out={text:(o.planTexts?o.planTexts[Math.min(planCalls-1,o.planTexts.length-1)]:undefined)??o.planText??JSON.stringify({nodes:planNodes,checks:o.checks??[{cmd:process.execPath,args:['-e','process.exit(0)']}],...(o.plan||{})}),sessionId:'s'};o.afterPlan?.(self);return out;}

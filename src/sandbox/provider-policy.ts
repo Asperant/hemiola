@@ -22,7 +22,7 @@ export type StateSpec={
 export const AUTH_ROOT_REL='.orchestrator-auth';
 export const ANTIGRAVITY_AUTH_SOURCE=`${AUTH_ROOT_REL}/antigravity/.gemini`;
 export const ANTIGRAVITY_TOKEN_FILE='antigravity-cli/antigravity-oauth-token';
-export type ProviderPolicy={status:'unverified';state:StateSpec[];notes:string[]};
+export type ProviderPolicy={status:'unverified'|'blocked'|'verified';state:StateSpec[];notes:string[]};
 export const PROVIDER_POLICY:Readonly<Record<string,ProviderPolicy>>={
  claude:{status:'unverified',state:[
   {rel:'.claude',kind:'dir',mode:'rw',required:true,why:'login credentials, settings and session transcripts of the Claude CLI'},
