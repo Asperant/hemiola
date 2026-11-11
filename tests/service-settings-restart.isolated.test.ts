@@ -53,10 +53,10 @@ test('isolated Settings apply restarts the real service process and SQLite task 
  await wait(()=>heartbeat(dataDir)?.worker?.state==='running');
  const firstPid=heartbeat(dataDir)?.pid;assert.ok(Number.isInteger(firstPid));assert.equal(heartbeat(dataDir)?.effective?.maxRetries,1);
  store=new Store(dbPath);
- const admin=createSchedulerAdmin({store,dataDir,configPath,restartWorker:async()=>{
+ let expectedMaxRetries=3;const admin=createSchedulerAdmin({store,dataDir,configPath,restartWorker:async()=>{
   const oldPid=heartbeat(dataDir)?.pid;await stopService(service);service=startService(dataDir,configPath);
   // The service waits for the Settings maintenance lock to be released before recovering tasks; wait only for its fresh config heartbeat here.
-  await wait(()=>heartbeat(dataDir)?.pid!==oldPid&&heartbeat(dataDir)?.effective?.maxRetries===3);
+  await wait(()=>heartbeat(dataDir)?.pid!==oldPid&&heartbeat(dataDir)?.effective?.maxRetries===expectedMaxRetries);
  },verifyTimeoutMs:10_000,sleep:(ms:number)=>new Promise(r=>setTimeout(r,Math.min(ms,25)))});
  const result=await admin.applySetting({key:'maxRetries',value:3,revision:0});
  assert.equal(result.applied,true);
@@ -67,6 +67,9 @@ test('isolated Settings apply restarts the real service process and SQLite task 
  assert.equal(store.settingsRevision(),1,'the config change audit revision survived the restart');
  assert.equal(store.taskDefaults().maxActiveAgents,1,'unrelated SQLite settings survived the restart');
  const persisted=store.get(taskId)!;assert.equal(persisted.status,'COMPLETED');assert.equal(JSON.parse(persisted.payload).result,'fixture result survives restart');
+ expectedMaxRetries=1;const reverted=await admin.applySetting({key:'maxRetries',value:1,revision:1});assert.equal(reverted.applied,true);
+ await wait(()=>heartbeat(dataDir)?.worker?.state==='running');const third=heartbeat(dataDir);assert.ok(Number.isInteger(third?.pid));assert.notEqual(third.pid,second.pid,'restoring the prior setting starts another isolated service process');
+ assert.equal(third.effective.maxRetries,1);assert.equal(JSON.parse(readFileSync(configPath,'utf8')).maxRetries,1);assert.equal(store.settingsRevision(),2,'both apply and restore are audited');
  assert.equal(store.db.pragma('quick_check',{simple:true}),'ok');
  assert.equal(providerWasExecuted(),'','providers:[] and the hermetic provider tripwire prove no CLI was started');
 });

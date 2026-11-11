@@ -478,6 +478,16 @@ test('Settings separate basic and advanced choices; saved task defaults persist 
  await go(page,f.base,'#/settings/tasks');await page.click('.tabs[aria-label="Ayar bölümleri"] [data-tab="advanced"]');await settle(page);assert.match(await text(page),/Çalışma kapasitesi/);assert.equal(await page.getAttribute('.tabs[aria-label="Ayar bölümleri"] [data-tab="scheduler"]','aria-selected'),'true');assert.ok(await page.$('.tabs[aria-label="Ayar bölümleri"] [data-tab="basic"]'),'a way back to the basic settings');
 });
 
+test('Settings treat a blank task provider-call cap as unlimited and persist/reload it as zero',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{empty:true,configOverrides:{taskMaxProviderCalls:5},mockConfigRestart:true},{hash:'#/settings/tasks'});const row=page.locator('[data-k="taskMaxProviderCalls"]');
+ assert.equal(await row.locator('input.config-input').inputValue(),'5');assert.match(await row.textContent(),/Görev başına çağrı sınırı/);
+ const save=async(value:string)=>{await row.locator('input.config-input').fill(value);await row.locator('button[data-act="config-setting"]').click();await page.waitForSelector('.modal');await page.locator('.modal footer .btn.primary').click();await page.waitForFunction(()=>document.querySelector('.toast')?.textContent?.includes('kaydedildi'),null,{timeout:8000});const expected=value===''?'0':value;await page.waitForFunction((v:string)=>document.querySelector<HTMLInputElement>('[data-k="taskMaxProviderCalls"] input.config-input')?.value===v,expected,{timeout:8000});};
+ await save('');assert.equal(JSON.parse(readFileSync(f.cfgPath,'utf8')).taskMaxProviderCalls,0);assert.equal(JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8')).effective.taskMaxProviderCalls,0);
+ await page.reload();await settle(page);assert.equal(await row.locator('input.config-input').inputValue(),'0','unlimited renders as zero after reload');
+ await save('5');assert.equal(JSON.parse(readFileSync(f.cfgPath,'utf8')).taskMaxProviderCalls,5);assert.equal(JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8')).effective.taskMaxProviderCalls,5);
+ await page.reload();await settle(page);assert.equal(await row.locator('input.config-input').inputValue(),'5','the previous bounded value can be restored through the UI');
+});
+
 test('provider Settings can safely disable routing while keeping CLI/account readiness distinct',{skip:SKIP},async t=>{
  const {page}=await open(t,{empty:true},{hash:'#/settings/providers'});const row=page.locator('#provider-use .srow[data-provider="codex"]'),toggle=row.locator('button[data-act="provider-toggle"]');assert.ok(await row.isVisible());assert.match(await row.textContent(),/CLI bulundu; hesap erişimi çağrı sırasında doğrulanır/);assert.equal(await toggle.getAttribute('aria-pressed'),'true');
  await toggle.click();await page.waitForFunction(()=>document.querySelector('#provider-use .srow[data-provider="codex"] button[data-act="provider-toggle"]')?.getAttribute('aria-pressed')==='false',{timeout:8000});assert.match(await row.textContent(),/Kapalı/);

@@ -90,12 +90,12 @@ test('web config settings: scalar allowlist, schema validation, revision, CSRF, 
 
 test('web settings persist quota, routing and optional phase controls into the worker configuration',async t=>{
  const f=await setup(t);let revision=0;
- for(const [key,value] of [['quotaStopPercent',14],['quotaRequireWeekly',false],['requireKnownQuota',false],['quotaEstimatePercent',1.25],['trustEstimatedCapabilities',true],['processStopGraceMs',8000],['adaptiveMaxPhases',6]] as const){
+ for(const [key,value] of [['quotaStopPercent',14],['quotaRequireWeekly',false],['requireKnownQuota',false],['quotaEstimatePercent',1.25],['trustEstimatedCapabilities',true],['processStopGraceMs',8000],['adaptiveMaxPhases',6],['taskMaxProviderCalls',5],['taskMaxProviderCalls',0]] as const){
   const r=await f.post('/api/settings/config',{key,value,revision});const j=await r.json() as any;assert.equal(r.status,200,JSON.stringify(j));revision=j.revision;assert.equal(f.cfg()[key],value,key);
  }
  const quota=(await (await f.get('/api/quota')).json()) as any;assert.equal(quota.stopPercent,14);
- const hb=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.equal(hb.effective.quotaRequireWeekly,false);assert.equal(hb.effective.trustEstimatedCapabilities,true);assert.equal(hb.effective.processStopGraceMs,8000);
- const clear=await f.post('/api/settings/config',{key:'adaptiveMaxPhases',value:null,revision});const j=await clear.json() as any;assert.equal(clear.status,200,JSON.stringify(j));assert.equal('adaptiveMaxPhases'in f.cfg(),false);assert.equal(f.calls(),8);
+ const hb=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.equal(hb.effective.quotaRequireWeekly,false);assert.equal(hb.effective.trustEstimatedCapabilities,true);assert.equal(hb.effective.processStopGraceMs,8000);assert.equal(hb.effective.taskMaxProviderCalls,0);
+ const clear=await f.post('/api/settings/config',{key:'adaptiveMaxPhases',value:null,revision});const j=await clear.json() as any;assert.equal(clear.status,200,JSON.stringify(j));assert.equal('adaptiveMaxPhases'in f.cfg(),false);assert.equal(f.calls(),10);
  const hb2=JSON.parse(readFileSync(join(f.data,'heartbeat.json'),'utf8'));assert.equal(hb2.effective.adaptiveMaxPhases,null);
 });
 
