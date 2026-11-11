@@ -213,3 +213,13 @@ test('chat-created task prompts never leak their provider scaffold into titles o
 test('model pickers name the model, not its English description',()=>{
  for(const file of ['views/chat.js','views/settings.js']){const src=readFileSync(join(JS,file),'utf8');assert.ok(!/\$\{m\.label\|\|m\.model\}/.test(src),file+' must not use the description as the option text');}
 });
+
+test('models of a switched-off provider are not offered in chat',async()=>{
+ const chat=await load('views/chat.js');
+ const models=chat.enabledChatModels([{provider:'codex',model:'a',enabled:true,supported:true,providerEnabled:true},{provider:'antigravity',model:'b',enabled:true,supported:true,providerEnabled:false},{provider:'claude',model:'c',enabled:true,supported:true}]);
+ assert.deepEqual(models.map((m:any)=>m.model),['a','c']);
+});
+test('toasts never stack identical messages and chat settings reject blank or fractional cancel windows',()=>{
+ const toast=readFileSync(join(JS,'ui/toast.js'),'utf8');assert.match(toast,/old\.textContent===message/);
+ const settings=readFileSync(join(JS,'views/settings.js'),'utf8');assert.match(settings,/Number\.isInteger\(graceSeconds\)/);
+});

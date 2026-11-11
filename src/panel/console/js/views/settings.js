@@ -55,7 +55,7 @@ export default {
   },
   acts:{
     'settings-revert'(arg,el,ctx){const row=el.closest('.srow');row?.removeAttribute('data-dirty');row?.querySelector('.revert-btn')?.remove();ctx.refresh();},
-    async 'chat-preferences-save'(arg,el,ctx){const form=el.closest('[data-chat-preferences]');if(!form)return;const raw=form.querySelector('[name="defaultModel"]')?.value||'';let defaultModel=null;try{defaultModel=raw?JSON.parse(raw):null;}catch{return;}const current=ctx.model.chatPreferences?.ok?ctx.model.chatPreferences.data.values||{}:{};const values={...current,defaultModel,autoStart:form.querySelector('[name="autoStart"]')?.checked===true,graceMs:Number(form.querySelector('[name="graceMs"]')?.value??5)*1000,sessionReuse:form.querySelector('[name="sessionReuse"]')?.checked===true};el.disabled=true;try{await post('/api/chat/preferences',{revision:Number(form.dataset.revision),values});toast('Sohbet tercihleri kaydedildi.');ctx.refresh();}catch(e){toast(e.status===409?'Tercihler başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Sohbet tercihleri kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
+    async 'chat-preferences-save'(arg,el,ctx){const form=el.closest('[data-chat-preferences]');if(!form)return;const raw=form.querySelector('[name="defaultModel"]')?.value||'';let defaultModel=null;try{defaultModel=raw?JSON.parse(raw):null;}catch{return;}const current=ctx.model.chatPreferences?.ok?ctx.model.chatPreferences.data.values||{}:{};const graceRaw=String(form.querySelector('[name="graceMs"]')?.value??'').trim();const graceSeconds=Number(graceRaw);if(graceRaw===''||!Number.isInteger(graceSeconds)||graceSeconds<0||graceSeconds>30){toast('Görevi iptal etme süresi 0–30 arasında bir tam sayı olmalıdır.',{tone:'bad'});return;}const values={...current,defaultModel,autoStart:form.querySelector('[name="autoStart"]')?.checked===true,graceMs:graceSeconds*1000,sessionReuse:form.querySelector('[name="sessionReuse"]')?.checked===true};el.disabled=true;try{await post('/api/chat/preferences',{revision:Number(form.dataset.revision),values});toast('Sohbet tercihleri kaydedildi.');ctx.refresh();}catch(e){toast(e.status===409?'Tercihler başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Sohbet tercihleri kaydedilemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
     theme(arg,el,ctx){savePrefs({theme:arg});ctx.repaint();},
     density(arg,el,ctx){savePrefs({density:arg});ctx.repaint();},
     'restore-dismissed'(arg,el,ctx){restoreDismissed();ctx.repaint();},
@@ -108,14 +108,14 @@ export default {
 };
 function chatPreferences(preferences,modelsResult){
  if(!preferences?.ok)return section('Sohbet',errBox(preferences?.error||'Sohbet tercihleri alınamadı.'));
- const values=preferences.data.values||{},models=modelsResult?.ok?(modelsResult.data.models||[]).filter(m=>m.enabled&&m.supported):[];
+ const values=preferences.data.values||{},models=modelsResult?.ok?(modelsResult.data.models||[]).filter(m=>m.enabled&&m.supported&&m.providerEnabled!==false):[];
  const options=[h('option',{value:'',selected:!values.defaultModel},'Otomatik yönlendirme'),...models.flatMap(m=>(m.effortOptions?.length?m.effortOptions:[null]).map(e=>{
   const value=JSON.stringify({provider:m.provider,model:m.model,effort:e});
   const selected=!!values.defaultModel&&m.provider===values.defaultModel.provider&&m.model===values.defaultModel.model&&(e||null)===(values.defaultModel.effort||null);
   return h('option',{value,selected},`${providerName(m.provider)} · ${m.model}${e?' · '+effortLabel(e):''}`);
  }))];
  return section('Sohbet tercihleri',h('div',{class:'stack','data-chat-preferences':'','data-revision':String(preferences.data.revision)},
-  h('p',{class:'muted'},'Varsayılan model yeni sohbetlerde kullanılır. Kapalı veya desteklenmeyen modeller listelenmez.'),
+  h('p',{class:'muted'},'Varsayılan model, bu tarayıcıda daha önce model seçmediyseniz yeni sohbetlerde kullanılır; sonrasında en son seçtiğiniz model hatırlanır. Kapalı veya desteklenmeyen modeller listelenmez.'),
   h('label',{class:'field'},h('b',null,'Varsayılan model'),h('select',{class:'input',name:'defaultModel','aria-label':'Varsayılan sohbet modeli'},options)),
   h('label',{class:'check'},h('input',{type:'checkbox',name:'autoStart',checked:values.autoStart!==false}), ' Güvenli değişiklikleri otomatik görev olarak başlat'),
   h('p',{class:'faint'},'Riskli, belirsiz veya önceki görev bitmemişse başlangıç onayı istenir. Sohbet yanıtları bu ayardan etkilenmez.'),

@@ -162,7 +162,8 @@ export default {
  },
 };
 
-export function enabledChatModels(rows){return (rows||[]).filter(m=>m.enabled===true&&m.supported===true);}
+/** A model of a switched-off provider is not offered: choosing it could only end in an automatic fallback to another provider. */
+export function enabledChatModels(rows){return (rows||[]).filter(m=>m.enabled===true&&m.supported===true&&m.providerEnabled!==false);}
 function modelsOf(result){return result?.ok?enabledChatModels(result.data.models||[]):[];}
 const currentConversation=ctx=>ctx.model?.detail?.ok?ctx.model.detail.data.conversation:null;
 function effortName(e){return ({low:'düşük',medium:'orta',high:'yüksek',xhigh:'çok yüksek',max:'en yüksek'})[e]||e;}

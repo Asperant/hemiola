@@ -77,14 +77,15 @@ export function createConsoleApi(d:ConsoleDeps){
   const caps=await d.caps();
   d.store.syncModelCatalog(caps.flatMap(c=>c.models.map(model=>({provider:c.provider,model,supported:c.provider!=='antigravity'||antigravityModelEligible(model)}))));
   const saved=new Map(d.store.modelPreferences().map(m=>[`${m.provider}:${m.model}`,m]));
+  const offProviders=new Set([...d.store.disabledProviderKeys(),...(Object.keys(d.config().providerPolicy) as Provider[]).filter(p=>d.config().providerPolicy[p as 'claude']?.enabled===false),...caps.map(c=>c.provider).filter(p=>!d.config().providers.includes(p))]);
   const rows=caps.flatMap(c=>c.models.map(model=>{
    const pref=saved.get(`${c.provider}:${model}`)!;const supported=c.provider!=='antigravity'||antigravityModelEligible(model);
    const suffix=/-(low|medium|high|xhigh|max)$/.exec(model)?.[1];const exactEfforts=c.metadata?.[model]?.efforts??(suffix?[suffix]:[]);
    const selectableEfforts=supported&&c.provider!=='antigravity'?exactEfforts.filter(e=>['low','medium','high','xhigh','max'].includes(e)):[];
-   return {provider:c.provider,model,label:c.metadata?.[model]?.description??null,discovered:true,supported,enabled:!!pref?.enabled,efforts:supported?exactEfforts:[],effortOptions:selectableEfforts,selectedEffort:pref?.effort??null,effortControl:supported?(exactEfforts.length?'model-specific':'provider-default'):'none',effortSource:supported?(selectableEfforts.length?'Bu modelin çaba seçenekleri kurulu CLI kataloğundan alındı.':suffix?'Çaba düzeyi model adında belirtiliyor.':'Bu model için ayrı çaba seçeneği yok; sağlayıcının varsayılanı kullanılır.'):'Bu model bu sağlayıcı üzerinden çalıştırılamıyor.'};
+   return {provider:c.provider,model,label:c.metadata?.[model]?.description??null,discovered:true,supported,enabled:!!pref?.enabled,providerEnabled:!offProviders.has(c.provider),efforts:supported?exactEfforts:[],effortOptions:selectableEfforts,selectedEffort:pref?.effort??null,effortControl:supported?(exactEfforts.length?'model-specific':'provider-default'):'none',effortSource:supported?(selectableEfforts.length?'Bu modelin çaba seçenekleri kurulu CLI kataloğundan alındı.':suffix?'Çaba düzeyi model adında belirtiliyor.':'Bu model için ayrı çaba seçeneği yok; sağlayıcının varsayılanı kullanılır.'):'Bu model bu sağlayıcı üzerinden çalıştırılamıyor.'};
   }));
   const current=new Set(rows.map(m=>`${m.provider}:${m.model}`));
-  for(const m of d.store.modelPreferences())if(!current.has(`${m.provider}:${m.model}`))rows.push({provider:m.provider as Provider,model:m.model,label:null,discovered:false,supported:false,enabled:false,efforts:[],effortOptions:[],selectedEffort:null,effortControl:'none',effortSource:'Kurulu sağlayıcı aracı bu modeli şu anda bildirmiyor.'});
+  for(const m of d.store.modelPreferences())if(!current.has(`${m.provider}:${m.model}`))rows.push({provider:m.provider as Provider,model:m.model,label:null,discovered:false,supported:false,enabled:false,providerEnabled:false,efforts:[],effortOptions:[],selectedEffort:null,effortControl:'none',effortSource:'Kurulu sağlayıcı aracı bu modeli şu anda bildirmiyor.'});
   return {checkedAt:d.now(),revision:d.store.settingsRevision(),source:'installed CLI discovery',providers:caps.map(c=>({provider:c.provider,version:c.version,available:c.available,health:c.health})),models:rows,rolePreferences:d.store.roleModelPreferences(),routingMode:d.store.routingPreference()};
  }
 
