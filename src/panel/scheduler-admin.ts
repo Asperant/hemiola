@@ -28,7 +28,9 @@ export type AdminDeps={
  now?:()=>number;sleep?:(ms:number)=>Promise<void>;verifyTimeoutMs?:number;
 };
 const UNIT='ai-orchestrator.service';
-export const defaultRestart=()=>new Promise<void>((resolve,reject)=>{execFile('systemctl',['--user','restart',UNIT],{timeout:30000},err=>err?reject(new Error('systemctl restart başarısız: '+String(err.message).slice(0,200))):resolve());});
+/** The production unit is only restarted by a panel on the production data directory. A panel started with ORCHESTRATOR_DATA_DIR (a second, test or sandbox instance) would otherwise restart another instance's live service: it must name its own unit with ORCHESTRATOR_SERVICE_UNIT. */
+export const serviceUnit=(env:NodeJS.ProcessEnv=process.env):string|null=>env.ORCHESTRATOR_SERVICE_UNIT?.trim()||(env.ORCHESTRATOR_DATA_DIR?null:UNIT);
+export const defaultRestart=()=>new Promise<void>((resolve,reject)=>{const unit=serviceUnit();if(!unit){reject(new Error('Bu panel varsayılan olmayan bir veri dizini kullanıyor; hangi servisin yeniden başlatılacağı (ORCHESTRATOR_SERVICE_UNIT) belirtilmediği için canlı servise dokunulmadı.'));return;}execFile('systemctl',['--user','restart',unit],{timeout:30000},err=>err?reject(new Error('systemctl restart başarısız: '+String(err.message).slice(0,200))):resolve());});
 const ACTIVE=['RUNNING','RECOVERING'];
 const FINISHED=['COMPLETED','FAILED','CANCELLED'];
 export const PANEL_EDITABLE_KEYS=new Set([

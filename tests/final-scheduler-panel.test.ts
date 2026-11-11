@@ -292,3 +292,10 @@ test('the panel can withdraw an accepted provider risk but never grant one',asyn
  assert.equal((await f.post('/api/settings/config',{key:'acceptedProviderRisk',value:['nonesuch'],revision:0})).status,400);
  r=await f.post('/api/settings/config',{key:'acceptedProviderRisk',value:['claude'],revision:0});assert.equal(r.status,200,await r.text());assert.deepEqual(f.cfg().acceptedProviderRisk,['claude']);
 });
+
+test('a panel on a non-default data directory never restarts the production service unit',async()=>{
+ const {serviceUnit,defaultRestart}=await import('../src/panel/scheduler-admin.js');
+ assert.equal(serviceUnit({}),'ai-orchestrator.service');assert.equal(serviceUnit({ORCHESTRATOR_DATA_DIR:'/tmp/other'}),null);assert.equal(serviceUnit({ORCHESTRATOR_DATA_DIR:'/tmp/other',ORCHESTRATOR_SERVICE_UNIT:'other.service'}),'other.service');
+ const prior=process.env.ORCHESTRATOR_DATA_DIR,unit=process.env.ORCHESTRATOR_SERVICE_UNIT;process.env.ORCHESTRATOR_DATA_DIR='/tmp/other-instance';delete process.env.ORCHESTRATOR_SERVICE_UNIT;
+ try{await assert.rejects(defaultRestart(),/canlı servise dokunulmadı/);}finally{if(prior===undefined)delete process.env.ORCHESTRATOR_DATA_DIR;else process.env.ORCHESTRATOR_DATA_DIR=prior;if(unit!==undefined)process.env.ORCHESTRATOR_SERVICE_UNIT=unit;}
+});
