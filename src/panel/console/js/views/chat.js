@@ -3,7 +3,8 @@
 import {h} from '../core/dom.js';
 import {get,post,settle,qs} from '../core/api.js';
 import {link,setQuery} from '../core/router.js';
-import {section,empty,skeleton,errBox,meter,kv,toneBadge} from '../ui/components.js';
+import {section,empty,skeleton,errBox,meter,kv,toneBadge,btn} from '../ui/components.js';
+import {openNewTask} from '../ui/newtask.js';
 import {fmtAgo,fmtDur,firstLine,promptTitle,midTrunc} from '../core/format.js';
 import {providerName,TASK_STATUS,stopInfo} from '../core/i18n.js';
 import {toast} from '../ui/toast.js';
@@ -124,6 +125,7 @@ export default {
     if(createdHere&&form?._conversationId&&!(form._chatAttachments||[]).length){const orphan=form._conversationId;form._conversationId=null;try{await post('/api/conversations/'+escPath(orphan)+'/delete',{});}catch{/* the empty chat stays in the list; nothing else to do */}const picker=form.querySelector('[data-bind="new-project"]');if(picker){picker.disabled=false;picker.title='';}}
     toast(e.message||'Mesaj gönderilemedi; metniniz korunuyor.',{tone:'bad'});el.disabled=false;}
   },
+  'start-task-from-chat'(arg){const hint=taskHints.get(String(arg));if(!hint){toast('İstek metni bulunamadı; Görevler sayfasından başlatın.',{tone:'warn'});return;}openNewTask({cwd:hint.cwd,prompt:hint.prompt});},
   'choose-chat-files'(arg,el){el.closest('[data-chat-composer]')?.querySelector('[data-chat-files]')?.click();},
   async 'remove-chat-attachment'(arg,el,ctx){const form=el.closest('[data-chat-composer]'),index=Number(el.dataset.index),attachment=form?._chatAttachments?.[index];if(!form||!attachment)return;el.disabled=true;try{await post('/api/chat/attachments/'+escPath(attachment.id)+'/delete',{conversationId:ctx.route.id||form._conversationId});removeChatAttachment(form,index);}catch(e){toast(e.message||'Dosya eki kaldırılamadı.',{tone:'bad'});el.disabled=false;}},
   'insert-chat-file'(arg,el){const form=el.closest('[data-chat-composer]'),input=form?.querySelector('textarea'),path=el.dataset.path;if(!input||!path)return;input.value=input.value.replace(/@([^\s]*)$/,'@'+path+' ');form.querySelector('[data-chat-file-suggest]').hidden=true;input.focus();},
@@ -254,7 +256,7 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
  const actionById=new Map((detail.actions||[]).map(a=>[a.id,a]));
  // One live card per task: the proposal message and every later milestone message point at the same task, so only the LAST one carries the card.
  const cardOwner=new Map();for(const msg of messages){const a=actionById.get(msg.action_id);const tid=msg.task_id||a?.task_id||(a?.kind==='suggest_revert'?a.payload?.action?.task:null);if(tid)cardOwner.set(tid,msg.id);}
- const messagesView=messages.length?messages.map(msg=>renderMessage(msg,turns,ctx,actionById.get(msg.action_id),m.taskCards||{},conv,cardOwner)):h('div',{class:'chat-empty'},h('b',null,'Bu sohbet yeni.'),h('span',null,'İlk mesajınızı aşağıya yazın.'));
+ const messagesView=messages.length?messages.map((msg,i)=>renderMessage(msg,turns,ctx,actionById.get(msg.action_id),m.taskCards||{},conv,cardOwner,msg.role==='assistant'?([...messages.slice(0,i)].reverse().find(x=>x.role==='user')?.content||null):null)):h('div',{class:'chat-empty'},h('b',null,'Bu sohbet yeni.'),h('span',null,'İlk mesajınızı aşağıya yazın.'));
  const status=active?h('div',{class:'chat-typing','aria-live':'polite'},h('span',{class:'chat-pulse','aria-hidden':'true'}),'Yanıtlıyor…',active.status==='READY'?' · Sırada':''):latest?.status==='INTERRUPTED'?h('p',{class:'chat-warning',role:'status'},'Servis kapanırken yanıt kesildi. İsterseniz yeniden deneyin.'):latest?.status==='FAILED'?h('p',{class:'chat-warning',role:'status'},failureText(latest.error_code)):null;
  const canRetry=latest&&['FAILED','INTERRUPTED'].includes(latest.status);
  const otherModelAvailable=canRetry&&available.some(x=>x.provider!==latest.provider||x.model!==latest.model);
@@ -277,7 +279,8 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
 }
 function failureText(code){return ({sandbox_required:'Korumalı alan kapalı olduğu için yanıt güvenli biçimde başlatılmadı.',security_refused:'Güvenlik denetimi sağlayıcı çağrısını başlatmadı.',attachment_integrity:'Bir ek doğrulanamadı. Eki kaldırıp yeniden yükleyin.',quota:'Kota şu anda uygun değil.',auth_required:'Sağlayıcı oturumu veya aboneliği gerekiyor.',worker_shutdown:'Servis kapandı; bu yanıt yeniden başlatılmadı.'})[code]||'Yanıt tamamlanamadı. Mesajınız ve sohbet geçmişiniz korundu.';}
 
-function renderMessage(msg,turns,ctx,action,taskCards={},conv=null,cardOwner=null){
+const taskHints=new Map();
+function renderMessage(msg,turns,ctx,action,taskCards={},conv=null,cardOwner=null,previousUser=null){
  const turn=turnFor(msg,turns),event=msg.role==='event',assistant=msg.role==='assistant';const meta=msg.meta||{};
  if(msg.kind==='summary_marker')return h('details',{class:'chat-message chat-summary-marker'},h('summary',null,'Önceki sohbet özeti'),h('div',{class:'chat-markdown'},safeMarkdown(msg.content||'')));
  const isStart=action?.payload?.action?.action==='start_task';
@@ -296,6 +299,7 @@ function renderMessage(msg,turns,ctx,action,taskCards={},conv=null,cardOwner=nul
   queuedApprovalNote(action,isStart),
   startingControls(action),
   card?renderTaskCard(taskId,card,action,conv):null,
+  assistant&&meta.taskHint&&conv?.project_root&&previousUser?(taskHints.set(String(msg.id),{cwd:conv.project_root,prompt:previousUser}),h('div',{class:'chat-task-hint',role:'note'},h('p',{class:'muted'},'Bu istek henüz bir görev olarak başlatılmadı.'),btn('Görev olarak başlat',{act:'start-task-from-chat',arg:String(msg.id),cls:'sm primary'}))):null,
   assistant&&meta.provider?h('div',{class:'chat-meta'},`${providerName(meta.provider)}${meta.model?' · '+meta.model:''}${meta.durationMs?' · '+fmtDur(meta.durationMs):''}`):null,
   turn&&['FAILED','INTERRUPTED'].includes(turn.status)?h('div',{class:'chat-turn-error',role:'status'},failureText(turn.error_code)):null);
 }

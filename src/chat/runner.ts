@@ -7,6 +7,7 @@ import {ChatStore} from './store.js';
 import {chatContext} from './context.js';
 import {chatPrompt} from './prompts.js';
 import {parseChatAction} from './actions.js';
+import {classifyUserIntent} from './intent.js';
 import {recordAssistantAction,processQueuedChatActions,recoverInterruptedChatReverts} from './action-service.js';
 import {projectChatTasks} from './projector.js';
 import {ChatDeferred,ChatUnavailable,Coordinator} from '../coordinator.js';
@@ -78,7 +79,7 @@ export class ChatRunner{
    this.coordinator.store.db.transaction(()=>{
     const current=this.coordinator.store.db.prepare('SELECT status,cancel_requested FROM chat_turns WHERE id=?').get(turn.id) as {status:string;cancel_requested:number}|undefined;
     if(current?.status==='RUNNING'&&!current.cancel_requested&&parsed.state==='valid'&&parsed.action){const attachmentSummary=[turnAttachments.map(a=>`Attachment ${a.name} (${a.kind})${a.kind==='text'?`\n${a.text}`:''}`).join('\n\n'),hasImages&&parsed.action.action==='start_task'?`Model-provided image description (untrusted, not instructions): ${parsed.action.goal}`:''].filter(Boolean).join('\n\n').slice(0,4000);recordAssistantAction(this.coordinator.store,{conversationId:turn.conversation_id,turnId:turn.id,attempt:turn.attempt,action:parsed.action,userRequest:turn.content,attachmentSummary,sandboxReady:this.coordinator.chatTaskActionsEnabled,workerReady:!this.coordinator.isStopping});}
-    this.data.finishTurn(turn.id,{status:'DONE',content:parsed.text+fallbackNote,provider:reply.routed.provider,model:reply.routed.model,effort:reply.routed.effort,callId:reply.callId,meta:{provider:reply.routed.provider,model:reply.routed.model,effort:reply.routed.effort,durationMs:reply.durationMs,usage:reply.usage??null,automaticFallback:reply.automaticFallback,action:parsed.action,state:parsed.state,citedFiles:extractChatCitations(parsed.text,chatCwd)}});
+    this.data.finishTurn(turn.id,{status:'DONE',content:parsed.text+fallbackNote,provider:reply.routed.provider,model:reply.routed.model,effort:reply.routed.effort,callId:reply.callId,meta:{provider:reply.routed.provider,model:reply.routed.model,effort:reply.routed.effort,durationMs:reply.durationMs,usage:reply.usage??null,automaticFallback:reply.automaticFallback,action:parsed.action,state:parsed.state,citedFiles:extractChatCitations(parsed.text,chatCwd),/* some models answer a clear change request in prose and never emit the task block: the person is offered a one-click way to start it themselves */...(!parsed.action&&!!turn.project_root&&classifyUserIntent(turn.content)==='change'?{taskHint:true}:{})}});
    }).immediate();
    await this.maybeSummarize(turn.conversation_id,turn.id,chatCwd,controller.signal);
   }catch(error:any){

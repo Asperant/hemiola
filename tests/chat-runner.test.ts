@@ -15,7 +15,7 @@ import type {Invocation,Executor} from '../src/claw/claw-client.js';
 import {ProviderAborted} from '../src/claw/claw-client.js';
 import {ChatAttachments} from '../src/chat/attachments.js';
 
-function rig(t:any,opts:{sandboxMode?:'off'|'enforce-readonly';executor?:Executor;disabled?:boolean;cap?:Partial<Capability>;efforts?:string[]}={}){
+function rig(t:any,opts:{sandboxMode?:'off'|'enforce-readonly';executor?:Executor;disabled?:boolean;cap?:Partial<Capability>;efforts?:string[];message?:string}={}){
  const dir=mkdtempSync(join(tmpdir(),'chat-runner-test-')),cwd=join(dir,'project');mkdirSync(cwd);
  const store=new Store(join(dir,'state.sqlite3'));t.after(()=>{try{store.close();}catch{}rmSync(dir,{recursive:true,force:true});});
  const cap:Capability={provider:'codex',available:true,version:'test',fullAccess:true,health:'healthy',efforts:['low','medium'],models:['supported'],...opts.cap};
@@ -24,7 +24,7 @@ function rig(t:any,opts:{sandboxMode?:'off'|'enforce-readonly';executor?:Executo
  const coordinator=new Coordinator(store,config,[cap],dir,opts.executor,async()=>quota,()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}));
  store.syncModelCatalog([{provider:'codex',model:'supported',supported:true}]);
  if(opts.disabled)store.setModelEnabled('codex','supported',false);
- const chat=new ChatStore(store.db),conversation=chat.createConversation({projectRoot:cwd});chat.savePreferences({graceSeconds:0},0);const turn=chat.sendMessage(conversation.id,'Explain this project',Date.now(),'11111111-1111-4111-8111-111111111111')!;
+ const chat=new ChatStore(store.db),conversation=chat.createConversation({projectRoot:cwd});chat.savePreferences({graceSeconds:0},0);const turn=chat.sendMessage(conversation.id,opts.message??'Explain this project',Date.now(),'11111111-1111-4111-8111-111111111111')!;
  return {dir,cwd,store,chat,conversation,turn,coordinator,quota};
 }
 const wait=async(check:()=>boolean)=>{for(let i=0;i<100;i++){if(check())return;await new Promise(r=>setTimeout(r,10));}throw new Error('timed out waiting for chat worker');};
@@ -210,5 +210,13 @@ test('the effort picked for a conversation is honoured instead of silently falli
  for(const effort of ['medium','high','xhigh','low']){
   const reply=await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello',pref:{provider:'codex',model:'supported',effort}});
   assert.equal(reply.automaticFallback,false,effort);assert.equal(reply.routed.model,'supported');assert.equal(reply.routed.effort,effort);assert.equal(inputs.at(-1)!.effort,effort);
+ }
+});
+
+test('a clear change request answered without a task block is flagged so the UI can offer a one-click start',async t=>{
+ for(const [message,expected] of [["strings.js dosyasına kebabCase fonksiyonu ekle ve test yaz.",true],['Bu proje ne yapıyor?',false]] as const){
+  const f=rig(t,{executor:async()=>({text:'Prose only, no task block.'}),message});await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);runner.recover();void runner.start();
+  try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');}finally{await runner.stop();}
+  const meta=f.chat.detail(f.conversation.id)!.messages.at(-1)!.meta;assert.equal(meta.taskHint===true,expected,message);
  }
 });
