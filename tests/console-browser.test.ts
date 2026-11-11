@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
@@ -529,6 +529,16 @@ test('new task dialog: basic + advanced policy, validation, no double submit, cr
  const fx=await text(page);assert.match(fx,/Add a changelog entry/);
 });
 
+test('task controls: a temporary task can be paused, resumed and cancelled through the UI before a worker starts',{skip:SKIP},async t=>{
+ const {page,f,errors}=await open(t,{tasks:['completed']},{hash:'#/tasks'});
+ await page.click('button[data-act="new-task"]');await page.waitForSelector('.modal');await page.fill('.modal textarea','A disposable task for lifecycle controls');await page.fill('.modal input[aria-label="Proje klasörünün mutlak yolu"]',f.cwd);await page.click('.modal footer .btn.primary');await page.waitForSelector('.modal',{state:'detached'});await settle(page);
+ const match=await page.evaluate(()=>location.hash.match(/^#\/tasks\/([0-9a-f-]{36})$/)?.[1]);assert.ok(match,'the created task opens in its detail view');const id=match!;assert.equal(f.store.get(id)?.status,'READY');
+ await page.click(`button[data-act="task-action"][data-arg="${id}:pause"]`);await page.waitForFunction(()=>document.querySelector('.toast')?.textContent?.includes('Görev duraklatıldı'),null,{timeout:8000});assert.equal(f.store.get(id)?.status,'PAUSED','pause is applied to the queued task');
+ await page.click(`button[data-act="task-action"][data-arg="${id}:resume"]`);await page.waitForFunction(()=>document.querySelector('.toast')?.textContent?.includes('Görev sıraya alındı'),null,{timeout:8000});assert.equal(f.store.get(id)?.status,'READY','resume returns it to the queue');
+ await page.click(`button[data-act="task-action"][data-arg="${id}:cancel"]`);await page.waitForSelector('.modal');assert.match(await text(page,'.modal'),/kalıcı olarak İPTAL EDİLDİ/);await page.click('.modal footer .btn.danger');await page.waitForFunction(()=>document.querySelector('.toast')?.textContent?.includes('Görev iptal edildi'),null,{timeout:8000});assert.equal(f.store.get(id)?.status,'CANCELLED','confirmed cancel is terminal');
+ assert.equal(f.seeded.calls.length,0,'the fixture has no provider executor; no real provider was called');assert.deepEqual(errors,[],errors.join('\n'));
+});
+
 test('palette task actions never act directly: they open the normal confirmation dialog',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['parallel','completed']},{hash:'#/overview'});
  let posts=0;page.on('request',(r:any)=>{if(r.method()==='POST')posts++;});
@@ -828,6 +838,10 @@ test('navigation: four everyday destinations plus one Sistem section that keeps 
 test('tasks: the list leads with status, result and progress; the task page has Genel · Dosyalar · Sonuç · Teknik with every evidence view under Teknik',{skip:SKIP},async t=>{
  const {f,page}=await open(t,{tasks:['completed','parallel','budget','cleanup']},{hash:'#/tasks'});
  assert.deepEqual(await page.$$eval('table.t thead th',(h:any[])=>h.map(x=>x.textContent.trim())),['Durum','Görev','Proje','İlerleme','Güncelleme'],'five columns instead of eight');
+ await page.fill('input[aria-label="Görev ara"]','storage adapters');await settle(page);assert.equal(await page.$$eval('#view tbody tr[data-href]',(rows:any[])=>rows.length),1,'task search narrows to the matching fixture');assert.ok((await page.getAttribute('#view tbody tr[data-href]','data-href'))?.includes(f.seeded.ids.parallel),'the matching task opens from its row');
+ await page.fill('input[aria-label="Görev ara"]','');await settle(page);
+ await page.click('button[data-act="sort"][data-arg="status"]');await settle(page);assert.match(await page.evaluate(()=>location.hash),/sort=status/);assert.equal(await page.getAttribute('th:has(button[data-arg="status"])','aria-sort'),'descending');
+ await page.click('button[data-act="sort"][data-arg="status"]');await settle(page);assert.equal(await page.getAttribute('th:has(button[data-arg="status"])','aria-sort'),'ascending','the same sort control reverses direction');
  assert.equal(await page.isVisible('select[data-bind="provider"]'),false,'rarely used filters are folded');await page.click('details.more-filters summary');assert.ok(await page.isVisible('select[data-bind="provider"]'));
  await page.selectOption('select[data-bind="provider"]','codex');await page.waitForTimeout(800);assert.match(await page.evaluate(()=>location.hash),/provider=codex/);
  assert.equal(await page.locator('#view [data-act="new-task"]').count(),1,'one "Yeni görev" button on the page');
@@ -881,4 +895,47 @@ test('a notification never covers the controls the person needs next: it appears
  const covered=await page.evaluate(()=>{const b=document.querySelector('button[data-act="send-chat"]')!.getBoundingClientRect();const el=document.elementFromPoint(b.x+b.width/2,b.y+b.height/2);return !el||!el.closest('button[data-act="send-chat"]');});assert.equal(covered,false,'the toast does not sit on top of the send button');
  await page.fill('.chat-input','Hemen gönder');await page.click('button[data-act="send-chat"]',{timeout:3000});await page.waitForFunction(()=>document.querySelector('.chat-message.user'));
  const top=await page.$eval('#toasts',(e:any)=>e.getBoundingClientRect().top);assert.ok(top<120,'toasts are at the top of the page, got '+top);assert.equal(await page.$eval('#toasts',(e:any)=>getComputedStyle(e).pointerEvents),'none','a notification never intercepts a click (it is text only)');
+});
+
+test('responsive acceptance: all console routes retain their main column at 1440, 820 and 390 px in light and dark themes',{skip:SKIP,timeout:240_000},async t=>{
+ const {f,page,errors,close}=await open(t,{tasks:['completed','parallel','budget','refused','withheld','cleanup','large','hostile']},{w:820,h:900});
+ const chat=new ChatStore(f.store.db),conversation=chat.createConversation({projectRoot:f.cwd,title:'Responsive acceptance'}),sent=chat.sendMessage(conversation.id,'Örnek kullanıcı mesajı',Date.now(),'88888888-8888-4888-8888-888888888888')!;
+ f.store.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,?,'assistant','text',?,'{}',?)").run(conversation.id,sent.turnId,'Örnek yanıt: görev planı ve sonucu burada görünür.',Date.now());
+ const ids=f.seeded.ids,routes=[
+  '#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.completed+'/files','#/tasks/'+ids.completed+'/verification','#/tasks/'+ids.completed+'/security','#/tasks/'+ids.completed+'/usage','#/tasks/'+ids.completed+'/events','#/tasks/'+ids.completed+'/result',
+  '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/codex','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory',
+  '#/settings','#/settings/chat','#/settings/models','#/settings/scheduler','#/settings/providers','#/settings/quota','#/settings/safety','#/settings/tasks','#/settings/taskPolicy','#/settings/updates','#/settings/diagnostics','#/settings/about','#/chat','#/chat/'+conversation.id,
+ ];
+ const matrix:any[]=[];const evidence=join(process.cwd(),'reports/evidence/ui-acceptance-2026-11-11');mkdirSync(evidence,{recursive:true});
+ const screenshot=async(width:number,scheme:'light'|'dark',route:string,name:string)=>{await page.setViewportSize({width,height:width===390?844:900});await page.emulateMedia({colorScheme:scheme});await go(page,f.base,route);await page.screenshot({path:join(evidence,name+'.png'),fullPage:true});};
+ for(const width of [1440,820,390])for(const scheme of ['light','dark'] as const){
+  await page.setViewportSize({width,height:width===390?844:900});await page.emulateMedia({colorScheme:scheme});
+  for(const route of routes){
+   await go(page,f.base,route);
+   const m=await page.evaluate(()=>{const rect=(selector:string)=>{const e=document.querySelector(selector);if(!e)return null;const r=e.getBoundingClientRect();return {x:Math.round(r.x),width:Math.round(r.width),height:Math.round(r.height)}};return {viewport:innerWidth,scroll:document.documentElement.scrollWidth,main:rect('#main'),view:rect('#view'),chatFlow:rect('.chat-flow')};});
+   assert.equal(m.scroll,width,`${width}px ${scheme} ${route}: page-level horizontal overflow (${m.scroll}px)`);assert.ok(m.main&&m.main.width>=Math.min(600,width-2),`${width}px ${scheme} ${route}: usable main column is missing or too narrow (${JSON.stringify(m.main)})`);assert.ok(m.view&&m.view.width>=m.main.width-48,`${width}px ${scheme} ${route}: content does not use the main column (${JSON.stringify(m)})`);
+   matrix.push({width,scheme,route:route.replace(encodeURIComponent(f.cwd),'[temporary-project]'),...m});
+   if(route==='#/chat'&&width===820)await page.screenshot({path:join(evidence,`chat-820-${scheme}.png`),fullPage:true});
+   if(route==='#/settings/models'&&width===820&&scheme==='light')await page.screenshot({path:join(evidence,'settings-models-820-light.png'),fullPage:true});
+   if(route==='#/events'&&width===820&&scheme==='dark')await page.screenshot({path:join(evidence,'events-820-dark.png'),fullPage:true});
+  }
+ }
+ for(const width of [1440,390])for(const scheme of ['light','dark'] as const)await screenshot(width,scheme,'#/chat/'+conversation.id,`chat-${width}-${scheme}`);
+ await screenshot(390,'light','#/events','events-390-light');await screenshot(390,'dark','#/settings/models','settings-models-390-dark');
+ writeFileSync(join(evidence,'responsive-layout.json'),JSON.stringify({viewports:[1440,820,390],themes:['light','dark'],routes:matrix},null,2)+'\n');
+ assert.deepEqual(errors,[],errors.join('\n'));assert.equal(matrix.length,routes.length*6);
+ await close();
+});
+
+test('phone operator screens: every visible action target remains at least 44 px',{skip:SKIP},async t=>{
+ const {f,page,errors,close}=await open(t,{tasks:['completed','parallel','budget','refused','withheld','cleanup']},{w:390,h:844});
+ const ids=f.seeded.ids,conversation=new ChatStore(f.store.db).createConversation({projectRoot:f.cwd,title:'Phone actions'}),routes=['#/overview','#/tasks','#/tasks/'+ids.completed,'#/tasks/'+ids.completed+'/dag','#/tasks/'+ids.completed+'/runs','#/tasks/'+ids.completed+'/files','#/tasks/'+ids.completed+'/verification','#/tasks/'+ids.completed+'/security','#/tasks/'+ids.completed+'/usage','#/tasks/'+ids.completed+'/events','#/tasks/'+ids.completed+'/result','#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/codex','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory','#/settings','#/settings/chat','#/settings/models','#/settings/scheduler','#/settings/providers','#/settings/quota','#/settings/safety','#/settings/tasks','#/settings/taskPolicy','#/settings/updates','#/settings/diagnostics','#/settings/about','#/chat','#/chat/'+conversation.id];
+ const undersized:any[]=[];
+ for(const route of routes){
+  await go(page,f.base,route);
+  const small:any[]=await page.evaluate(()=>[...document.querySelectorAll<HTMLElement>('#app button,#app a[href],#app input:not([type="hidden"]):not([type="file"]),#app select,#app textarea,#app summary,#app [role="button"],#app tr[data-href][tabindex="0"]')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&!e.closest('[hidden]');}).map(e=>{const target=e instanceof HTMLInputElement&&['checkbox','radio'].includes(e.type)?e.closest('label')||e:e,r=target.getBoundingClientRect();return {label:(e.getAttribute('aria-label')||e.getAttribute('title')||e.textContent||e.tagName).trim().replace(/\s+/g,' ').slice(0,45),width:Math.round(r.width),height:Math.round(r.height),tag:e.tagName.toLowerCase(),className:typeof e.className==='string'?e.className.split(' ')[0]:''};}).filter(e=>Math.min(e.width,e.height)<43.5));
+  undersized.push(...small.map((x:any)=>({...x,route})));
+ }
+ writeFileSync(join(process.cwd(),'reports/evidence/ui-acceptance-2026-11-11','phone-action-targets.json'),JSON.stringify(undersized,null,2)+'\n');
+ assert.deepEqual(undersized,[],JSON.stringify(undersized,null,2));assert.deepEqual(errors,[],errors.join('\n'));await close();
 });
