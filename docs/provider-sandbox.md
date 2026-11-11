@@ -8,6 +8,8 @@
 
 Live use requires an end-to-end reviewed policy that prevents agents from reading provider credentials/private sessions and controls outbound network access. The current Bubblewrap profile does not provide those two controls, so no live provider call or real-code task was started in this review.
 
+The follow-up source audit found no safe mount-only adjustment for the direct CLIs: Claude's mounted `~/.claude` contains login/configuration and conversation state, Codex's `~/.codex` contains `auth.json`, configuration and sessions, and Antigravity's dedicated mount still exposes its token and conversation state to that worker. All three also share host network egress. A viable `verified` design needs a provider-compatible host-side credential broker so secrets never enter worker mounts, environment, arguments, IPC or logs, plus default-deny per-provider egress through a reviewed proxy/network boundary that the host verifies before dispatch. That infrastructure is not present; narrowing mounts or marking policies verified would not close the exposure.
+
 ## Historical status — 2026-10-24 (superseded)
 
 The design was then described as implemented, enabled in production and accepted. Historical validation included Claude/Codex/Antigravity attempts in separate instances and production runs. Those records describe earlier conditions only; the current fail-closed decision above governs.
