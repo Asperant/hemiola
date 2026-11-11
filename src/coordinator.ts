@@ -509,7 +509,17 @@ export class Coordinator {
   const res=await runner.execute();
   if(res.kind==='done')return false;
   const payload=JSON.parse(this.store.get(task.id)!.payload);
-  if(res.kind==='control'){this.checkControl(task);return true;}
+  if(res.kind==='control'){
+   this.checkControl(task);
+   if(this.stopping){
+    const current=this.store.get(task.id)!;const stopped=JSON.parse(current.payload);const at=Date.now();const phase=stopped.phase??'execution';
+    const reason='The service stopped while adaptive workers were active. Review any partial project changes before resuming manually.';
+    this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase,shutdown:true});
+    this.store.patch(task.id,'PAUSED',{...stopped,recovery:{...(stopped.recovery??{}),at,reason}});
+    this.store.event(task.id,'recovery_paused',{phase,reason:'service shutdown stopped adaptive workers; partial project changes must be reviewed before manual resume'});
+   }
+   return true;
+  }
   // The runner's last checkpoint contains only accepted file state.
   this.store.event(task.id,'parallelism_decision',{mode:'adaptive',slots:0,limiting:res.resource?'resources':'quota',reason:res.reason});
   if(res.resource){this.store.patch(task.id,'WAITING_FOR_RESOURCES',{...payload,waitReason:res.reason},Date.now()+10000);return true;}

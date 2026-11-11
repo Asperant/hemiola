@@ -121,6 +121,14 @@ test('P11 worker kapanışı (SIGTERM): uçuştaki çağrı kontrollü sonlandı
  await r.coordinator.tick();assert.equal(plans(r).length,1);
  const snap=r.coordinator.activitySnapshot();assert.equal(snap.stopping,true);assert.equal(snap.calls.length,0);
 });
+test('P11 adaptive worker kapanışı: çalışan düğüm READY kalır, görev PAUSED olur ve recovery otomatik çalışmayı başlatmaz',async t=>{
+ const r=arig(t,{nodes:[node('a')],manual:true,res:{freeMemoryMb:64000}});const {id,done}=r.run();await until(()=>r.running().length===1,'adaptive node running');
+ r.coordinator.shutdown();await done;
+ assert.equal(r.store.get(id)!.status,'PAUSED');assert.match(r.payload(id).recovery.reason,/partial project changes/);assert.deepEqual(r.statuses(id),{a:'READY'});
+ assert.equal(r.events(id,'provider_terminated').length,1);assert.equal(r.events(id,'provider_terminated')[0].confirmed,true);assert.equal(r.store.pendingControl(id),null);
+ assert.equal(r.events(id,'recovery_paused').length,1);assert.ok(r.store.db.prepare('SELECT 1 FROM checkpoints WHERE task_id=?').get(id),'the adaptive shutdown leaves a recovery checkpoint');
+ const recovered=r.coordinatorWith({});recovered.recover();await recovered.tick();assert.equal(r.store.get(id)!.status,'PAUSED');assert.equal(r.started.length,1,'recovery does not automatically replay the interrupted adaptive node');
+});
 
 // ── real child processes ─────────────────────────────────────────────────────────────────────────────────────────
 test('P12 gerçek süreç grubu: abort → worker VE torunları ölür (SIGTERM, gerekirse SIGKILL), "confirmed" yalnızca gerçekten çıkınca; spawn öncesi abort süreç oluşturmaz',async t=>{
