@@ -13,6 +13,7 @@ import {searchEvents,eventDetail,eventFacets,securityEvents,eventFilterFrom} fro
 import {PROVIDERS,isProvider,providerSummary,providerDetail,quotaHistory,quotaReservations,usageSeries} from './providers-api.js';
 import {buildInfo,maintenanceState,sanitizeSchedulerState,queueView,updatesSummary,dbInfo,type ResourceSample} from './system-api.js';
 import {listProjects,projectDetail} from './projects-api.js';
+import {activeCompat} from '../claw/model-compat.js';
 import {attention} from './attention.js';
 
 /** Read-only endpoints of the operations console. Nothing here writes, calls a provider, or reads provider quota: everything comes from SQLite, the heartbeat and local files. */
@@ -82,10 +83,10 @@ export function createConsoleApi(d:ConsoleDeps){
    const pref=saved.get(`${c.provider}:${model}`)!;const supported=c.provider!=='antigravity'||antigravityModelEligible(model);
    const suffix=/-(low|medium|high|xhigh|max)$/.exec(model)?.[1];const exactEfforts=c.metadata?.[model]?.efforts??(suffix?[suffix]:[]);
    const selectableEfforts=supported&&c.provider!=='antigravity'?exactEfforts.filter(e=>['low','medium','high','xhigh','max'].includes(e)):[];
-   return {provider:c.provider,model,label:c.metadata?.[model]?.description??null,discovered:true,supported,enabled:!!pref?.enabled,providerEnabled:!offProviders.has(c.provider),efforts:supported?exactEfforts:[],effortOptions:selectableEfforts,selectedEffort:pref?.effort??null,effortControl:supported?(exactEfforts.length?'model-specific':'provider-default'):'none',effortSource:supported?(selectableEfforts.length?'Bu modelin çaba seçenekleri kurulu CLI kataloğundan alındı.':suffix?'Çaba düzeyi model adında belirtiliyor.':'Bu model için ayrı çaba seçeneği yok; sağlayıcının varsayılanı kullanılır.'):'Bu model bu sağlayıcı üzerinden çalıştırılamıyor.'};
+   return {provider:c.provider,model,label:c.metadata?.[model]?.description??null,discovered:true,supported,enabled:!!pref?.enabled,providerEnabled:!offProviders.has(c.provider),refused:(()=>{const rec=activeCompat((d.store.provider(c.provider) as any).compat,model,c.version);return rec&&rec.kind==='model-invalid'?String(rec.reason).slice(0,200):null;})(),efforts:supported?exactEfforts:[],effortOptions:selectableEfforts,selectedEffort:pref?.effort??null,effortControl:supported?(exactEfforts.length?'model-specific':'provider-default'):'none',effortSource:supported?(selectableEfforts.length?'Bu modelin çaba seçenekleri kurulu CLI kataloğundan alındı.':suffix?'Çaba düzeyi model adında belirtiliyor.':'Bu model için ayrı çaba seçeneği yok; sağlayıcının varsayılanı kullanılır.'):'Bu model bu sağlayıcı üzerinden çalıştırılamıyor.'};
   }));
   const current=new Set(rows.map(m=>`${m.provider}:${m.model}`));
-  for(const m of d.store.modelPreferences())if(!current.has(`${m.provider}:${m.model}`))rows.push({provider:m.provider as Provider,model:m.model,label:null,discovered:false,supported:false,enabled:false,providerEnabled:false,efforts:[],effortOptions:[],selectedEffort:null,effortControl:'none',effortSource:'Kurulu sağlayıcı aracı bu modeli şu anda bildirmiyor.'});
+  for(const m of d.store.modelPreferences())if(!current.has(`${m.provider}:${m.model}`))rows.push({provider:m.provider as Provider,model:m.model,label:null,discovered:false,supported:false,enabled:false,providerEnabled:false,refused:null,efforts:[],effortOptions:[],selectedEffort:null,effortControl:'none',effortSource:'Kurulu sağlayıcı aracı bu modeli şu anda bildirmiyor.'});
   return {checkedAt:d.now(),revision:d.store.settingsRevision(),source:'installed CLI discovery',providers:caps.map(c=>({provider:c.provider,version:c.version,available:c.available,health:c.health})),models:rows,rolePreferences:d.store.roleModelPreferences(),routingMode:d.store.routingPreference()};
  }
 

@@ -15,6 +15,9 @@ export function parseIncompatibility(error:string,call:{model?:string;effort?:st
  const wrapped=/invalid model selection\s*\(\s*--model\s+"([^"]+)"(?:\s+--effort\s+"([^"]+)")?\s*\)\s*:\s*([^\n]*)/i.exec(text);
  // older/shorter forms ("invalid model selection: --effort is not supported for model") name no model: the model of the call is meant
  const bare=/--effort[^\n]{0,60}not supported(?: for model(?:\s+"([^"]+)")?)?/i.exec(text);
+ // A model the provider itself refuses (observed wording: Codex "The 'X' model is not supported when using Codex with a ChatGPT account.", Claude Code "There's an issue with the selected model (X). It may not exist or you may not have access to it.").
+ const refused=/The ['"`]([^'"`\n]{1,120})['"`] model is not supported[^\n]{0,120}|issue with the selected model \(([^)\n]{1,120})\)[^\n]{0,120}|model ['"`]?([\w.:\/-]{1,120})['"`]? (?:does not exist|was not found|is not available|not found)[^\n]{0,80}/i.exec(text);
+ if(!wrapped&&!bare&&refused){const model=(refused[1]??refused[2]??refused[3]??call.model??'').trim();if(!model)return null;return {model,effort:call.effort??null,kind:'model-invalid',reason:refused[0].trim().slice(0,200)};}
  if(!wrapped&&!bare)return null;
  const model=wrapped?.[1]??bare?.[1]??call.model??'';const effort=wrapped?.[2]??call.effort??null;const reason=(wrapped?.[3]??bare?.[0]??'').trim().slice(0,200);
  if(!model)return null;

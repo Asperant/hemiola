@@ -112,3 +112,12 @@ test('M-help the effort levels are found in the real, wrapped Claude Code help l
  assert.deepEqual(parseHelpEfforts('  --effort            Reasoning effort for the current CLI session (low|medium|high|xhigh|max)'),['low','medium','high','xhigh','max']);
  assert.deepEqual(parseHelpEfforts('no such flag (low, medium)'),[]);
 });
+
+test('M-refuse a model the provider itself refuses is recognised from the real CLI wording',async()=>{
+ const {parseIncompatibility}=await import('../src/claw/model-compat.js');
+ const codex=parseIncompatibility("ERROR: The 'gpt-bogus-9' model is not supported when using Codex with a ChatGPT account.",{model:'gpt-bogus-9',effort:'low'});
+ assert.equal(codex?.kind,'model-invalid');assert.equal(codex?.model,'gpt-bogus-9');assert.match(codex!.reason,/not supported when using Codex/);
+ const claude=parseIncompatibility("There's an issue with the selected model (claude-bogus-9). It may not exist or you may not have access to it.",{model:'sonnet'});
+ assert.equal(claude?.kind,'model-invalid');assert.equal(claude?.model,'claude-bogus-9');
+ assert.equal(parseIncompatibility('HTTP 429 rate limited'),null);assert.equal(parseIncompatibility('the quota for this model is exhausted'),null);
+});

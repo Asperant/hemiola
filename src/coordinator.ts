@@ -52,7 +52,7 @@ export {safeRelativePath,scopeViolationRecord,type ScopeViolationRecord};
 export class Deferred extends Error{}
 export class ChatDeferred extends Error{}
 export class ChatUnavailable extends Error{constructor(public code:string,message:string){super(message);this.name='ChatUnavailable';}}
-export type ChatReply=Omit<Reply,'routed'>&{routed:{provider:Provider;model:string|null;effort:string|null};callId:string;durationMs:number;automaticFallback:boolean};
+export type ChatReply=Omit<Reply,'routed'>&{routed:{provider:Provider;model:string|null;effort:string|null};callId:string;durationMs:number;automaticFallback:boolean;/** why the selected model was not used when the provider itself refused it (or refused it earlier and the refusal is remembered) */fallbackReason?:string|null};
 /** Planning cannot be completed within the bounded attempt budget (or no unused provider/model/effort is left): the task is BLOCKED with the full attempt history; no execution DAG exists. */
 export class PlanningBlocked extends StopError{constructor(message:string,attempts:number){super(message,{code:'planning_budget_exhausted',retrySafe:true,reconcilable:null,userInputRequired:true,action:'No execution DAG was produced and no development agent ran. Narrow the request or fix the cause, then retry; the same provider/model/effort/prompt is never retried automatically.',details:{attempts}});this.name='PlanningBlocked';}}
 export type PlanAttempt={n:number;provider:string;model:string|null;effort:string|null;/** tier of the model used (absent in records written before the economic routing policy) */tier?:string|null;staged:boolean;callId:string;startedAt:number;endedAt:number|null;durationMs:number|null;outcome:'completed'|'timeout'|'failed'|'stopped'|'interrupted';errorClass?:string;error?:string};
@@ -250,7 +250,7 @@ export class Coordinator {
   const preferredChoice=i.pref?preferred.find(c=>c.provider===i.pref!.provider&&c.model===i.pref!.model&&(!i.pref!.effort||c.effort===i.pref!.effort)&&(!i.hasImages||c.provider==='claude'||i.allowUnverifiedImageInput===true)):undefined;
   if(i.sessionId&&!preferredChoice)throw new ChatUnavailable('session_not_found','The saved provider session no longer matches the selected model.');
   const ranked=i.sessionId&&preferredChoice?[preferredChoice]:preferredChoice?[preferredChoice,...automatic.filter(c=>!(c.provider===preferredChoice.provider&&c.model===preferredChoice.model))]:automatic;
-  let attempted=0,hadCapacity=false,quotaDenied=false;const failures:string[]=[];
+  let attempted=0,hadCapacity=false,quotaDenied=false;const failures:string[]=[];const refusals:{provider:string;model:string;reason:string}[]=[];
   if(!ranked.length){const rejected=[...preferredResult.rejected,...automaticResult.rejected];const quotaDenied=rejected.some(r=>['blocked','unknown','stale','error','rate_limited'].includes(r.state));throw new ChatUnavailable(quotaDenied?'quota':'no_provider',quotaDenied?'Provider quota is currently unavailable or at its stop limit.':'No enabled provider/model is currently eligible for read-only chat.');}
   for(const choice of ranked){
    const p=choice.provider;
@@ -273,7 +273,7 @@ export class Coordinator {
     const records=usageRecords(callId,p,i.prompt.length,result.text.length,result.usage);recordUsage(this.store.db,taskId,records);this.guard.finish(reservation.id,Date.now(),'completed');completed=true;
     if(this.adaptive)this.pcap.onSuccess(p);
     this.store.setProvider(p,{...this.state(p),healthy:true,blockedUntil:0,failures:0,successes:(this.state(p).successes||0)+1,total:(this.state(p).total||0)+1});
-    return {...result,routed:{provider:p,model:choice.model||null,effort:choice.effort||null},callId,durationMs:Date.now()-startedAt,automaticFallback:!!i.pref&&(p!==i.pref.provider||choice.model!==i.pref.model)||attempted>0};
+    return {...result,routed:{provider:p,model:choice.model||null,effort:choice.effort||null},callId,durationMs:Date.now()-startedAt,automaticFallback:!!i.pref&&(p!==i.pref.provider||choice.model!==i.pref.model)||attempted>0,fallbackReason:i.pref?(refusals.find(r=>r.provider===i.pref!.provider&&r.model===i.pref!.model)?.reason??this.compatBlock(i.pref.provider as Provider,i.pref.model)):null};
    }catch(e:any){
     const error=redact(String(e?.message||e)).slice(0,500);let kind=classifyError(error);const providerFailure=classifyProviderFailure(error);if(kind==='permanent'&&looksLikeAuth([error]))kind='auth';if(providerFailure==='no_subscription')kind='auth';failures.push(kind);
     if(i.sessionId&&(!i.sessionProvider||i.sessionProvider===p)&&isChatSessionMissing(error)){const records=usageRecords(callId,p,i.prompt.length,0,e?.usage?.partial?{...e.usage,source:'reported'}:undefined);recordUsage(this.store.db,taskId,records);this.guard.finish(reservation.id,Date.now(),'failed');completed=true;throw new ChatUnavailable('session_not_found','The provider chat session is no longer available.');}
@@ -283,6 +283,18 @@ export class Coordinator {
     this.guard.finish(reservation.id,Date.now(),'failed');completed=true;
     if(e instanceof ProviderAborted)throw e;
     if(e instanceof SandboxError)throw new ChatUnavailable('security_refused',e.code==='provider-policy'?`A verified, confined provider policy is not available for ${p}; the call was not started. Complete the provider security review before retrying.`:'Required read-only sandbox enforcement refused this provider call.');
+    // The provider refused THIS model (not a provider outage): remember the refusal so the model is not offered/sent again, and leave the provider's health alone.
+    const refusal=parseIncompatibility(error,{model:choice.model||undefined,effort:choice.effort||undefined});
+    if(refusal){
+     const cur=this.state(p);const version=this.caps.find(c=>c.provider===p)?.version??'';
+     const sent=!!choice.effort;const effortRefused=refusal.kind==='effort-unsupported'&&sent;
+     this.store.setProvider(p,{...cur,noEffort:effortRefused?{...(cur.noEffort||{}),[refusal.model]:true}:cur.noEffort,compat:{...(cur.compat||{}),[refusal.model]:{kind:effortRefused?'effort-unsupported':'model-invalid',reason:refusal.reason,at:Date.now(),version}}});
+     this.store.event(taskId,'model_incompatible',{provider:p,model:refusal.model,effort:refusal.effort,kind:refusal.kind,reason:refusal.reason,action:'chat falls back; the rejected combination is not repeated'});
+     refusals.push({provider:p,model:refusal.model,reason:refusal.reason});attempted++;
+     // Same provider, another enabled model: the provider is fine, only this model is not, so try it before giving up on the provider.
+     if(refusals.length<=3){const sameProvider=rankProviders(pool.filter(c=>c.provider===p),this.quota,x=>this.state(x),this.routeOptions('chat',profile,{effort:'low',disabledModels:[...this.store.disabledModelKeys(),`${p}:${refusal.model}`,...refusals.filter(r=>r.provider===p).map(r=>`${p}:${r.model}`)],disabledProviders:[...new Set([...this.store.disabledProviderKeys(),...configDisabled])],active:x=>(this.providerActive.get(x)||0)+(this.chatProviderActive.get(x)||0)})).ranked.find(c=>!refusals.some(r=>r.provider===c.provider&&r.model===c.model));if(sameProvider)ranked.splice(ranked.indexOf(choice)+1,0,sameProvider);}
+     continue;
+    }
     const previous=this.state(p);const blockedUntil=Date.now()+(kind==='quota'?60000:kind==='auth'?300000:15000);
     if(this.adaptive)this.pcap.onFailure(p,providerFailure);
     this.store.setProvider(p,{...previous,healthy:false,blockedUntil,failures:(previous.failures||0)+1,total:(previous.total||0)+1,lastError:kind});

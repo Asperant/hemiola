@@ -220,3 +220,13 @@ test('a clear change request answered without a task block is flagged so the UI 
   const meta=f.chat.detail(f.conversation.id)!.messages.at(-1)!.meta;assert.equal(meta.taskHint===true,expected,message);
  }
 });
+
+test('a model the provider itself refuses falls back with the reason, leaves provider health alone and is not sent again',async t=>{
+ const sent:string[]=[];const executor:Executor=async input=>{sent.push(String(input.model));if(input.model==='supported')throw new Error("ERROR: The 'supported' model is not supported when using Codex with a ChatGPT account.");return {text:'fallback reply'};};
+ const f=rig(t,{executor,cap:{models:['supported','other']} as any});f.store.syncModelCatalog([{provider:'codex',model:'supported',supported:true},{provider:'codex',model:'other',supported:true}]);f.store.setModelEnabled('codex','other',true);await f.coordinator.refreshQuota();
+ const first=await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello',pref:{provider:'codex',model:'supported',effort:'low'}});
+ assert.equal(first.automaticFallback,true);assert.equal(first.routed.model,'other');assert.match(String(first.fallbackReason),/not supported when using Codex/);
+ const state=f.store.provider('codex') as any;assert.notEqual(state.healthy,false,'a refused model is not a provider outage');assert.ok(!(state.blockedUntil>Date.now()));assert.equal(state.compat.supported.kind,'model-invalid');
+ sent.length=0;const second=await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'again',pref:{provider:'codex',model:'supported',effort:'low'}});
+ assert.equal(second.routed.model,'other');assert.ok(!sent.includes('supported'),'the refused model is not sent again');assert.match(String(second.fallbackReason),/not supported when using Codex/);
+});
