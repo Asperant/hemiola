@@ -36,7 +36,7 @@ const work=join(home,'orchestrator-scenarios','agy-login-workdir');
 mkdirSync(work,{recursive:true,mode:0o700});
 
 // 3. the real agent sandbox profile for antigravity, with the CLI as the command instead of the worker. `loginSetup` only skips the existence of the login file that this very run creates.
-const settings={mode:'enforce-agents',dataDir,readOnlyPaths:[],bwrapPath:config.sandboxBwrapPath};
+const settings={mode:'enforce-agents',dataDir,readOnlyPaths:[],bwrapPath:config.sandboxBwrapPath,acceptedProviders:config.acceptedProviderRisk};
 const entry=join(root,'dist/src/claw/provider-worker.js');
 const launch=agentLaunch({cwd:work,entry,provider:'antigravity',readOnly:false,loginSetup:true},settings,process.env);
 const cut=launch.args.lastIndexOf('--');

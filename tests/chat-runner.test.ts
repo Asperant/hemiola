@@ -15,13 +15,13 @@ import type {Invocation,Executor} from '../src/claw/claw-client.js';
 import {ProviderAborted} from '../src/claw/claw-client.js';
 import {ChatAttachments} from '../src/chat/attachments.js';
 
-function rig(t:any,opts:{sandboxMode?:'off'|'enforce-readonly';executor?:Executor;disabled?:boolean;cap?:Partial<Capability>;efforts?:string[];message?:string}={}){
+function rig(t:any,opts:{sandboxMode?:'off'|'enforce-readonly';executor?:Executor;disabled?:boolean;cap?:Partial<Capability>;efforts?:string[];message?:string;extraCaps?:Capability[]}={}){
  const dir=mkdtempSync(join(tmpdir(),'chat-runner-test-')),cwd=join(dir,'project');mkdirSync(cwd);
  const store=new Store(join(dir,'state.sqlite3'));t.after(()=>{try{store.close();}catch{}rmSync(dir,{recursive:true,force:true});});
  const cap:Capability={provider:'codex',available:true,version:'test',fullAccess:true,health:'healthy',efforts:['low','medium'],models:['supported'],...opts.cap};
- const now=Date.now();const quota:Snapshot[]=['five_hour','seven_day'].map(window=>({provider:'codex',window,remaining:80,resetsAt:now+3600000,fetchedAt:now,freshness:'fresh',source:'observed'}));
+ const now=Date.now();const allCaps=[{...cap},...(opts.extraCaps||[])];const quota:Snapshot[]=allCaps.flatMap(c=>['five_hour','seven_day'].map(window=>({provider:c.provider,window,remaining:80,resetsAt:now+3600000,fetchedAt:now,freshness:'fresh',source:'observed'} as any)));
  const config=schema.parse({sandboxMode:opts.sandboxMode??'enforce-readonly',providerConcurrency:1,chatConcurrency:1,modelCapabilities:{supported:{tier:'standard',efforts:opts.efforts??['low','medium']}},quotaPostCallMinMs:600000});
- const coordinator=new Coordinator(store,config,[cap],dir,opts.executor,async()=>quota,()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}));
+ const coordinator=new Coordinator(store,config,allCaps,dir,opts.executor,async()=>quota,()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}));
  store.syncModelCatalog([{provider:'codex',model:'supported',supported:true}]);
  if(opts.disabled)store.setModelEnabled('codex','supported',false);
  const chat=new ChatStore(store.db),conversation=chat.createConversation({projectRoot:cwd});chat.savePreferences({graceSeconds:0},0);const turn=chat.sendMessage(conversation.id,opts.message??'Explain this project',Date.now(),'11111111-1111-4111-8111-111111111111')!;
@@ -229,4 +229,12 @@ test('a model the provider itself refuses falls back with the reason, leaves pro
  const state=f.store.provider('codex') as any;assert.notEqual(state.healthy,false,'a refused model is not a provider outage');assert.ok(!(state.blockedUntil>Date.now()));assert.equal(state.compat.supported.kind,'model-invalid');
  sent.length=0;const second=await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'again',pref:{provider:'codex',model:'supported',effort:'low'}});
  assert.equal(second.routed.model,'other');assert.ok(!sent.includes('supported'),'the refused model is not sent again');assert.match(String(second.fallbackReason),/not supported when using Codex/);
+});
+
+test('when the selected provider cannot serve the call (login invalid) the fallback note says why',async t=>{
+ const executor:Executor=async input=>{if(input.provider==='codex')throw new Error('authentication failed: 401 Unauthorized, please log in again');return {text:'ok from claude'};};
+ const claude:Capability={provider:'claude',available:true,version:'t',fullAccess:true,health:'healthy',efforts:[],models:['sonnet']};
+ const f=rig(t,{executor,extraCaps:[claude]});f.store.syncModelCatalog([{provider:'codex',model:'supported',supported:true},{provider:'claude',model:'sonnet',supported:true}]);f.store.setModelEnabled('claude','sonnet',true);await f.coordinator.refreshQuota();
+ const reply=await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello',pref:{provider:'codex',model:'supported',effort:'low'}});
+ assert.equal(reply.routed.provider,'claude');assert.equal(reply.automaticFallback,true);assert.equal(reply.fallbackKind,'unavailable');assert.match(String(reply.fallbackReason),/yeniden giriş yapın/);
 });
