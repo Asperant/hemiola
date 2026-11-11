@@ -42,7 +42,11 @@ export function taskExtras(store:Store,task:{id:string;status:string;created_at:
  const rec=payload.recovery&&typeof payload.recovery==='object'?payload.recovery:null;
  const parsedPolicy=parseTaskPolicy(payload.policy);const rawCallLimit=parsedPolicy.ok?parsedPolicy.policy.budget.calls:undefined;const effectiveCallLimit=b.calls.limit;
  const doubled=typeof rawCallLimit==='number'?Math.min(cfg?.taskMaxProviderCalls&&cfg.taskMaxProviderCalls>0?cfg.taskMaxProviderCalls:1000,Math.max(rawCallLimit+1,rawCallLimit*2)):null;
+ // Exactly what task-recovery.ts will apply, so the confirmation can show old and new budget before anything changes.
+ const callCeiling=cfg?.taskMaxProviderCalls&&cfg.taskMaxProviderCalls>0?Math.min(cfg.taskMaxProviderCalls,1000):1000;
+ const callBudget=typeof effectiveCallLimit==='number'?{from:effectiveCallLimit,to:Math.min(callCeiling,Math.max(effectiveCallLimit+1,effectiveCallLimit*2)),used:b.calls.used}:null;
  const recoveryOptions={
+  callBudget,
   increaseCalls:TERMINAL.includes(task.status)&&task.status!=='COMPLETED'&&payload.outcome?.code==='budget_exhausted'&&payload.outcome?.details?.kind==='calls'&&doubled!==null&&effectiveCallLimit!==null&&doubled>effectiveCallLimit&&doubled-b.calls.used>=3,
   projectRepair:task.status==='BLOCKED'&&!!payload.outcome&&!['budget_exhausted','auth_required','security_refused','user_data_protected'].includes(payload.outcome.code),
  };

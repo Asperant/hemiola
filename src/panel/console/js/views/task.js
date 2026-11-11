@@ -7,7 +7,7 @@ import {taskActionList} from '../ui/actions.js';
 import {openNewTask} from '../ui/newtask.js';
 import {taskTitle,decisionFor,phaseStrip,nodeCounts,listProtection} from '../core/logic.js';
 import {providerName,limitingInfo,RETRY_REASON,EFFECTIVE,WAIT_REASON} from '../core/i18n.js';
-import {fmtClock,fmtDur,fmtNum,fmtCompact,baseName,shortId,fmtDateTime,midTrunc} from '../core/format.js';
+import {fmtClock,fmtDur,fmtNum,fmtCompact,baseName,shortId,fmtDateTime,midTrunc,executorsOf} from '../core/format.js';
 import {link,setQuery} from '../core/router.js';
 import * as T from './task-tabs.js';
 import {dagZoom,dagFit,dagActual} from '../ui/dag.js';
@@ -54,7 +54,7 @@ export const taskDetail={
       const t=ctx.model?.task?.data;if(!t||!['BLOCKED','FAILED'].includes(t.status))return;
       const paths=action==='expand_repair_scope'?[...el.closest('.task-recovery').querySelectorAll('.recovery-scope:checked')].map(x=>x.value):undefined;
       const checks={cleanup:t.retry?.requires?.includes('cleanup'),reconcile:t.retry?.requires?.includes('reconcile')||action!=='increase_calls'};
-      const detail=action==='increase_calls'?'Bu görev için çağrı bütçesi, sistemin global tavanını aşmadan artırılır.':action==='project_repair'?'Bir sonraki doğrulama onarımı bu görev için proje kapsamını kullanır.':`Yalnızca seçtiğiniz ${paths?.length||0} dosya onarım kapsamına eklenir.`;
+      const cb=t.recoveryOptions?.callBudget;const detail=action==='increase_calls'?(cb?`Bu görevin sağlayıcı çağrı bütçesi ${cb.from} → ${cb.to} olur (şu ana kadar ${cb.used} çağrı kullanıldı, ${cb.to-cb.used} çağrı kalır). Sistemin global tavanı aşılmaz.`:'Bu görev için çağrı bütçesi, sistemin global tavanını aşmadan artırılır.'):action==='project_repair'?'Bir sonraki doğrulama onarımı bu görev için proje kapsamını kullanır.':`Yalnızca seçtiğiniz ${paths?.length||0} dosya onarım kapsamına eklenir.`;
       if(action==='expand_repair_scope'&&!paths?.length){toast('Önce değişiklik listesinden dosya seçin.',{tone:'warn'});return;}
       await confirmDialog({title:'Görevi kurtar',summary:detail,confirmLabel:'Kurtarmayı başlat',
         effects:[['Ne olacak','Görev, seçtiğiniz kurtarma adımıyla kuyruğa geri alınır.'],['Etki','Yarım kalmış dosya değişiklikleri otomatik silinmez veya geri alınmaz.'],['Geri alma','Görev yeniden durursa aynı ekrandan iptal edebilirsiniz.']],
@@ -69,11 +69,12 @@ export const taskDetail={
     const strip=phaseStrip(t);
     const header=h('div',{class:'page-h'},h('div',{class:'titles'},
       h('h1',{class:'wrap-any'},taskTitle(t)),h('div',{class:'muted task-progress'},progressSummary(t)),
-      h('div',{class:'row',style:{marginTop:'6px'}},statusBadge(t.status),phases(strip),
+      h('div',{class:'row',style:{marginTop:'6px'}},statusBadge(t.status),t.reverted?toneBadge('warn','Değişiklikler geri alındı','refresh'):null,phases(strip),
         h('span',{class:'muted'},'Toplam süre ',t.finishedAt?fmtDur(t.finishedAt-t.createdAt):h('span',{'data-tick':'elapsed','data-ts':t.createdAt},fmtClock(now-t.createdAt))),t.workDurationMs!=null?h('span',{class:'muted'},'Çalışma süresi ',fmtDur(t.workDurationMs)):null,
-        h('span',{class:'mono faint',title:t.id},shortId(t.id)),h('span',{class:'muted trunc',title:t.cwd,style:{maxWidth:'360px'}},midTrunc(t.cwd,52)))),
+        h('span',{class:'mono faint',title:t.id},shortId(t.id)),h('span',{class:'muted trunc',title:t.cwd,style:{maxWidth:'360px'}},midTrunc(t.cwd,52))),
+      h('div',{class:'muted','data-task-executor':'',style:{marginTop:'4px'}},executorsOf(t.nodes,providerName)?'Yürüten: '+executorsOf(t.nodes,providerName):'Yürüten sağlayıcı otomatik seçilir.')),
       h('div',{class:'row'},acts.map(a=>h('button',{class:['btn',a.tone],type:'button','data-act':'task-action','data-arg':`${t.id}:${a.id}`,disabled:!a.enabled||null,title:a.reason||null,'aria-disabled':a.enabled?null:'true'},a.label)),
-        ['BLOCKED','FAILED','CANCELLED'].includes(t.status)?h('button',{class:'btn desktop-only',type:'button','data-act':'clone',title:'Aynı istek ve proje; yeni bütçeyle başlatılır'},icon('copy'),'Yeni görev olarak kopyala'):null));
+        ['BLOCKED','FAILED','CANCELLED'].includes(t.status)?h('button',{class:'btn',type:'button','data-act':'clone',title:'Aynı istek ve proje; yeni bütçeyle başlatılır'},icon('copy'),'Yeni görev olarak kopyala'):null));
     const band=decisionBand(dec,t,m.diff?.ok?m.diff.data:null,m.diff&&!m.diff.ok?m.diff.error:null);
     const technical=TECH_TABS.includes(tab);
     const techWarn=TECH_TABS.map(id=>tabBadge(id,t,runs,m)).find(b=>typeof b==='string'&&b.startsWith('⚠'))||null;
@@ -120,7 +121,7 @@ function recoveryBox(t,diff,diffError){
  if(!auth&&!options.increaseCalls&&!options.projectRepair&&!files.length)return null;
  return section('Devam etmek için',h('div',{class:'stack task-recovery'},
   auth?h('div',{class:'row'},h('span',null,'Sağlayıcı oturumunu düzeltin; panel sağlayıcıya giriş yapmaz.'),btn('Sağlayıcıları aç',{href:link({route:'providers'})})):null,
-  options.increaseCalls?btn('Çağrı bütçesini artır ve sürdür',{act:'guided-recovery',arg:'increase_calls',cls:'primary'}):null,
+  options.increaseCalls?btn(options.callBudget?`Çağrı bütçesini artır (${options.callBudget.from} → ${options.callBudget.to}) ve sürdür`:'Çağrı bütçesini artır ve sürdür',{act:'guided-recovery',arg:'increase_calls',cls:'primary'}):null,
   options.projectRepair?btn('Bu görevde proje kapsamında onar',{act:'guided-recovery',arg:'project_repair'}):null,
   files.length?h('details',null,h('summary',null,'Belirli dosyaları onarıma ekle'),h('div',{class:'stack',style:{marginTop:'8px'}},
    files.map(f=>h('label',{class:'row wrap-any'},h('input',{type:'checkbox',class:'recovery-scope','data-user-state':'',value:f.path}),mono(f.path))),

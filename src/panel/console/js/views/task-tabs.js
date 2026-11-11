@@ -8,6 +8,7 @@ import {listProtection} from '../core/logic.js';
 import {TASK_STATUS,providerName,roleName,EFFECTIVE,EVENT_LABEL,stopInfo,WAIT_REASON,EVENT_CATEGORY,protection,CALL_OUTCOME,limitingInfo} from '../core/i18n.js';
 import {fmtDur,fmtClock,fmtDateTime,fmtTime,fmtNum,fmtCompact,fmtPct,fmtAgo,shortId,firstLine,requestText} from '../core/format.js';
 import {link} from '../core/router.js';
+import {safeMarkdown} from './chat.js';
 import {eventTable} from './event-list.js';
 
 const stack=(...k)=>h('div',{class:'stack',style:{gap:'var(--gap)'}},...k);
@@ -87,7 +88,7 @@ export function runTable(runs,taskId,route,{showTask=false,hrefFor=null}={}){
 const FSTAT={A:'Eklendi',M:'Değişti',D:'Silindi','??':'İzlenmiyor',R:'Yeniden adlandı',C:'Kopyalandı'};
 function files({t,m}){
   const f=t.files;const w=t.commitWithheld;const gt=t.gitTrust;
-  const commit=t.commit?kv([['Yerel commit',mono(t.commit)],['Kaynak','Orkestratörün güvenilir Git’i (görev başında sabitlenen depo)']]):w?h('div',{class:'stack'},toneBadge('warn','Commit tutuldu','alert'),h('p',null,'Güvenlik kontrolleri otomatik commit’i engelledi; doğrulanan dosyalar çalışma ağacında duruyor.'),
+  const commit=t.commit?kv([['Yerel commit',mono(t.commit)],...(t.reverted?[['Geri alma commit’i',h('span',null,mono(t.reverted.revertCommit||'—'),' ',h('span',{class:'muted'},fmtDateTime(t.reverted.at)),' ',toneBadge('warn','Değişiklikler geri alındı','refresh'))]]:[]),['Kaynak','Orkestratörün güvenilir Git’i (görev başında sabitlenen depo)']]):w?h('div',{class:'stack'},toneBadge('warn','Commit tutuldu','alert'),h('p',null,'Güvenlik kontrolleri otomatik commit’i engelledi; doğrulanan dosyalar çalışma ağacında duruyor.'),
     fold('Gerekçeler ve dosyalar (Gelişmiş)',h('div',null,h('ul',null,w.reasons.map(r=>h('li',null,r))),w.files.length?h('div',{class:'mono wrap-any'},w.files.join(', ')):null),{open:true})):h('div',{class:'muted'},'Commit yok (proje Git deposu değil, değişiklik yok veya görev henüz bitmedi).');
   const trust={pinned:['ok','Depo görev başında sabitlendi'],no_repository:['warn','Görev başında Git deposu yoktu — Git çalıştırılmadı'],unrecorded:['unk','Git sabitleme kaydı yok (eski görev)']}[gt.state];
   const trustBox=h('div',{class:'stack'},toneBadge(trust[0],trust[1],trust[0]==='ok'?'check':'alert'),gt.root?h('div',null,'Depo kökü: ',mono(gt.root)):null,gt.untrusted?h('div',{class:'tone-bad'},'⚠ Depo kontrol dosyaları görev sırasında değişti ya da sonradan depo oluşturuldu: bu depoda Git güvenlik nedeniyle çalıştırılmadı.'):null);
@@ -171,7 +172,7 @@ function eventsTab({t,m,route}){
 function result({t}){
   const rep=t.report;
   return stack(
-    section('Nihai çıktı',t.result?h('div',null,h('pre',{class:'raw',style:{maxHeight:'480px'}},t.result),h('div',{class:'row',style:{marginTop:'6px'}},btn('Kopyala',{act:'copy',arg:t.result,cls:'sm ghost',ic:'copy'}))):h('div',{class:'muted'},t.status==='COMPLETED'?'Çıktı boş.':'Görev henüz tamamlanmadı.'),{id:'final'}),
+    section('Nihai çıktı',t.result?h('div',null,h('div',{class:'chat-markdown task-result',style:{maxHeight:'480px',overflow:'auto'}},safeMarkdown(t.result)),h('div',{class:'row',style:{marginTop:'6px'}},btn('Kopyala',{act:'copy',arg:t.result,cls:'sm ghost',ic:'copy'}))):h('div',{class:'muted'},t.status==='COMPLETED'?'Çıktı boş.':'Görev henüz tamamlanmadı.'),{id:'final'}),
     rep?section('Düğüm durum raporu',table({rows:rep.nodes,key:n=>n.key,caption:'Düğüm durumları',cols:[{label:'Düğüm',render:n=>mono(n.key)},{label:'Durum',render:n=>({verified:toneBadge('ok','Doğrulandı','check'),implemented:toneBadge('warn','Yazıldı (doğrulanmadı)','alert'),partial:toneBadge('bad','Kısmi','alert'),blocked:toneBadge('bad','Engelli','x'),not_attempted:toneBadge('unk','Denenmedi','help')})[n.status]||n.status}]}),{flush:true,id:'rep'}):null,
     section('Düğüm sonuçları (ajan bildirimi — doğrulanmış sayılmaz)',t.nodes.length?h('div',null,t.nodes.map(n=>fold(h('span',null,mono(n.key),' ',n.status==='COMPLETED'?'tamam':n.status),n.result?h('pre',{class:'raw'},n.result):h('span',{class:'muted'},'Sonuç metni yok.'),{id:'nr'+n.key}))):h('div',{class:'muted'},'Düğüm yok.'),{flush:true,id:'nres'}));
 }

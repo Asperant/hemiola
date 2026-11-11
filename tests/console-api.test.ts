@@ -319,3 +319,25 @@ test('event catalog: static classification is total for known types and filter t
  assert.ok(typesOf({category:['security']}).includes('worker_sandbox'));assert.ok(!typesOf({category:['security'],severity:['error']}).includes('worker_sandbox'));
  for(const ty of KNOWN_TYPES){const c=classify(ty);assert.ok(c.mapped&&c.category&&c.severity,ty);}
 });
+
+test('a task that was blocked, recovered and completed finishes at its LAST terminal event, so total time is never shorter than work time',async t=>{
+ const f=await startFixture({empty:true});t.after(()=>f.close());
+ const {taskDetail}=await import('../src/panel/queries.js');
+ const base=Date.now()-3_600_000;
+ const id=taskRow(f.store,{prompt:'p',cwd:f.cwd,status:'COMPLETED',createdAt:base,updatedAt:base+300_000});
+ ev(f.store,id,'RUNNING',{},base+1_000);ev(f.store,id,'BLOCKED',{},base+66_000);ev(f.store,id,'RUNNING',{},base+120_000);ev(f.store,id,'COMPLETED',{},base+300_000);
+ const d=taskDetail(f.store,id,Date.now())! as any;
+ assert.equal(d.finishedAt,base+300_000);assert.ok(d.finishedAt-d.createdAt>=d.workDurationMs,`${d.finishedAt-d.createdAt} >= ${d.workDurationMs}`);
+ assert.equal(d.workDurationMs,65_000+180_000);
+});
+
+test('a reverted task keeps its COMPLETED status and exposes the revert as a separate fact',async t=>{
+ const f=await startFixture({empty:true});t.after(()=>f.close());
+ const {taskDetail,taskList}=await import('../src/panel/queries.js');
+ const base=Date.now()-600_000;const id=taskRow(f.store,{prompt:'p',cwd:f.cwd,status:'COMPLETED',createdAt:base,updatedAt:base+60_000});
+ ev(f.store,id,'RUNNING',{},base+1_000);ev(f.store,id,'COMPLETED',{},base+60_000);
+ assert.equal((taskDetail(f.store,id)! as any).reverted,null);
+ ev(f.store,id,'task_git_reverted',{commit:'a'.repeat(40),head:'a'.repeat(40),revertCommit:'b'.repeat(40),source:'local-panel'},base+120_000);
+ const d=taskDetail(f.store,id)! as any;assert.equal(d.status,'COMPLETED');assert.equal(d.reverted.revertCommit,'b'.repeat(12));assert.equal(d.reverted.at,base+120_000);
+ assert.equal((taskList(f.store,{}) as any).items.find((i:any)=>i.id===id).reverted,true);
+});

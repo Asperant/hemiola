@@ -49,7 +49,7 @@ export const tasksList={
     else{const d=L.data;const off=Number(q.offset)||0;
       body=h('div',null,table({rows:d.items,key:t=>t.id,href:t=>link({route:'tasks',id:t.id}),caption:'Görevler',sort,
         empty:{title:d.total===0&&!(q.q||q.statuses||q.project||q.provider||q.win||q.view)?'Henüz görev yok':'Filtreyle eşleşen görev yok',detail:d.total===0&&!(q.q||q.statuses||q.project||q.provider||q.win||q.view)?'“Yeni görev” ile ilk görevi başlatın.':'Filtreleri temizleyip yeniden deneyin.'},
-        cols:[{label:'Durum',sort:'status',render:t=>h('span',{class:'row nw'},statusBadge(t.status),t.pendingControl?toneBadge('warn',t.pendingControl==='pause'?'durdurma bekliyor':'iptal bekliyor','clock'):null)},
+        cols:[{label:'Durum',sort:'status',render:t=>h('span',{class:'row nw'},statusBadge(t.status),t.reverted?toneBadge('warn','geri alındı','refresh'):null,t.pendingControl?toneBadge('warn',t.pendingControl==='pause'?'durdurma bekliyor':'iptal bekliyor','clock'):null)},
           {label:'Görev',cls:'wrap',render:t=>h('div',{style:{minWidth:'220px',maxWidth:'460px'}},h('div',{class:'trunc',title:t.prompt},promptTitle(t.prompt,110)),
             h('div',{class:'row'},t.code?h('span',{class:'faint',title:stopInfo(t.code).explain},stopInfo(t.code).title):t.commitWithheld?toneBadge('warn','commit tutuldu','alert'):t.commit?h('span',{class:'faint mono'},'commit '+t.commit):h('span',{class:'faint mono'},shortId(t.id)),t.origin==='chat'?tag('Sohbet'):null))},
           {label:'Proje',hideM:true,render:t=>h('span',{title:t.project.root},midTrunc(t.project.name,24))},
@@ -57,7 +57,7 @@ export const tasksList={
           {label:'Güncelleme',sort:'updated',render:t=>h('span',{'data-tick':'ago','data-ts':t.updatedAt},fmtAgo(t.updatedAt,now))}]}),
         h('div',{class:'row',style:{padding:'8px 12px',borderTop:'1px solid var(--border)'}},h('span',{class:'muted'},d.total?`${off+1}–${Math.min(off+PAGE,d.total)} / ${d.total} görev`:'0 görev'),h('span',{class:'sp'}),
           btn('Önceki',{act:'page',arg:'prev',cls:'sm',disabled:off===0}),btn('Sonraki',{act:'page',arg:'next',cls:'sm',disabled:off+PAGE>=d.total})));}
-    return h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Görevler')),btn('Yeni görev',{act:'new-task',cls:'primary desktop-only',ic:'plus'})),
+    return h('div',null,h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Görevler')),btn('Yeni görev',{act:'new-task',cls:'primary',ic:'plus'})),
       h('div',{class:'sec'},h('div',{class:'body',style:{padding:'8px 12px'}},filters),h('div',{class:'body flush'},body)));
   },
 };

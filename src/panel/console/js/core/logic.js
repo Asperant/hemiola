@@ -29,7 +29,10 @@ export function decisionFor(task,live,now=Date.now()){
     const tone=cleanupFalse||st==='FAILED'||code==='security_refused'?'bad':(info.tone==='unk'?'bad':info.tone);
     const facts=[];
     if(o){
-      facts.push({k:'Güvenle yeniden denenebilir',v:yn(o.retrySafe),tone:ynTone(o.retrySafe,true)});
+      // retrySafe says the files/processes are in a state a retry could not damage; whether the retry BUTTON is available is a separate fact (budget, state). Saying only "güvenle yeniden denenebilir: evet" next to a disabled button contradicted itself.
+      const retryBlocked=task.retry&&task.retry.allowed===false;
+      facts.push({k:'Dosyalar açısından yeniden deneme güvenli',v:yn(o.retrySafe),tone:ynTone(o.retrySafe,true)});
+      if(retryBlocked)facts.push({k:'Şu an yeniden denenebilir',v:'hayır'+(RETRY_REASON[(task.retry.reasons||[])[0]]?' — '+RETRY_REASON[task.retry.reasons[0]]:''),tone:'warn'});
       facts.push({k:'Dosyalar uzlaştırılabilir',v:o.reconcilable===null||o.reconcilable===undefined?'—':yn(o.reconcilable),tone:o.reconcilable===null||o.reconcilable===undefined?'unk':ynTone(o.reconcilable,true)});
       facts.push({k:'Süreç kapanışı',v:o.cleanupVerified===true?'doğrulandı':o.cleanupVerified===false?'DOĞRULANAMADI':'bilinmiyor',tone:o.cleanupVerified===true?'ok':o.cleanupVerified===false?'bad':'unk'});
       facts.push({k:'Kullanıcı girdisi gerekli',v:o.userInputRequired?'evet':'hayır',tone:o.userInputRequired?'warn':'unk'});
@@ -49,6 +52,7 @@ export function decisionFor(task,live,now=Date.now()){
     const withheld=task.commitWithheld;const verified=task.validated===true;
     const tone=withheld||!verified?'warn':'ok';const lines=[];
     lines.push(verified?'Bağımsız doğrulama geçti.':'Doğrulama yapılmadı (test yok): sonuç doğrulanmış sayılmaz.');
+    if(task.reverted)lines.push(`Sonradan geri alındı: kod değişiklikleri ${task.reverted.revertCommit?`geri alma commit’i ${task.reverted.revertCommit} ile`:'yeni bir commit ile'} geri alındı. Görevin çalışma sonucu değişmedi.`);
     lines.push(task.commit?`Yerel commit: ${String(task.commit).slice(0,12)}.`:withheld?'Commit yapılmadı: doğrulanan dosyalar çalışma ağacında duruyor.':'Commit yok (proje Git deposu değil veya değişiklik yok).');
     return {tone,icon:tone==='ok'?'check':'alert',title:withheld?'Tamamlandı — commit tutuldu':'Tamamlandı',lines,action:withheld?'Dosyalar & Git sekmesindeki nedenleri inceleyip commit’i elle yapın.':null,facts:[],question:null,raw:null};
   }
@@ -128,5 +132,5 @@ export function windowsByProvider(rows){const m={};for(const r of rows||[])(m[r.
 export const quotaTone=r=>r.state==='unknown'?'unk':r.state==='stale'?'warn':r.remaining==null?'unk':r.remaining<=5?'bad':r.remaining<=20?'warn':'ok';
 // ---- attention ----
 export function visibleAttention(items,dismissed){const shown=items.filter(i=>!dismissed.has(i.id));return {shown,hidden:items.length-shown.length};}
-/** Task controls work on every viewport; new task and scheduler writes retain their desktop gates. */
-export function actionsAllowed(width){return width<768?{pause:true,resume:true,cancel:true,retry:true,newTask:false,settings:false}:{pause:true,resume:true,cancel:true,retry:true,newTask:true,settings:width>=1280};}
+/** Task controls and task creation work on every viewport (the form is a scrollable dialog); only scheduler writes, which restart the worker, keep their desktop gate. */
+export function actionsAllowed(width){return width<768?{pause:true,resume:true,cancel:true,retry:true,newTask:true,settings:false}:{pause:true,resume:true,cancel:true,retry:true,newTask:true,settings:width>=1280};}
