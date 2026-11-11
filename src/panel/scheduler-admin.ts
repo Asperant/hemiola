@@ -38,6 +38,17 @@ export const PANEL_EDITABLE_KEYS=new Set([
  'adaptiveMaxPhases','providerWaitMs','adaptiveProviderCooldownMs','adaptiveProviderRecoveryMs','planningTimeoutMs','providerTimeoutMs','quotaStopPercent','quotaRequireWeekly','quotaWeeklyStopPercent','requireKnownQuota','quotaEstimatePercent','quotaWeeklyEstimatePercent','quotaStaleMs','quotaTtlMs','quotaMinReadMs','quotaRetries','quotaPostCallMinMs','trustEstimatedCapabilities','processStopGraceMs','modelCapabilities','providerPolicy','providers','models','modelTiers','providerInactivityMs','maxRetries','taskMaxProviderCalls','adaptiveTaskBudgetMs','adaptiveTaskTokenBudget','planningMaxAttempts','planRepairMax','planRefineMax','maxTaskResumes','nodeRepairRounds','repairWaveDepth','taskRepairRounds','maxNodeResumes','autoResumeInterrupted','writerNodeTimeoutMs','nodeTimeoutCeilingMs','nodeProgressQuietMs','planningStagedPromptChars','planningStagedFiles','fingerprintMaxBytes','fingerprintMaxFiles','verificationRepairScope','verificationTimeoutMs','updateIntervalMs','autoUpdate',
  'verificationIsolation','verificationReadOnlyPaths','sandboxMode','sandboxReadOnlyPaths','resultContract','providerContract','providerInactivityMs','processContainment','sandboxBwrapPath','verification','acceptedProviderRisk',
 ]);
+/** Turns a schema failure into one plain Turkish sentence per field; the raw validation dump is for developers, not for the person editing a setting. */
+export function describeSchemaIssues(error:any):string{
+ const issues:any[]=Array.isArray(error?.issues)?error.issues:[];if(!issues.length)return 'değer kabul edilmedi.';
+ const one=(i:any)=>{const key=String(i.path?.[0]??'ayar');switch(i.code){
+  case 'too_big':return `“${key}” en fazla ${i.maximum} olabilir.`;
+  case 'too_small':return `“${key}” en az ${i.minimum} olmalıdır.`;
+  case 'invalid_type':return `“${key}” için beklenen değer türü: ${i.expected==='number'?'sayı':i.expected==='string'?'metin':i.expected==='boolean'?'açık/kapalı':String(i.expected)}.`;
+  case 'invalid_value':return `“${key}” izin verilen seçeneklerden biri olmalıdır.`;
+  default:return `“${key}” geçersiz.`;}};
+ return [...new Set(issues.slice(0,3).map(one))].join(' ');
+}
 export const SCHEDULER_EDITABLE_KEYS=new Set(['schedulerMode','adaptiveMaxAgents']);
 const ARRAY_SETTING_KEYS=new Set(['acceptedProviderRisk','providers','sandboxReadOnlyPaths','verificationReadOnlyPaths','verification']);
 const OBJECT_SETTING_KEYS=new Set(['modelCapabilities','providerPolicy','models','modelTiers','providerInactivityMs']);
@@ -186,7 +197,7 @@ export function createSchedulerAdmin(deps:AdminDeps){
   let currentRaw:Record<string,unknown>;let current:Config;
   try{currentRaw=readRaw(deps.configPath);current=schema.parse(currentRaw);}catch(e:any){throw new ControlError('Mevcut yapılandırma okunamadı/geçersiz; değişiklik yapılmadı: '+String(e?.message||e).slice(0,200),409);}
   const nextRaw={...currentRaw};if(b.value===null)delete nextRaw[key];else nextRaw[key]=b.value;let next:Config;
-  try{next=schema.parse(nextRaw);}catch(e:any){throw new ControlError('Yeni değer doğrulamadan geçmedi; değişiklik yapılmadı: '+String(e?.message||e).slice(0,240),400);}
+  try{next=schema.parse(nextRaw);}catch(e:any){throw new ControlError('Değer kaydedilmedi: '+describeSchemaIssues(e)+' Hiçbir şey değiştirilmedi.',400);}
   if(key==='sandboxBwrapPath'){
    try{const resolved=realpathSync(String(b.value));accessSync(resolved,constants.X_OK);const st=statSync(resolved);if(basename(resolved)!=='bwrap'||!st.isFile()||st.uid!==0||(st.mode&0o022)!==0)throw new Error('Bubblewrap programı root tarafından sahiplenilmeli ve grup/diğer kullanıcılarca yazılamamalı');}
    catch(e:any){throw new ControlError('Sandbox programı çalıştırılabilir, mevcut ve sistem tarafından korunuyor olmalıdır: '+String(e?.message||e).slice(0,160),400);}
