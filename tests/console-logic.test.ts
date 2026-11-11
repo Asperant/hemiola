@@ -201,3 +201,15 @@ test('DOM morphing preserves open <details>, form state and scroll; applies mini
  const M=await load('core/morph.js');assert.equal(typeof M.patch,'function');assert.equal(typeof M.morphChildren,'function');assert.equal(typeof M.markReady,'function');
  const src=readFileSync(join(JS,'core/morph.js'),'utf8');assert.match(src,/cssText/,'style is synchronised through the CSSOM (CSP)');assert.match(src,/DETAILS/,'open state of <details> is preserved');assert.match(src,/activeElement/,'a focused input is never overwritten');
 });
+
+test('chat-created task prompts never leak their provider scaffold into titles or request text',async()=>{
+ const {promptTitle,requestText}=await load('core/format.js');const {taskTitle}=await load('core/logic.js');
+ const prompt="Task title (display only): strings.js'e slugify ekle\n\nAuthoritative user request:\nstrings.js dosyasına slugify ekle";
+ assert.equal(promptTitle(prompt),"strings.js'e slugify ekle");assert.equal(taskTitle({prompt}),"strings.js'e slugify ekle");
+ assert.equal(requestText(prompt),'strings.js dosyasına slugify ekle');
+ assert.equal(requestText('Task title (display only): X\n\nOriginal user request:\nfoo'),'foo');
+ assert.equal(promptTitle('Plain request\nsecond line'),'Plain request');assert.equal(requestText('Plain request'),'Plain request');
+});
+test('model pickers name the model, not its English description',()=>{
+ for(const file of ['views/chat.js','views/settings.js']){const src=readFileSync(join(JS,file),'utf8');assert.ok(!/\$\{m\.label\|\|m\.model\}/.test(src),file+' must not use the description as the option text');}
+});

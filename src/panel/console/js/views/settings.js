@@ -112,7 +112,7 @@ function chatPreferences(preferences,modelsResult){
  const options=[h('option',{value:'',selected:!values.defaultModel},'Otomatik yönlendirme'),...models.flatMap(m=>(m.effortOptions?.length?m.effortOptions:[null]).map(e=>{
   const value=JSON.stringify({provider:m.provider,model:m.model,effort:e});
   const selected=!!values.defaultModel&&m.provider===values.defaultModel.provider&&m.model===values.defaultModel.model&&(e||null)===(values.defaultModel.effort||null);
-  return h('option',{value,selected},`${providerName(m.provider)} · ${m.label||m.model}${e?' · '+effortLabel(e):''}`);
+  return h('option',{value,selected},`${providerName(m.provider)} · ${m.model}${e?' · '+effortLabel(e):''}`);
  }))];
  return section('Sohbet tercihleri',h('div',{class:'stack','data-chat-preferences':'','data-revision':String(preferences.data.revision)},
   h('p',{class:'muted'},'Varsayılan model yeni sohbetlerde kullanılır. Kapalı veya desteklenmeyen modeller listelenmez.'),
@@ -221,9 +221,9 @@ function renderAntigravityGroup(group,data){
   identities);
 }
 function renderModelRow(m,data){
-        const unavailable=!m.discovered||!m.supported;const label=m.label||m.model;const staleEffort=!!m.selectedEffort&&!m.effortOptions?.includes(m.selectedEffort);const effort=staleEffort?`Önceki ${EFFORT_LABEL[m.selectedEffort]||m.selectedEffort} tercihi artık sunulmuyor; otomatik çaba düzeyi kullanılacak.`:m.effortOptions?.length?`Seçenekler: ${m.effortOptions.map(e=>EFFORT_LABEL[e]||e).join(', ')}.`:m.effortSource;
+        const unavailable=!m.discovered||!m.supported;const label=m.model;const staleEffort=!!m.selectedEffort&&!m.effortOptions?.includes(m.selectedEffort);const effort=staleEffort?`Önceki ${EFFORT_LABEL[m.selectedEffort]||m.selectedEffort} tercihi artık sunulmuyor; otomatik çaba düzeyi kullanılacak.`:m.effortOptions?.length?`Seçenekler: ${m.effortOptions.map(e=>EFFORT_LABEL[e]||e).join(', ')}.`:m.effortSource;
         return h('div',{class:'srow'},h('div',{class:'grow'},h('div',{class:'row'},h('b',null,label),unavailable?tag(m.discovered?'Desteklenmiyor':'Listede yok'):tag(m.enabled?'Yeni görevlerde açık':'Kapalı')),
-          h('div',{class:'muted'},effort),fold('Model kimliği',mono(m.model))),
+          h('div',{class:'muted'},effort),m.label?h('div',{class:'muted',lang:'en'},m.label):null),
           h('div',{class:'row',style:{gap:'6px',flexWrap:'wrap'}},(m.effortOptions?.length||staleEffort)&&m.supported?h('label',{class:'muted'},'Çaba düzeyi ',h('select',{class:'input sm','data-revision':String(data.revision),'data-bind':`model-effort:${encodeURIComponent(`${m.provider}\n${m.model}`)}`,'aria-label':`${label} çaba düzeyi`},h('option',{value:'',selected:!m.selectedEffort||staleEffort},'Otomatik'),staleEffort?h('option',{value:m.selectedEffort,disabled:true},`${EFFORT_LABEL[m.selectedEffort]||m.selectedEffort} · eski tercih`):null,(m.effortOptions||[]).map(v=>h('option',{value:v,selected:m.selectedEffort===v},EFFORT_LABEL[v]||v)))):null,
           m.supported?h('button',{type:'button',class:['btn','sm',!m.enabled&&'primary'],'data-act':'model-toggle','data-arg':encodeURIComponent(`${m.provider}\n${m.model}`),'data-enabled':String(m.enabled),'data-revision':String(data.revision),'aria-pressed':String(m.enabled)},m.enabled?'Yeni görevlerde kapat':'Yeni görevlerde aç'):tag('değiştirilemez')));
 }

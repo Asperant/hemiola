@@ -4,7 +4,7 @@ import {h} from '../core/dom.js';
 import {get,post,settle,qs} from '../core/api.js';
 import {link,setQuery} from '../core/router.js';
 import {section,empty,skeleton,errBox,meter,kv,toneBadge} from '../ui/components.js';
-import {fmtAgo,fmtDur,firstLine,midTrunc} from '../core/format.js';
+import {fmtAgo,fmtDur,firstLine,promptTitle,midTrunc} from '../core/format.js';
 import {providerName,TASK_STATUS,stopInfo} from '../core/i18n.js';
 import {toast} from '../ui/toast.js';
 import {icon} from '../ui/icons.js';
@@ -171,7 +171,7 @@ function parseModelPref(value){try{return typeof value==='string'?JSON.parse(val
 /** Compact model picker. "Otomatik" is the default; models are grouped by provider so the list stays scannable. */
 function modelSelect(models,value,name,revision=null){
  const groups=new Map();for(const m of models){const list=groups.get(m.provider)||[];list.push(m);groups.set(m.provider,list);}
- const optionsFor=m=>(m.effortOptions?.length?m.effortOptions:[null]).map(e=>{const option={provider:m.provider,model:m.model,effort:e};return h('option',{value:modelKey(option),selected:modelKey(value)===modelKey(option)},`${m.label||m.model}${e?' · '+effortName(e):''}`);});
+ const optionsFor=m=>(m.effortOptions?.length?m.effortOptions:[null]).map(e=>{const option={provider:m.provider,model:m.model,effort:e};return h('option',{value:modelKey(option),selected:modelKey(value)===modelKey(option),title:m.label||null},`${m.model}${e?' · '+effortName(e):''}`);});
  return h('select',{class:'input model-select','data-bind':name,'data-user-state':name==='new-model'?'':null,'data-revision':revision==null?null:String(revision),'data-saved-value':modelKey(value),'aria-label':'Model','title':'Yanıtı hangi modelin vereceği. Otomatik seçim uygun modeli kendisi seçer.'},
   h('option',{value:'auto',selected:!value},'Model: Otomatik'),[...groups].map(([provider,list])=>h('optgroup',{label:providerName(provider)},list.flatMap(optionsFor))));
 }
@@ -329,7 +329,7 @@ function renderTaskCard(id,data,action,conv){
  if(!task)return h('div',{class:'chat-live-task chat-card',role:'status'},'Görev bilgisi şu anda alınamıyor. ',h('a',{href:link({route:'tasks',id})},'Görev sayfasını açın'));
  const status=task.status||live?.status||'UNKNOWN';const meta=TASK_STATUS[status]||{label:status,tone:'unk',icon:'help'};
  const files=(task.files?.files||diff?.files||[]).map(f=>typeof f==='string'?f:f.path).filter(Boolean);
- const title=action?.payload?.approvedTitle||action?.payload?.action?.title||firstLine(task.prompt||'',80)||'Görev';
+ const title=action?.payload?.approvedTitle||action?.payload?.action?.title||promptTitle(task.prompt||'',80)||'Görev';
  const progress=typeof task.progress==='number'?task.progress:typeof live?.progress==='number'?live.progress:0;
  const nodes=Array.isArray(task.nodes)?task.nodes:[];const done=nodes.filter(n=>n.status==='COMPLETED').length;
  const active=['READY','RUNNING','RECOVERING','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'].includes(status);

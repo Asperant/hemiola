@@ -4,7 +4,7 @@ import {get,settle,qs} from '../core/api.js';
 import {table,statusBadge,phases,section,empty,errBox,skeleton,toneBadge,mono,btn,tag} from '../ui/components.js';
 import {icon} from '../ui/icons.js';
 import {TASK_STATUS,STATUS_ORDER,stopInfo,providerName} from '../core/i18n.js';
-import {fmtDur,fmtAgo,midTrunc,shortId,firstLine} from '../core/format.js';
+import {fmtDur,fmtAgo,midTrunc,shortId,firstLine,promptTitle} from '../core/format.js';
 import {savedViewParams,SAVED_VIEWS,phaseStrip} from '../core/logic.js';
 import {setQuery,link} from '../core/router.js';
 export {taskDetail} from './task.js';
@@ -50,7 +50,7 @@ export const tasksList={
       body=h('div',null,table({rows:d.items,key:t=>t.id,href:t=>link({route:'tasks',id:t.id}),caption:'Görevler',sort,
         empty:{title:d.total===0&&!(q.q||q.statuses||q.project||q.provider||q.win||q.view)?'Henüz görev yok':'Filtreyle eşleşen görev yok',detail:d.total===0&&!(q.q||q.statuses||q.project||q.provider||q.win||q.view)?'“Yeni görev” ile ilk görevi başlatın.':'Filtreleri temizleyip yeniden deneyin.'},
         cols:[{label:'Durum',sort:'status',render:t=>h('span',{class:'row nw'},statusBadge(t.status),t.pendingControl?toneBadge('warn',t.pendingControl==='pause'?'durdurma bekliyor':'iptal bekliyor','clock'):null)},
-          {label:'Görev',cls:'wrap',render:t=>h('div',{style:{minWidth:'220px',maxWidth:'460px'}},h('div',{class:'trunc',title:t.prompt},firstLine(t.prompt,110)),
+          {label:'Görev',cls:'wrap',render:t=>h('div',{style:{minWidth:'220px',maxWidth:'460px'}},h('div',{class:'trunc',title:t.prompt},promptTitle(t.prompt,110)),
             h('div',{class:'row'},t.code?h('span',{class:'faint',title:stopInfo(t.code).explain},stopInfo(t.code).title):t.commitWithheld?toneBadge('warn','commit tutuldu','alert'):t.commit?h('span',{class:'faint mono'},'commit '+t.commit):h('span',{class:'faint mono'},shortId(t.id)),t.origin==='chat'?tag('Sohbet'):null))},
           {label:'Proje',hideM:true,render:t=>h('span',{title:t.project.root},midTrunc(t.project.name,24))},
           {label:'İlerleme',hideM:true,render:t=>h('div',null,phases(phaseOf(t)),t.nodes.total?h('div',{class:'faint'},`${t.nodes.done}/${t.nodes.total} adım`):h('div',{class:'faint'},'plan yok'))},

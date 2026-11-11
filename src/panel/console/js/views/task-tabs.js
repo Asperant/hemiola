@@ -6,7 +6,7 @@ import {dagSvg,dagLegend} from '../ui/dag.js';
 import {ganttSvg} from '../ui/gantt.js';
 import {listProtection} from '../core/logic.js';
 import {TASK_STATUS,providerName,roleName,EFFECTIVE,EVENT_LABEL,stopInfo,WAIT_REASON,EVENT_CATEGORY,protection,CALL_OUTCOME,limitingInfo} from '../core/i18n.js';
-import {fmtDur,fmtClock,fmtDateTime,fmtTime,fmtNum,fmtCompact,fmtPct,fmtAgo,shortId,firstLine} from '../core/format.js';
+import {fmtDur,fmtClock,fmtDateTime,fmtTime,fmtNum,fmtCompact,fmtPct,fmtAgo,shortId,firstLine,requestText} from '../core/format.js';
 import {link} from '../core/router.js';
 import {eventTable} from './event-list.js';
 
@@ -40,7 +40,7 @@ function overview({t,live,runs,m,route,now}){
   const attempts=pl&&pl.attempts.length?table({rows:pl.attempts,key:a=>String(a.n),caption:'Planlama denemeleri',cols:[{label:'#',num:true,render:a=>String(a.n)},{label:'Sağlayıcı / model / effort',render:a=>`${providerName(a.provider)} · ${a.model||'varsayılan'} · ${a.effort||'—'}`},{label:'Aşamalı',render:a=>a.staged?'evet':'hayır'},{label:'Sonuç',render:a=>CALL_OUTCOME[a.outcome]||a.outcome||'—'},{label:'Süre',num:true,render:a=>a.durationMs!=null?fmtDur(a.durationMs):'—'}]}):null;
   const recent=(t.timeline||[]).slice(-8).reverse();
   return stack(section('Şu an',nowBox),
-    section('İstek',h('div',null,h('pre',{class:'raw',style:{maxHeight:'160px'}},t.prompt),h('div',{class:'row',style:{marginTop:'6px'}},btn('Kopyala',{act:'copy',arg:t.prompt,cls:'sm ghost',ic:'copy'})))),
+    section('İstek',h('div',null,h('pre',{class:'raw',style:{maxHeight:'160px'}},requestText(t.prompt)),h('div',{class:'row',style:{marginTop:'6px'}},btn('Kopyala',{act:'copy',arg:requestText(t.prompt),cls:'sm ghost',ic:'copy'})))),
     fold('Teknik özet: plan ve son olaylar',stack(section('Plan özeti',h('div',{class:'stack'},plan,attempts),{actions:btn('Plan & DAG',{href:link({route:'tasks',id:t.id,tab:'dag'}),cls:'sm ghost'})}),
       section('Son olaylar',table({rows:recent,key:e=>String(e.id),caption:'Son olaylar',empty:{title:'Olay yok'},cols:[{label:'Zaman',render:e=>h('span',{class:'mono'},fmtTime(e.at))},{label:'Olay',render:e=>h('span',{title:e.detail},EVENT_LABEL[e.type]||e.type)}]}),{flush:true,actions:btn('Tümü',{href:link({route:'tasks',id:t.id,tab:'events'}),cls:'sm ghost'})})),{id:'tech-summary'}));
 }

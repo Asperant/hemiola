@@ -199,3 +199,16 @@ test('risk can only move an otherwise auto decision to confirmation; negation an
   assert.equal(decideChatAction({ action: { action: 'clarify', question: 'Which one?', options: [] }, intent: 'unknown', risks: [], context: safeContext() }).kind, 'noop');
   assert.equal(decideChatAction({ action: { action: 'suggest_revert', task: 'task-1' }, intent: 'change', risks: [], context: safeContext() }).kind, 'confirm');
 });
+
+test('a scoped prohibition next to a positive request needs confirmation instead of being rejected', () => {
+  for (const text of [
+    'invoice.js içinde hesaplar yanlış çıkıyor ve npm test başarısız. Hatayı bul ve düzelt; npm test geçsin. Testleri değiştirme.',
+    'Başlığı düzelt ama README dosyasına dokunma.',
+    'Fix the timeout error. Do not change the tests.',
+  ]) {
+    const intent = classifyUserIntent(text);
+    assert.equal(intent, 'unknown', text);
+    assert.equal(decideChatAction({ action: taskAction, intent, risks: [], context: safeContext() }).kind, 'confirm', text);
+  }
+  for (const text of ['Sadece açıkla, dosyaları değiştirme.', 'Hatayı düzelt ama hiçbir şeyi değiştirme, sadece açıkla', 'Bunu düzelt, onaylamıyorum', 'Dosyaları silme']) assert.equal(classifyUserIntent(text), 'negated', text);
+});

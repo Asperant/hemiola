@@ -5,7 +5,7 @@ import {confirmDialog} from './modal.js';
 import {toast} from './toast.js';
 import {actionsAllowed} from '../core/logic.js';
 import {RETRY_REASON,stopInfo} from '../core/i18n.js';
-import {shortId,firstLine} from '../core/format.js';
+import {shortId,promptTitle} from '../core/format.js';
 
 const QUEUED=['READY','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES'];const EXEC=['RUNNING','RECOVERING'];
 /** Buttons a task offers right now: [{id,label,tone,enabled,reason}]. Task controls remain available on phones with the same server state checks and confirmations. */
@@ -25,7 +25,7 @@ export async function runTaskAction(taskId,action,{refresh}={}){
   let task;try{task=await get('/api/tasks/'+taskId);}catch(e){toast('Görev okunamadı: '+errMsg(e),{tone:'bad'});return;}
   const avail=taskActionList(task).find(a=>a.id===action);
   if(!avail||!avail.enabled){toast(avail&&avail.reason?avail.reason:'Bu işlem görevin şu anki durumunda uygun değil (durum: '+task.status+').',{tone:'bad'});refresh&&refresh();return;}
-  const title=firstLine(task.prompt,80);const expectStatus=task.status;const id=task.id;
+  const title=promptTitle(task.prompt,80);const expectStatus=task.status;const id=task.id;
   const done=(msg)=>{toast(msg);refresh&&refresh();};
   if(action==='resume'){try{await send(id,'resume',{expectStatus});done('Görev sıraya alındı.');}catch(e){toast(errMsg(e),{tone:'bad'});refresh&&refresh();}return;}
   if(action==='pause'&&QUEUED.includes(task.status)){try{await send(id,'pause',{expectStatus});done('Görev duraklatıldı.');}catch(e){toast(errMsg(e),{tone:'bad'});refresh&&refresh();}return;}

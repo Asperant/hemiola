@@ -13,6 +13,10 @@ export const fmtPct=(n,d=0)=>n==null||!Number.isFinite(n)?'—':`%${(Math.round(
 export const fmtMb=n=>n==null?'—':n>=1024?`${(n/1024).toFixed(1).replace('.',',')} GB`:`${Math.round(n)} MB`;
 export const fmtBytes=n=>{if(n==null)return '—';if(n<1024)return `${n} B`;if(n<1048576)return `${(n/1024).toFixed(0)} KB`;return `${(n/1048576).toFixed(1).replace('.',',')} MB`;};
 export const shortId=id=>id?String(id).slice(0,8):'—';
+/** Chat-created tasks store their prompt as "Task title (display only): <title>\n\nAuthoritative|Original user request:\n<request>"; that scaffold is for the provider, never for the person reading the task. */
+const SCAFFOLD_TITLE=/^\s*Task title \(display only\):[ \t]*([^\n]*)\n*/;const SCAFFOLD_HEADER=/^(?:Authoritative|Original) user request:\n/;
+export const requestText=p=>{const s=String(p??'');const m=SCAFFOLD_TITLE.exec(s);return m?s.slice(m[0].length).replace(SCAFFOLD_HEADER,''):s;};
+export const promptTitle=(p,n=140)=>{const m=SCAFFOLD_TITLE.exec(String(p??''));const l=m&&m[1].trim()?m[1].trim():firstLine(requestText(p),n);return l.length>n?l.slice(0,n-1)+'…':l;};
 export const firstLine=(t,n=140)=>{const l=String(t??'').split('\n').find(x=>x.trim())||'';return l.length>n?l.slice(0,n-1)+'…':l;};
 /** Shorten a long path from the middle so the project (last segments) stays visible. */
 export function midTrunc(p,max=48){p=String(p??'');if(p.length<=max)return p;const keep=max-1;const tail=Math.ceil(keep*0.65);return p.slice(0,keep-tail)+'…'+p.slice(p.length-tail);}

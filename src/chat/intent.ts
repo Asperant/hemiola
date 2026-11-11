@@ -8,6 +8,8 @@ export type UserIntent = 'change' | 'question' | 'negated' | 'unknown';
  * Turkish verbs are matched with an explicit list of suffixes and then require a word boundary: an unknown inflection is "unknown" (ask first), never "change".
  */
 const ACTION_STEMS = '(?:degistir|dokun|sil|ekle|yaz|olustur|guncelle|duzelt|tasi|kaldir|yap|et|uygula|baslat|calistir|gonder|push|deploy|yayinla|kur|yukle|indir|uret|ac|kapat|temizle|sifirla)';
+/** A negation that only restricts WHAT may change ("Testleri değiştirme", "don't touch the config"). Together with an explicit positive request it is a constraint inside the request, not a refusal. */
+const SCOPED_NEGATION_INDEXES = [0, 1, 2, 6] as const;
 const NEGATED_PATTERNS = [
   // Bare "-me/-ma" is ambiguous (imperative "silme" vs. noun "silme özelliği"); it keeps the original fixed list. Suffixed negative imperatives are unambiguous.
   /\b(?:degistirme|dokunma|silme|ekleme|yazma|olusturma|guncelleme|duzeltme|tasima|kaldirma)\b/,
@@ -35,7 +37,14 @@ const QUESTION = /[?？]|(?<![a-z0-9])(?:nasil|neden|nicin|ne|hangi\w*|kim|nered
 export function classifyUserIntent(text: string): UserIntent {
   if (typeof text !== 'string' || text.trim() === '') return 'unknown';
   const folded = foldText(text).text;
-  if (NEGATED_PATTERNS.some((pattern) => pattern.test(folded))) return 'negated';
+  const negations = NEGATED_PATTERNS.map((pattern) => pattern.test(folded));
+  if (negations.some(Boolean)) {
+    // Refusals, "only explain" and "no changes" always win. A purely scoped prohibition next to an explicit positive request ("Hatayı düzelt ... Testleri değiştirme")
+    // is not "do nothing": it is never auto-started (fail closed) but it asks for confirmation instead of silently dropping the request. The constraint stays in the request text.
+    const scopedOnly = negations.every((hit, index) => !hit || (SCOPED_NEGATION_INDEXES as readonly number[]).includes(index));
+    if (!(scopedOnly && !QUESTION.test(folded) && (TURKISH_CHANGE.test(folded) || ENGLISH_CHANGE.test(folded)))) return 'negated';
+    return 'unknown';
+  }
   // A question mark or interrogative form always requires confirmation, even when it
   // contains an action verb (for example, "Could you update this?").
   if (QUESTION.test(folded)) return 'question';

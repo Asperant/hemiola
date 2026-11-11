@@ -98,7 +98,7 @@ export function createConsoleApi(d:ConsoleDeps){
  function search(qs:string){
   const t=qs.trim().slice(0,80);if(t.length<2)return {tasks:[],projects:[],runs:[],providers:[]};
   const like='%'+t.replace(/[%_\\]/g,m=>'\\'+m)+'%';
-  const tasks=(d.store.db.prepare("SELECT id,status,prompt,cwd,updated_at FROM tasks WHERE id LIKE ? ESCAPE '\\' OR prompt LIKE ? ESCAPE '\\' ORDER BY updated_at DESC LIMIT 8").all(like,like) as any[]).map(r=>({id:r.id,status:r.status,title:String(r.prompt).split('\n')[0]!.slice(0,120),cwd:r.cwd,updatedAt:r.updated_at}));
+  const tasks=(d.store.db.prepare("SELECT id,status,prompt,cwd,updated_at FROM tasks WHERE id LIKE ? ESCAPE '\\' OR prompt LIKE ? ESCAPE '\\' ORDER BY updated_at DESC LIMIT 8").all(like,like) as any[]).map(r=>({id:r.id,status:r.status,title:String(r.prompt).replace(/^\s*Task title \(display only\):[ \t]*/,'').split('\n')[0]!.slice(0,120),cwd:r.cwd,updatedAt:r.updated_at}));
   const lower=t.toLowerCase();const projects=listProjects(d.store,d.now()).filter(p=>p.name.toLowerCase().includes(lower)||p.root.toLowerCase().includes(lower)).slice(0,5).map(p=>({root:p.root,name:p.name,tasks:p.tasks.total}));
   const runs=t.length>=4?(d.store.db.prepare("SELECT DISTINCT json_extract(payload,'$.callId') cid,task_id FROM events WHERE type='call_reserved' AND json_extract(payload,'$.callId') LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 5").all(like) as any[]).map(r=>({callId:r.cid,taskId:r.task_id})):[];
   return {tasks,projects,runs,providers:PROVIDERS.filter(p=>p.includes(lower))};

@@ -1,7 +1,8 @@
 // Pure presentation logic (no DOM): unit-tested in Node. Everything here derives from fields the API actually returns; missing = unknown, never guessed.
+import {promptTitle} from './format.js';
 import {stopInfo,EFFECTIVE,RETRY_REASON,PHASES,PROVIDER_NAME} from './i18n.js';
 
-export const taskTitle=t=>{const l=String(t&&t.prompt||'').split('\n').find(x=>x.trim())||'(boş istek)';return l.length>140?l.slice(0,139)+'…':l;};
+export const taskTitle=t=>promptTitle(t&&t.prompt)||'(boş istek)';
 
 /** Planning → Execution → Verification → Final, from the recorded phase and node counts. Never a percentage. */
 export function phaseStrip(task){
