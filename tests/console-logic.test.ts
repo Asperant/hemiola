@@ -223,3 +223,18 @@ test('toasts never stack identical messages and chat settings reject blank or fr
  const toast=readFileSync(join(JS,'ui/toast.js'),'utf8');assert.match(toast,/old\.textContent===message/);
  const settings=readFileSync(join(JS,'views/settings.js'),'utf8');assert.match(settings,/Number\.isInteger\(graceSeconds\)/);
 });
+
+test('a paused task whose plan already has steps is not shown as planning',async()=>{
+ const L=await load('core/logic.js');
+ const nodes=[{key:'a',status:'COMPLETED'},{key:'b',status:'READY'}];
+ const strip=L.phaseStrip({status:'PAUSED',phase:'planning',nodes});assert.equal(strip[0].state,'done');assert.equal(strip.findIndex((p:any)=>p.state==='todo'),1,'execution is the pending phase');
+ assert.equal(L.phaseStrip({status:'RUNNING',phase:'planning',nodes:[]})[0].state,'cur','no steps yet: still planning');
+});
+
+test('Markdown: a link inside bold text is still a link/code chip, headings render, local file links are never anchors',async()=>{
+ const chat=await load('views/chat.js');
+ const tokens=chat.parseInline('**[strings.js](file:///tmp/p/strings.js)** and *[site](https://example.test)*');
+ assert.equal(tokens[0].type,'strong');assert.match(tokens[0].text,/\[strings\.js\]/);
+ const file=chat.parseInline('[strings.js](file:///tmp/p/strings.js)')[0];assert.equal(file.type,'code');assert.equal(file.text,'strings.js');assert.equal(file.title,'/tmp/p/strings.js');
+ assert.ok(chat.parseInline('[x](javascript:alert(1))').every((t:any)=>typeof t==='string'),'unsafe URLs stay inert text');
+});

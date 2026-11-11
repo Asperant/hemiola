@@ -40,8 +40,9 @@ if(typeof document!=='undefined'){document.addEventListener('input',markDirty);d
 /** True while any editable field of the open Settings page differs from what the server last rendered (defaultValue/defaultChecked/defaultSelected are those rendered values). */
 const changedFromRendered=(el)=>el.matches('input[type=checkbox],input[type=radio]')?el.checked!==el.defaultChecked:el.tagName==='SELECT'?(el.multiple?[...el.options].some(o=>o.selected!==o.defaultSelected):el.selectedIndex!==Math.max(0,[...el.options].findIndex(o=>o.defaultSelected))):el.value!==el.defaultValue;
 const settingsDirty=()=>[...document.querySelectorAll('#view input:not([type=search]):not([type=file]):not([type=hidden]),#view select,#view textarea')].some(el=>!el.disabled&&changedFromRendered(el));
+const settingsDiscard=()=>{for(const el of document.querySelectorAll('#view input:not([type=search]):not([type=file]):not([type=hidden]),#view select,#view textarea')){if(el.disabled||!changedFromRendered(el))continue;if(el.matches('input[type=checkbox],input[type=radio]'))el.checked=el.defaultChecked;else if(el.tagName==='SELECT')el.selectedIndex=Math.max(0,[...el.options].findIndex(o=>o.defaultSelected));else el.value=el.defaultValue;}if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();};
 export default {
-  dirty:settingsDirty,
+  dirty:settingsDirty,discard:settingsDiscard,
   paused:()=>!!document.querySelector('#view [data-dirty]')||settingsDirty(),
   title:()=>'Ayarlar',crumbs:(r)=>[{label:'Ayarlar',href:'#/settings'},...(r.id?[{label:(group(r.id)||[0,r.id])[1]}]:[])],
   skeleton:()=>section('Ayarlar',skeleton(8)),

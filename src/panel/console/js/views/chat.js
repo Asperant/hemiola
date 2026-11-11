@@ -394,6 +394,7 @@ export function safeMarkdown(source){
  for(const line of lines){
   if(/^```/.test(line.trim())){if(code){blocks.push(h('pre',{class:'chat-code'},h('code',null,code.join('\n'))));code=null;}else{flushParagraph();flushList();code=[];}continue;}
   if(code){code.push(line);continue;}
+  const heading=/^(#{1,6})\s+(.+)$/.exec(line.trim());if(heading){flushParagraph();flushList();blocks.push(h(heading[1].length<=2?'h3':'h4',{class:'chat-md-h'},renderInline(heading[2])));continue;}
   const item=/^\s*[-*]\s+(.+)$/.exec(line);if(item){flushParagraph();list.push(item[1]);continue;}flushList();if(!line.trim()){flushParagraph();continue;}paragraph.push(line);
  }
  if(code)blocks.push(h('pre',{class:'chat-code'},h('code',null,code.join('\n'))));
@@ -403,11 +404,11 @@ export function parseInline(text){
  const re=/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;const out=[];let at=0;
  for(const match of text.matchAll(re)){const token=match[0],index=match.index??0;if(index>at)out.push(text.slice(at,index));
   if(token[0]==='`')out.push({type:'code',text:token.slice(1,-1)});
-  else if(token.startsWith('**'))out.push({type:'strong',text:token.slice(2,-2)});
+  else if(token.startsWith('**'))out.push({type:'strong',text:token.slice(2,-2)});/* a link or code inside bold text is still a link or code */
   else if(token[0]==='*')out.push({type:'em',text:token.slice(1,-1)});
   else {const m=/^\[([^\]]+)\]\(([^)]+)\)$/.exec(token),url=m?.[2]||'';if(m&&/^(https?:|mailto:)/i.test(url))out.push({type:'link',text:m[1],href:url});else if(m&&/^file:\/\//i.test(url)){let path=url.replace(/^file:\/\//i,'');try{path=decodeURIComponent(path);}catch{/* keep the raw path */}out.push({type:'code',text:m[1],title:path});}/* a local file link cannot be opened from a browser page: show the name as code, the full path as a tooltip */else out.push(token);}
   at=index+token.length;
  }
  if(at<text.length)out.push(text.slice(at));return out;
 }
-function renderInline(text){return parseInline(text).map(part=>{if(typeof part==='string')return part;if(part.type==='code')return h('code',{title:part.title||null},part.text);if(part.type==='strong')return h('strong',null,part.text);if(part.type==='em')return h('em',null,part.text);return h('a',{href:part.href,target:'_blank',rel:'noopener noreferrer'},part.text);});}
+function renderInline(text){return parseInline(text).map(part=>{if(typeof part==='string')return part;if(part.type==='code')return h('code',{title:part.title||null},part.text);if(part.type==='strong')return h('strong',null,renderInline(part.text));if(part.type==='em')return h('em',null,renderInline(part.text));return h('a',{href:part.href,target:'_blank',rel:'noopener noreferrer'},part.text);});}

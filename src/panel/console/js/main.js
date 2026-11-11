@@ -105,7 +105,7 @@ function guardedRoute(){
   if(guardOpen)return;guardOpen=true;
   confirmDialog({title:'Kaydedilmemiş değişiklikler var',summary:'Bu sayfada kaydetmediğiniz değişiklikler var. Şimdi ayrılırsanız kaybolur.',
     effects:[['Kal','Ayarlar sayfasında kalıp değişiklikleri kaydedebilirsiniz.'],['Ayrıl','Kaydedilmemiş değişiklikler atılır; kayıtlı değerler değişmez.']],
-    confirmLabel:'Değişiklikleri at ve ayrıl',cancelLabel:'Sayfada kal',danger:true,run:async()=>{}}).then(left=>{guardOpen=false;if(left){allowedHash=next;location.hash=next;}});
+    confirmLabel:'Değişiklikleri at ve ayrıl',cancelLabel:'Sayfada kal',danger:true,run:async()=>{}}).then(left=>{guardOpen=false;if(left){if(page.view&&typeof page.view.discard==='function')page.view.discard();allowedHash=next;location.hash=next;}});
 }
 window.addEventListener('beforeunload',e=>{if(dirtyView()){e.preventDefault();e.returnValue='';}});
 function route(){

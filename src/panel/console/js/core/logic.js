@@ -8,7 +8,8 @@ export const taskTitle=t=>promptTitle(t&&t.prompt)||'(boş istek)';
 export function phaseStrip(task){
   const st=task.status,ph=task.phase,nodes=task.nodes||[];
   let cur=-1;
-  if(ph==='planning'||(!ph&&!nodes.length))cur=0;
+  // A plan that already has steps is past planning, whatever a stale/paused payload still says (a task paused mid-execution was shown as "Planlama").
+  if((ph==='planning'&&!nodes.length)||(!ph&&!nodes.length))cur=0;
   else if(ph==='verification')cur=2;else if(ph==='final')cur=3;else if(ph==='done')cur=4;
   else if(nodes.length)cur=1;
   if(st==='COMPLETED')cur=4;

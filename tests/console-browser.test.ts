@@ -9,6 +9,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {startFixture,loginUrl,type FixtureOpts} from './console-fixture-server.js';
+import {ev} from './console-fixtures.js';
 import {ChatStore} from '../src/chat/store.js';
 import {capturePin} from '../src/execution/git-pin.js';
 import {confirmChatAction,recordAssistantAction} from '../src/chat/action-service.js';
@@ -36,7 +37,9 @@ async function open(t:any,fx:FixtureOpts={},o:{w?:number;h?:number;scheme?:'ligh
  if(o.hash)await go(page,f.base,o.hash);
  return {f,page,errors,ctx,close};
 }
-async function go(page:Page,base:string,hash:string){await page.evaluate((h:string)=>{location.hash=h;},hash);await settle(page);}
+async function go(page:Page,base:string,hash:string){await page.evaluate((h:string)=>{location.hash=h;},hash);
+ // Tests that wander away from a half-edited Settings page do not care about the edit: the unsaved-changes guard is exercised explicitly in its own test.
+ await page.waitForTimeout(80);const guard=page.getByRole('button',{name:'Değişiklikleri at ve ayrıl'});if(await guard.isVisible().catch(()=>false))await guard.click();await settle(page);}
 async function settle(page:Page){await page.waitForTimeout(150);await page.waitForFunction(()=>{const v=document.querySelector('#view');return !!v&&!v.querySelector('[aria-busy="true"]')&&v.children.length>0;},null,{timeout:15000});await page.waitForTimeout(250);}
 const text=(page:Page,sel='#view')=>page.evaluate((s:string)=>document.querySelector(s)?.textContent||'',sel);
 
@@ -214,7 +217,7 @@ test('XSS: hostile prompt/result text is rendered as text everywhere (list, deta
 test('retry safety is rendered and enforced: budget exhaustion is closed with the way forward; unverified cleanup needs both acknowledgements AND the typed task id',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['budget','cleanup','refused']});
  await go(page,f.base,'#/tasks/'+f.seeded.ids.budget);
- const band=await text(page,'.band');assert.match(band,/Görev bütçesi tükendi/);assert.match(band,/Yeniden deneme kapalı/);assert.match(band,/Güvenle yeniden denenebilir: evet/);
+ const band=await text(page,'.band');assert.match(band,/Görev bütçesi tükendi/);assert.match(band,/Yeniden deneme kapalı/);assert.match(band,/Dosyalar açısından yeniden deneme güvenli: evet/);assert.match(band,/Şu an yeniden denenebilir: hayır/);
  const retry=await page.$('button[data-arg$=":retry"]');assert.equal(await retry!.isDisabled(),true);assert.match(await retry!.getAttribute('title')||'',/Bütçe bu yeniden denemeye yetmiyor/);
  await page.click('button[data-act="clone"]');await page.waitForSelector('.modal:has-text("Yeni görev")');assert.match(await page.inputValue('.modal textarea'),/Return exactly OK/);assert.ok(Number(await page.inputValue('.modal input[type=number][placeholder="sınırsız"]:near(:text("Çağrı bütçesi"))').catch(()=>'10'))>=0);await page.keyboard.press('Escape');
  // cleanup not verified
@@ -243,24 +246,24 @@ test('task list keeps routine protection evidence out of the primary columns whi
  assert.ok(await page.$('.badge.bad, .badge.danger, .tone-bad'),'the refused task retains an alert state');
 });
 
-test('cancel of a running task is a structured dialog that requires the task id; a stale screen is refused by the server and explained',{skip:SKIP},async t=>{
+test('cancel of a running task is a structured dialog that requires one acknowledgement; a stale screen is refused by the server and explained',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['parallel']},{hash:'#/tasks'});
  const id=f.seeded.ids.parallel!;await go(page,f.base,'#/tasks/'+id);
  await page.click('button[data-arg$=":cancel"]');await page.waitForSelector('.modal');assert.match(await text(page,'.modal'),/SİLİNMEZ ve geri alınmaz/);assert.match(await text(page,'.modal'),/Geri alma/);
- const ok=await page.$('.modal footer .btn.danger');assert.equal(await ok!.isDisabled(),true);await page.fill('.modal input[type=text]','nope');assert.equal(await ok!.isDisabled(),true);await page.fill('.modal input[type=text]',id.slice(0,8));assert.equal(await ok!.isDisabled(),false);
+ const ok=await page.$('.modal footer .btn.danger');assert.equal(await ok!.isDisabled(),true);assert.equal(await page.locator('.modal input[type=text]').count(),0,'no task id to type');await page.check('.modal input[type=checkbox]');assert.equal(await ok!.isDisabled(),false);
  // the task changes under the operator's feet: the server must refuse and the dialog must say why
  f.store.db.prepare("UPDATE tasks SET status='PAUSED' WHERE id=?").run(id);await ok!.click();await page.waitForSelector('.modal .err-box:not([hidden])');assert.match(await text(page,'.modal .err-box'),/Görev durumu değişti/);
  assert.equal((f.store.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any).status,'PAUSED','nothing was cancelled');
  assert.equal(await page.$('.modal footer .btn.danger')!==null,true,'dialog stays open for the operator to decide');
 });
 
-test('phone (390×844): task pause/resume/cancel/retry controls and ordinary preferences work; task creation and scheduler remain gated',{skip:SKIP},async t=>{
+test('phone (390×844): task pause/resume/cancel/retry controls and ordinary preferences work; task creation works and the scheduler remains gated',{skip:SKIP},async t=>{
  const {page,f}=await open(t,{tasks:['parallel','cleanup','budget']},{w:390,h:844});
  assert.equal(await page.isVisible('.bottom-nav'),true);assert.ok(await page.$eval('.rail',(e:any)=>e.getBoundingClientRect().right<=0),'the rail is off-canvas until the menu is opened');
  assert.deepEqual(await page.$$eval('.bottom-nav a',(a:any[])=>a.map(x=>x.textContent.trim().split(' ')[0])),['Sohbet','Görevler','Projeler','Ayarlar']);
- assert.equal(await page.isVisible('button[data-act="new-task"]'),false,'New task is desktop only');
+ await go(page,f.base,'#/tasks');assert.equal(await page.isVisible('button[data-act="new-task"]'),true,'task creation is available on a phone');
  await go(page,f.base,'#/tasks/'+f.seeded.ids.parallel);assert.ok(await page.isVisible('button[data-arg$=":pause"]'));assert.ok(await page.isVisible('button[data-arg$=":cancel"]'));
- await go(page,f.base,'#/tasks/'+f.seeded.ids.cleanup);assert.ok(await page.isVisible('button[data-arg$=":retry"]'));assert.ok(await page.isVisible('button[data-arg$=":cancel"]'));assert.equal(await page.$('button[data-act="clone"]:visible'),null);
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.cleanup);assert.ok(await page.isVisible('button[data-arg$=":retry"]'));assert.ok(await page.isVisible('button[data-arg$=":cancel"]'));assert.ok(await page.$('button[data-act="clone"]:visible'),'copy-as-new-task is available on a phone too');
  assert.ok((await text(page,'.band')).length>40,'status and reason are still readable');
  await go(page,f.base,'#/system');assert.match(await text(page),/yalnızca masaüstü/);assert.equal(await page.isDisabled('button[data-act="apply"]'),true);
  await go(page,f.base,'#/settings/chat');assert.ok(await page.isVisible('[data-chat-preferences] input[name="graceMs"]'));await page.fill('[data-chat-preferences] input[name="graceMs"]','7');await page.click('[data-chat-preferences] button[data-act="chat-preferences-save"]');await page.waitForSelector('.toast');await page.reload();await settle(page);assert.equal(await page.inputValue('[data-chat-preferences] input[name="graceMs"]'),'7','normal chat preferences save and survive reload on a phone');
@@ -899,12 +902,12 @@ test('type scale: no visible text below 12 px on the main screens, body text is 
  assert.notEqual(danger.border,'rgb(0, 0, 0)');assert.notEqual(danger.btn,'rgba(0, 0, 0, 0)','the destructive confirm button is filled, not a plain outline');
 });
 
-test('a notification never covers the controls the person needs next: it appears below the top bar, not over the send button',{skip:SKIP},async t=>{
+test('a notification never covers the controls the person needs next: it sits in the bottom corner, not over the header actions or the send button',{skip:SKIP},async t=>{
  const {f,page}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Toast'});await go(page,f.base,'#/chat/'+c.id);
  await page.locator('.chat-manage summary').click();await page.click('[data-act="rename-chat"]');await page.fill('.modal input','Yeni ad');await page.click('.modal footer .primary');await page.waitForSelector('#toasts > *');
  const covered=await page.evaluate(()=>{const b=document.querySelector('button[data-act="send-chat"]')!.getBoundingClientRect();const el=document.elementFromPoint(b.x+b.width/2,b.y+b.height/2);return !el||!el.closest('button[data-act="send-chat"]');});assert.equal(covered,false,'the toast does not sit on top of the send button');
  await page.fill('.chat-input','Hemen gönder');await page.click('button[data-act="send-chat"]',{timeout:3000});await page.waitForFunction(()=>document.querySelector('.chat-message.user'));
- const top=await page.$eval('#toasts',(e:any)=>e.getBoundingClientRect().top);assert.ok(top<120,'toasts are at the top of the page, got '+top);assert.equal(await page.$eval('#toasts',(e:any)=>getComputedStyle(e).pointerEvents),'none','a notification never intercepts a click (it is text only)');
+ const bottom=await page.$eval('#toasts',(e:any)=>innerHeight-e.getBoundingClientRect().bottom);assert.ok(bottom<80,'toasts sit in the bottom corner, away from the page header actions; distance from bottom '+bottom);assert.equal(await page.$eval('#toasts',(e:any)=>getComputedStyle(e).pointerEvents),'none','a notification never intercepts a click (it is text only)');
 });
 
 test('responsive acceptance: all console routes retain their main column at 1440, 820 and 390 px in light and dark themes',{skip:SKIP,timeout:240_000},async t=>{
@@ -948,4 +951,61 @@ test('phone operator screens: every visible action target remains at least 44 px
  }
  writeFileSync(join(process.cwd(),'reports/evidence/ui-acceptance-2026-11-11','phone-action-targets.json'),JSON.stringify(undersized,null,2)+'\n');
  assert.deepEqual(undersized,[],JSON.stringify(undersized,null,2));assert.deepEqual(errors,[],errors.join('\n'));await close();
+});
+
+test('unsaved Settings edits are guarded, and a failed save keeps what was typed',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{empty:true},{hash:'#/settings/chat'});
+ const grace=page.locator('input[type=number]').first();await grace.fill('9');
+ await page.click('#rail a[href="#/tasks"]');await page.waitForSelector('.modal:has-text("Kaydedilmemiş değişiklikler")');
+ await page.getByRole('button',{name:'Sayfada kal'}).click();assert.equal(await page.evaluate(()=>location.hash),'#/settings/chat');assert.equal(await grace.inputValue(),'9','staying keeps the edit');
+ await page.getByRole('tab',{name:'Modeller'}).or(page.locator('a:has-text("Modeller")').first()).first().click();await page.waitForSelector('.modal:has-text("Kaydedilmemiş")');await page.getByRole('button',{name:'Sayfada kal'}).click();
+ await page.route('**/api/chat/preferences',(r:any)=>r.request().method()==='POST'?r.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'Sunucu hatası (deneme)'})}):r.continue());
+ await page.getByRole('button',{name:'Tercihleri kaydet'}).click();await page.waitForFunction(()=>/Sunucu hatası/.test(document.getElementById('toasts')?.textContent||''));
+ assert.equal(await grace.inputValue(),'9','a failed save never throws the edit away');await page.unroute('**/api/chat/preferences');
+ await page.click('#rail a[href="#/tasks"]');await page.getByRole('button',{name:'Değişiklikleri at ve ayrıl'}).click();await page.waitForFunction(()=>location.hash==='#/tasks');
+ await go(page,f.base,'#/settings/chat');assert.equal(await page.locator('input[type=number]').first().inputValue(),'5','discarded edits are gone, saved value shown');
+ for(const tab of ['','/models','/providers','/tasks','/scheduler','/quota','/safety']){await go(page,f.base,'#/settings'+tab);assert.equal(await page.evaluate(async()=>(await import(/* @vite-ignore */ '/js/views/settings.js' as string)).default.dirty()),false,'a freshly rendered Settings page is never "dirty": '+(tab||'/'));}
+});
+
+test('task creation works on a phone: the button is there and the dialog fits the screen',{skip:SKIP},async t=>{
+ const {page}=await open(t,{empty:true},{w:390,h:844,hash:'#/tasks'});
+ await page.getByRole('button',{name:/Yeni görev/}).first().click();await page.waitForSelector('.modal textarea');
+ const m=await page.evaluate(()=>({sw:document.documentElement.scrollWidth,iw:innerWidth,w:document.querySelector('.modal')!.getBoundingClientRect().width}));assert.ok(m.sw<=m.iw&&m.w<=m.iw,JSON.stringify(m));
+ await page.locator('.modal summary').filter({hasText:'Gelişmiş'}).click();const cols=await page.$$eval('.modal .nt-grid3',(els:any[])=>els.map(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length));assert.ok(cols.every((c:number)=>c===1),'budget fields stack on a phone: '+cols);
+});
+
+test('a reverted task stays COMPLETED and says its changes were reverted, with the revert commit',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['completed']});const id=f.seeded.ids.completed;
+ ev(f.store,id,'task_git_reverted',{commit:'a'.repeat(40),head:'a'.repeat(40),revertCommit:'b'.repeat(40),source:'local-panel'},Date.now());
+ await go(page,f.base,'#/tasks/'+id);const head=await text(page);assert.match(head,/Tamamlandı/);assert.match(head,/Değişiklikler geri alındı/);assert.match(head,/Sonradan geri alındı[^.]*bbbbbbbbbbbb/);
+ await go(page,f.base,'#/tasks/'+id+'/files');assert.match(await text(page),/Geri alma commit’i[\s\S]*bbbbbbbbbbbb/);
+ await go(page,f.base,'#/tasks');assert.match(await text(page),/geri alındı/);
+});
+
+test('cancelling a running task asks for one acknowledgement, not for the task id',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{tasks:['parallel']});const id=f.seeded.ids.parallel;
+ await go(page,f.base,'#/tasks/'+id);await page.click(`button[data-arg="${id}:cancel"]`);await page.waitForSelector('.modal');
+ assert.equal(await page.locator('.modal input[type=text]').count(),0,'no id to type');const confirm=page.locator('.modal footer .btn.danger');assert.equal(await confirm.isDisabled(),true);
+ await page.check('.modal input[type=checkbox]');assert.equal(await confirm.isDisabled(),false);
+});
+
+test('chat history beyond 50 messages and conversations beyond 60 are reachable',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Uzun sohbet'});
+ const ins=f.store.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,NULL,?,'text',?,'{}',?)");
+ for(let i=1;i<=70;i++)ins.run(c.id,i%2?'user':'assistant',`Mesaj ${i}`,Date.now()-(100-i)*1000);
+ for(let i=1;i<=75;i++)chat.createConversation({title:`Ek sohbet ${i}`});
+ f.store.db.prepare('UPDATE conversations SET updated_at=? + rowid*10').run(Date.now()-10_000);// the paging cursor is the update time: distinct times, as in real use
+ await go(page,f.base,'#/chat/'+c.id);assert.equal(await page.locator('.chat-message').count(),50);
+ await page.getByRole('button',{name:'Önceki mesajları göster'}).click();await page.waitForFunction(()=>document.querySelectorAll('.chat-message').length===70);assert.match(await page.locator('.chat-message').first().innerText(),/Mesaj 1\b/);assert.equal(await page.getByRole('button',{name:'Önceki mesajları göster'}).count(),0);
+ assert.equal(await page.locator('.chat-conversations > a').count(),60);await page.getByRole('button',{name:'Daha eski sohbetler'}).click();await page.waitForFunction(()=>document.querySelectorAll('.chat-conversations > a').length===76);assert.equal(await page.getByRole('button',{name:'Daha eski sohbetler'}).count(),0);
+});
+
+test('switching the model right after a reply is saved (stale revision retried) before the next message is sent',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Model değişimi',modelPref:{provider:'claude',model:'sonnet',effort:null}} as any);
+ await go(page,f.base,'#/chat/'+c.id);let posts=0;
+ await page.route(new RegExp('/api/conversations/'+c.id+'$'),(r:any)=>{if(r.request().method()!=='POST')return r.continue();posts++;if(posts===1)return r.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'revision'})});return r.continue();});
+ await page.selectOption('select.model-select',JSON.stringify({provider:'codex',model:'gpt-6.1-sol',effort:'low'}));
+ await page.waitForFunction(()=>!(document.querySelector('select.model-select') as HTMLSelectElement).disabled,null,{timeout:10000});
+ assert.equal(posts,2,'409 once, then saved with the current revision');assert.equal(JSON.parse((f.store.db.prepare('SELECT model_pref FROM conversations WHERE id=?').get(c.id) as any).model_pref).provider,'codex');
+ assert.equal(JSON.parse(await page.$eval('select.model-select',(e:any)=>e.value)).provider,'codex','the picker keeps the new model');
 });
