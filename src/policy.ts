@@ -61,7 +61,9 @@ const FIELD_LABEL:Record<string,string>={agentSelectionMode:'Ajan seçimi',maxAc
 export function issueText(raw:unknown):string{
  const i=raw as {path:PropertyKey[];code:string;message:string;origin?:string;minimum?:unknown;maximum?:unknown;expected?:string};
  const key=i.path.map(String).join('.');const label=FIELD_LABEL[key]??FIELD_LABEL[String(i.path.at(-1)??'')]??(key||'Politika');
- const num=(v:unknown)=>typeof v==='number'||typeof v==='bigint'?Number(v).toLocaleString('tr-TR'):String(v);
+ // The form asks for minutes while the schema stores milliseconds: a limit is always quoted in the unit the person typed.
+ const minutes=key==='budget.durationMs';
+ const num=(v:unknown)=>minutes&&typeof v==='number'?`${(v/60000).toLocaleString('tr-TR')} dakika`:typeof v==='number'||typeof v==='bigint'?Number(v).toLocaleString('tr-TR'):String(v);
  let why:string;
  if(i.code==='too_small')why=i.origin==='array'?`en az ${num(i.minimum)} öğe seçilmeli`:`en az ${num(i.minimum)} olmalı`;
  else if(i.code==='too_big')why=i.origin==='array'?`en çok ${num(i.maximum)} öğe olabilir`:`en çok ${num(i.maximum)} olabilir`;
