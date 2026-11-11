@@ -133,7 +133,7 @@ test('all config schema fields have a panel save path and complex/security value
   if(typeof current==='string')return enumChoices[key]||[];
   return [];
  };
- const keys=Object.keys(schema.shape).filter(k=>!['schedulerMode','adaptiveMaxAgents'].includes(k));const expected:Record<string,unknown>={};
+ const keys=Object.keys(schema.shape).filter(k=>!['schedulerMode','adaptiveMaxAgents','acceptedProviderRisk'/* strengthen-only: its own test below */].includes(k));const expected:Record<string,unknown>={};
  keys.sort((a,b)=>a==='processContainment'?-1:b==='processContainment'?1:a==='providerInactivityMs'?1:b==='providerInactivityMs'?-1:0);
  for(const key of keys){let value:any;let valid=false;for(const candidate of candidates(key,(schema.shape as any)[key])){const parsed=(schema.shape as any)[key].safeParse(candidate);if(!parsed.success)continue;const whole=schema.safeParse({...defaults,...f.cfg(),[key]:candidate});if(!whole.success)continue;value=candidate;valid=true;break;}assert.ok(valid,`test value exists for ${key}`);
   const r=await f.post('/api/settings/config',{key,value,revision});const body=await r.json() as any;assert.equal(r.status,200,`${key}: ${JSON.stringify(body)}`);revision=body.revision;expected[key]=value;
@@ -284,4 +284,11 @@ test('E9 arayüz: Zamanlayıcı/System ekranı API sözleşmesiyle çalışır; 
  assert.ok(sch.providers.every((p:any)=>p.quota.fiveHourRemaining===null||p.quota.state!=='unknown'),'unknown quota is null, never a number');assert.equal(sch.safety.blocked,false);
  for(const rel of ['src/panel/public/app.js','src/panel/public/index.html'])assert.doesNotMatch(readFileSync(join(source,rel),'utf8'),/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
  const app=readFileSync(join(source,'src/panel/public/app.js'),'utf8');assert.match(app,/kullanıcı tarafından KAPATILDI/);assert.match(app,/BİLİNMİYOR/);assert.match(app,/Otomatik kapasite/);assert.match(app,/confirm\(/,'legacy: a restart is confirmed by the user');
+});
+
+test('the panel can withdraw an accepted provider risk but never grant one',async t=>{
+ const f=await setup(t,{config:{acceptedProviderRisk:['claude','codex']}});let r=await f.post('/api/settings/config',{key:'acceptedProviderRisk',value:['claude','antigravity'],revision:0});
+ assert.equal(r.status,409);assert.equal((await r.json() as any).code,'security_setting_cannot_weaken');assert.deepEqual(f.cfg().acceptedProviderRisk,['claude','codex']);
+ assert.equal((await f.post('/api/settings/config',{key:'acceptedProviderRisk',value:['nonesuch'],revision:0})).status,400);
+ r=await f.post('/api/settings/config',{key:'acceptedProviderRisk',value:['claude'],revision:0});assert.equal(r.status,200,await r.text());assert.deepEqual(f.cfg().acceptedProviderRisk,['claude']);
 });

@@ -55,6 +55,7 @@ export const CATALOG=[
  // safety
  E('sandboxMode','safety','Ajan dosya koruması','Ajanın görebildiği ve yazabildiği alanı belirler.','Panel bu korumayı yalnızca güçlendirebilir.','file','enum:SANDBOX_MODE','sandboxMode: off | enforce-readonly | enforce-agents'),
  E('sandboxReadOnlyPaths','safety','Salt okunur yollar','Ajanın değiştiremeyeceği ek yollar.','Ek yolları gerektiğinde kaldırabilirsiniz.','file','list','sandboxReadOnlyPaths'),
+ E('acceptedProviderRisk','safety','Kabul edilen sağlayıcı riski','Doğrulanmamış sağlayıcı politikasının kalan riskini sahibi olarak sağlayıcı bazında kabul ettiğiniz liste.','Panel yalnızca bir sağlayıcıyı listeden çıkarabilir; eklemek yapılandırma dosyasından yapılır. Ajan koruması “Tüm ajanlar” olmadan etkisizdir.','file','list','acceptedProviderRisk: ["claude","codex","antigravity"]'),
  E('sandboxBwrapPath','safety','Sandbox programı','Yalıtım için kullanılacak programın sistem yolu.','Mutlak yol olarak doğrulanır.','file','text','sandboxBwrapPath'),
  E('processContainment','safety','Süreç kapatma güvenliği','Durdurulan çağrının alt süreçlerini de doğrulanmış biçimde kapatır.','Panel bu korumayı yalnızca güçlendirebilir.','file','enum:CONTAINMENT_MODE','processContainment: off | pidns | pidns-required'),
  E('processStopGraceMs','safety','Süreç kapatma beklemesi','Zorla kapatmadan önce ajanın normal çıkışı için beklenecek süre.','Süreç ağacı sınırları değişmez.','file','ms','processStopGraceMs'),
