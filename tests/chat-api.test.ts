@@ -16,7 +16,7 @@ async function setup(t:any){
  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
  return {api,store,root,dir};
 }
-async function call(api:any,method:string,path:string,body?:unknown){const u=new URL(path,'http://local');try{return await api(method,u.pathname,u,async()=>body);}catch(e:any){return {status:e.status??500,body:{error:e.message}};}}
+async function call(api:any,method:string,path:string,body?:unknown){const u=new URL(path,'http://local');try{return await api(method,u.pathname,u,async()=>body);}catch(e:any){return {status:e.status??500,body:{error:e.message,code:e.code}};}}
 const requireMode=(path:string)=>statSync(path).mode;
 
 test('conversation API validates project roots, persists messages idempotently and supports search/pages',async t=>{
@@ -209,4 +209,50 @@ test('chat revert requires an explicit click, same-conversation completed task, 
  assert.ok('actionId'in foreignAction);
  assert.equal((await call(api,'POST',`/api/chat/actions/${foreignAction.actionId}/revert`,{expectStatus:'needs_confirmation',expectCommit:'abc',expectHead:'abc'})).status,409);
  assert.equal(called,1,'a task linked only from another conversation is never passed to revert');
+});
+
+test('a message sent with the model the person saw is refused when that selection was never saved (no silent send on the old model)',async t=>{
+ const {api,store}=await setup(t),chat=new ChatStore(store.db);
+ const old={provider:'claude',model:'sonnet',effort:null},wanted={provider:'codex',model:'gpt-test',effort:'low'};
+ const conversation=chat.createConversation({modelPref:old});
+ const id='aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
+ // The picker showed Codex but the save did not reach the server (rejected revision, lost request): the conversation still holds Claude.
+ const refused=await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'hello',turnId:id,expectedModel:wanted});
+ assert.equal(refused.status,409);assert.equal((refused.body as any).code,'model_not_saved');
+ assert.equal((store.db.prepare('SELECT COUNT(*) n FROM chat_turns').get() as any).n,0,'no turn, so nothing can be claimed with the old model');
+ assert.equal((store.db.prepare('SELECT COUNT(*) n FROM messages').get() as any).n,0,'the refused message is not stored half-way');
+ // Saved with the current revision, the very same send is accepted and the claimed turn runs on the chosen model.
+ const saved=await call(api,'POST',`/api/conversations/${conversation.id}`,{modelPref:wanted,revision:chat.conversation(conversation.id)!.updated_at});assert.equal(saved.status,200);
+ const accepted=await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'hello',turnId:id,expectedModel:wanted});assert.equal(accepted.status,202);
+ const claimed=chat.claimNext('worker',Date.now()+10_000)!;assert.deepEqual(claimed.model_pref,wanted);
+});
+
+test('the model race: a stale revision, an overwritten selection and an automatic choice are all compared atomically with the send',async t=>{
+ const {api,store}=await setup(t),chat=new ChatStore(store.db);
+ const claude={provider:'claude',model:'sonnet',effort:null},codex={provider:'codex',model:'gpt-test',effort:'low'};
+ const conversation=chat.createConversation({modelPref:claude});
+ // 1. the reply arrives (revision moves) while the person picks Codex: the save with the old revision is rejected, nothing changes.
+ const stale=chat.conversation(conversation.id)!.updated_at;chat.setProviderSession(conversation.id,null,5000);
+ assert.equal((await call(api,'POST',`/api/conversations/${conversation.id}`,{modelPref:codex,revision:stale})).status,409);
+ assert.deepEqual(JSON.parse(chat.conversation(conversation.id)!.model_pref!),claude);
+ // 2. the send that still believes Codex is selected must not slip through while the rejected save is being retried.
+ assert.equal((await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'one',expectedModel:codex})).status,409);
+ // 3. retried with the current revision, then sent: accepted.
+ assert.equal((await call(api,'POST',`/api/conversations/${conversation.id}`,{modelPref:codex,revision:chat.conversation(conversation.id)!.updated_at})).status,200);
+ assert.equal((await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'two',expectedModel:codex})).status,202);
+ // 4. another tab changes the model back before this tab sends again: this tab's send is refused, not rerouted.
+ chat.updateConversation(conversation.id,{modelPref:claude},6000);
+ assert.equal((await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'three',expectedModel:codex})).status,409);
+ // 5. automatic means "no saved model": a send that still shows a model is refused, one that shows automatic is accepted.
+ chat.updateConversation(conversation.id,{modelPref:null},7000);
+ assert.equal((await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'four',expectedModel:codex})).status,409);
+ assert.equal((await call(api,'POST',`/api/conversations/${conversation.id}/messages`,{content:'five',expectedModel:null})).status,202);
+ // 6. the chat default counts as the effective model when nothing is saved.
+ chat.savePreferences({defaultModel:codex} as any,chat.preferences().revision);
+ const fresh=chat.createConversation({});
+ assert.equal((await call(api,'POST',`/api/conversations/${fresh.id}/messages`,{content:'six',expectedModel:codex})).status,202);
+ // 7. a request without expectedModel (older clients, scripts) behaves as before; malformed values are rejected.
+ const other=chat.createConversation({modelPref:claude});
+ assert.equal((await call(api,'POST',`/api/conversations/${other.id}/messages`,{content:'seven'})).status,202);
+ assert.equal((await call(api,'POST',`/api/conversations/${other.id}/messages`,{content:'eight',expectedModel:{provider:'x',model:'y'}})).status,400);
 });

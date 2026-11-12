@@ -15,10 +15,11 @@ const strict=(v:Record<string,any>,allowed:string[])=>Object.keys(v).every(k=>al
 export function createChatApi(deps:{store:Store;dataDir?:string;attachmentMaxBytes?:()=>number;now?:()=>number;modelEnabled?:(model:ChatModel)=>boolean;modelEffortSupported?:(model:ChatModel)=>boolean;sandboxReady?:()=>boolean;workerReady?:()=>boolean;revertTask?:(taskId:string,expect:{expectCommit:unknown;expectHead:unknown})=>Promise<unknown>}){
  const data=new ChatStore(deps.store.db),now=deps.now??Date.now;
  const attachments=deps.dataDir?new ChatAttachments(deps.store.db,deps.dataDir):null;
- const checkModel=(value:any):ChatModel|null=>{
+ const checkModel=(value:any,shapeOnly=false):ChatModel|null=>{
   if(value===null)return null;
   if(!object(value)||!strict(value,['provider','model','effort'])||typeof value.provider!=='string'||!['claude','codex','antigravity'].includes(value.provider)||typeof value.model!=='string'||!value.model||value.model.length>160||(value.effort!==undefined&&value.effort!==null&&(typeof value.effort!=='string'||!['low','medium','high','xhigh','max'].includes(value.effort))))throw new ControlError('Sohbet modeli geçersiz.',400);
   const model={provider:value.provider,model:value.model,effort:value.effort??null};
+  if(shapeOnly)return model;
   if(!deps.modelEnabled?.(model))throw new ControlError('Bu model kapalı veya desteklenmiyor.',409,'model_unavailable');
   if(model.effort!==null&&!deps.modelEffortSupported?.(model))throw new ControlError('Bu model seçilen çaba düzeyini desteklemiyor.',409,'model_effort_unavailable');
   return model;
@@ -109,11 +110,13 @@ export function createChatApi(deps:{store:Store;dataDir?:string;attachmentMaxByt
   }
   const messageMatch=/^\/api\/conversations\/([^/]+)\/messages$/.exec(path);
   if(method==='POST'&&messageMatch){const id=decodeId(messageMatch[1]!),b=await readBody();
-   if(!object(b)||!strict(b,['content','turnId','attachmentIds','unverifiedImageModel'])||typeof b.content!=='string'||b.content.trim().length<1||b.content.length>20_000)throw new ControlError('Mesaj 1–20.000 karakter olmalıdır.',400);
+   if(!object(b)||!strict(b,['content','turnId','attachmentIds','unverifiedImageModel','expectedModel'])||typeof b.content!=='string'||b.content.trim().length<1||b.content.length>20_000)throw new ControlError('Mesaj 1–20.000 karakter olmalıdır.',400);
    const unverifiedImageModel=b.unverifiedImageModel===undefined?null:checkModel(b.unverifiedImageModel);if(b.unverifiedImageModel!==undefined&&!unverifiedImageModel)throw new ControlError('Görsel model onayı geçersiz.',400);
    if(b.attachmentIds!==undefined&&(!Array.isArray(b.attachmentIds)||b.attachmentIds.length>10||b.attachmentIds.some((x:any)=>typeof x!=='string'||!ID.test(x))))throw new ControlError('Dosya ekleri geçersiz; en fazla 10 dosya eklenebilir.',400);
    if(b.turnId!==undefined&&!ID.test(b.turnId))throw new ControlError('Mesaj kimliği geçersiz.',400);
-   let result:any;try{result=data.sendMessage(id,b.content.trim(),now(),b.turnId,b.attachmentIds??[],unverifiedImageModel);}catch{throw new ControlError('Dosya eki başka bir mesaja bağlı veya artık kullanılamıyor.',409,'attachment_conflict');}if(!result)throw new ControlError('Sohbet bulunamadı.',404);if(result.attachmentConflict)throw new ControlError('Dosya ekleri geçersiz veya tekrarlı.',400);if('conflict'in result)throw new ControlError('Bu mesaj kimliği başka bir sohbette kullanılmış.',409,'idempotency_conflict');return {status:result.duplicate?200:202,body:result};
+   // The model the composer showed when the person pressed send; the server refuses to pick one for them when the saved choice differs.
+   const expectedModel=b.expectedModel===undefined?undefined:b.expectedModel===null?null:checkModel(b.expectedModel,true);
+   let result:any;try{result=data.sendMessage(id,b.content.trim(),now(),b.turnId,b.attachmentIds??[],unverifiedImageModel,expectedModel);}catch{throw new ControlError('Dosya eki başka bir mesaja bağlı veya artık kullanılamıyor.',409,'attachment_conflict');}if(!result)throw new ControlError('Sohbet bulunamadı.',404);if('modelConflict'in result)throw new ControlError('Seçtiğiniz model henüz kaydedilmedi veya başka bir ekranda değişti; mesaj eski modelle gönderilmesin diye gönderilmedi. Modeli yeniden seçip tekrar gönderin.',409,'model_not_saved');if(result.attachmentConflict)throw new ControlError('Dosya ekleri geçersiz veya tekrarlı.',400);if('conflict'in result)throw new ControlError('Bu mesaj kimliği başka bir sohbette kullanılmış.',409,'idempotency_conflict');return {status:result.duplicate?200:202,body:result};
   }
   return undefined;
  };

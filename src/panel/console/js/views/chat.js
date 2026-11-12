@@ -135,17 +135,19 @@ export default {
    if(!content){if(status){status.textContent='Göndermek için bir mesaj yazın.';status.dataset.error='1';}input?.focus();return;}
    el.disabled=true;
    try{
-    if(pendingModelSave&&(await pendingModelSave)===false){toast('Model değişikliği kaydedilemedi; mesaj eski modelle gönderilmesin diye bekletildi. Modeli yeniden seçip tekrar deneyin.',{tone:'warn'});el.disabled=false;return;}
+    if(!(await settleModelSave(ctx))){toast('Model seçimi kaydedilemedi; mesaj eski modelle gönderilmesin diye gönderilmedi. Modeli yeniden seçip tekrar deneyin. Metniniz korunuyor.',{tone:'warn'});el.disabled=false;return;}
     const createdHere=!ctx.route.id&&!form._conversationId;
     const id=ctx.route.id||await ensureConversation(form);
     const hasImage=(form._chatAttachments||[]).some(a=>a.kind==='image'),model=form._chatSelectedModel;
-    await post('/api/conversations/'+escPath(id)+'/messages',{content,attachmentIds:(form._chatAttachments||[]).map(a=>a.id),...(form._imageContinue===true&&hasImage&&model?{unverifiedImageModel:{provider:model.provider,model:model.model,effort:model.effort??null}}:{})});
+    // The model the person sees selected travels with the message: the server refuses it when the saved choice differs instead of picking one.
+    const expectedModel=ctx.route.id?(model?{provider:model.provider,model:model.model,effort:model.effort??null}:null):(()=>{const picked=parseModel(form.querySelector('[data-bind="new-model"]')?.value||'auto');return picked?{provider:picked.provider,model:picked.model,effort:picked.effort??null}:null;})();
+    await post('/api/conversations/'+escPath(id)+'/messages',{content,expectedModel,attachmentIds:(form._chatAttachments||[]).map(a=>a.id),...(form._imageContinue===true&&hasImage&&model?{unverifiedImageModel:{provider:model.provider,model:model.model,effort:model.effort??null}}:{})});
     if(input)input.value='';saveDraft(ctx.route.id||'new','');form._chatAttachments=[];form._imageContinue=false;form._conversationId=null;if(status&&!status.dataset.error)status.textContent='';
     if(!ctx.route.id)location.hash='#/chat/'+encodeURIComponent(id);else ctx.refresh();
    }catch(e){
     // A first message that fails (missing project folder, unavailable model) must not leave an empty "Yeni sohbet" behind or keep the project picker locked: the person has to be able to fix the choice and send again.
     if(createdHere&&form?._conversationId&&!(form._chatAttachments||[]).length){const orphan=form._conversationId;form._conversationId=null;try{await post('/api/conversations/'+escPath(orphan)+'/delete',{});}catch{/* the empty chat stays in the list; nothing else to do */}const picker=form.querySelector('[data-bind="new-project"]');if(picker){picker.disabled=false;picker.title='';}const trigger=form.querySelector('.project-picker-trigger');if(trigger)trigger.disabled=false;}
-    toast(e.message||'Mesaj gönderilemedi; metniniz korunuyor.',{tone:'bad'});el.disabled=false;}
+    toast(e.message||'Mesaj gönderilemedi; metniniz korunuyor.',{tone:'bad'});el.disabled=false;if(e.code==='model_not_saved')ctx.refresh();}
   },
   'start-task-from-chat'(arg){const hint=taskHints.get(String(arg));if(!hint){toast('İstek metni bulunamadı; Görevler sayfasından başlatın.',{tone:'warn'});return;}openNewTask({cwd:hint.cwd,prompt:hint.prompt});},
   async 'load-more-chats'(arg,el,ctx){const last=ctx.model?.list?.ok?[...ctx.model.list.data.items,...moreChats.items].at(-1):null;if(!last)return;el.disabled=true;try{const q=ctx.route.query.q||'',archived=ctx.route.query.archived==='1';const r=await get('/api/conversations'+qs({q,limit:60,archived:archived?'1':null,before:last.updated_at}));moreChats.items=[...moreChats.items,...(r.items||[])];if((r.items||[]).length<60)moreChats.done=true;ctx.refresh();}catch(e){toast(e.message||'Sohbetler yüklenemedi.',{tone:'bad'});el.disabled=false;}},
@@ -220,10 +222,10 @@ function effortName(e){return ({low:'düşük',medium:'orta',high:'yüksek',xhig
 function parseModelPref(value){try{return typeof value==='string'?JSON.parse(value):value;}catch{return null;}}
 
 /** Compact model picker. "Otomatik" is the default; models are grouped by provider so the list stays scannable. */
-function modelSelect(models,value,name,revision=null){
+function modelSelect(models,value,name,revision=null,unsaved=false){
  const groups=new Map();for(const m of models){const list=groups.get(m.provider)||[];list.push(m);groups.set(m.provider,list);}
  const optionsFor=m=>(m.effortOptions?.length?m.effortOptions:[null]).map(e=>{const option={provider:m.provider,model:m.model,effort:e};return h('option',{value:modelKey(option),selected:modelKey(value)===modelKey(option),title:m.refused?`Sağlayıcı bu modeli reddetti: ${m.refused}`:(m.label||null),disabled:m.refused?true:null},m.refused?`${modelLabel(m.model,e)} — sağlayıcı reddetti`:modelLabel(m.model,e));});
- return h('select',{class:'input model-select','data-bind':name,'data-user-state':name==='new-model'?'':null,'data-revision':revision==null?null:String(revision),'data-saved-value':modelKey(value),'aria-label':'Model','title':'Yanıtı hangi modelin vereceği. Otomatik seçim uygun modeli kendisi seçer.'},
+ return h('select',{class:'input model-select','data-bind':name,'data-user-state':name==='new-model'?'':null,'data-revision':revision==null?null:String(revision),'data-saved-value':modelKey(value),'data-unsaved':unsaved?'1':null,'aria-label':'Model','title':unsaved?'Bu model seçimi henüz kaydedilmedi; mesaj gönderilirken yeniden denenecek.':'Yanıtı hangi modelin vereceği. Otomatik seçim uygun modeli kendisi seçer.'},
   h('option',{value:'auto',selected:!value},'Model: Otomatik'),[...groups].map(([provider,list])=>h('optgroup',{label:providerName(provider)},list.flatMap(optionsFor))));
 }
 function rememberProjectChoice(root){
@@ -256,10 +258,15 @@ function notice(m){
  return null;
 }
 async function ensureConversation(form){
- if(form._conversationId)return form._conversationId;
+ if(form._conversationId){
+  // Files were attached first, so the conversation already exists: a model picked since then must be saved on it too, or the message would run on the model chosen earlier.
+  const picked=parseModel(form.querySelector('[data-bind="new-model"]')?.value||'auto'),key=picked?modelKey(picked):null;
+  if(key!==(form._conversationModelKey??null)){const fresh=await get('/api/conversations/'+escPath(form._conversationId));await post('/api/conversations/'+escPath(form._conversationId),{modelPref:picked,revision:Number(fresh?.conversation?.updated_at)});form._conversationModelKey=key;rememberChoice({model:key});}
+  return form._conversationId;
+ }
  const root=form.querySelector('[data-bind="new-project"]')?.value||null,model=parseModel(form.querySelector('[data-bind="new-model"]')?.value||'auto');
  const r=await post('/api/conversations',{...(root?{projectRoot:root}:{}),modelPref:model});
- form._conversationId=r.conversation.id;if(root)rememberProjectChoice(root);rememberChoice({model:model?modelKey(model):null});
+ form._conversationId=r.conversation.id;form._conversationModelKey=model?modelKey(model):null;if(root)rememberProjectChoice(root);rememberChoice({model:model?modelKey(model):null});
  const project=form.querySelector('[data-bind="new-project"]');if(project){project.disabled=true;project.title='Dosya eklendiği için proje sabitlendi; başka bir proje için yeni sohbet açın.';}const trigger=form.querySelector('.project-picker-trigger');if(trigger)trigger.disabled=true;
  return form._conversationId;
 }
@@ -277,24 +284,38 @@ function renderWelcome({m,projects,available,ctx,maxAttachmentBytes}){
    controls:[projectSelect(projects,'new-project',project),modelSelect(available,model||null,'new-model')]}),
   !projects.length?h('p',{class:'faint chat-welcome-hint'},'Henüz proje eklemediniz. Projesiz sohbetle başlayabilir ya da ',h('a',{href:'#/projects'},'bir proje ekleyebilirsiniz'),'.'):null);
 }
-// A message sent right after a model change must use the NEW model: send-chat waits for this promise.
-let pendingModelSave=null;
-function saveConversationModel(value,el,ctx){return pendingModelSave=doSaveConversationModel(value,el,ctx).finally(()=>{pendingModelSave=null;});}
+// A message sent right after a model change must use the NEW model. Saves run one at a time (the newest selection is saved last and wins), a rejected save keeps the person's choice on screen as "not saved" instead of silently reverting to the old model, and the send waits for / retries it — it never goes out with the old model. The server enforces the same rule (`expectedModel`).
+let modelSaveChain=Promise.resolve(true);
+let unsavedModel=null;// {conversationId,value,el} — the selection the server does not have yet
+function saveConversationModel(value,el,ctx){modelSaveChain=modelSaveChain.then(()=>doSaveConversationModel(value,el,ctx),()=>doSaveConversationModel(value,el,ctx));return modelSaveChain;}
+/** Resolves true when the model shown in the picker is the one saved on the server. */
+async function settleModelSave(ctx){
+ await modelSaveChain.catch(()=>false);
+ if(unsavedModel&&unsavedModel.conversationId===ctx.route.id){const u=unsavedModel;return await saveConversationModel(u.value,u.el,ctx);}
+ return true;
+}
 async function doSaveConversationModel(value,el,ctx){
  if(!ctx.route.id)return true;let model;try{model=parseModel(value);}catch{return true;}
- const form=document.querySelector('[data-chat-composer]'),previous=form?._chatSelectedModel??null,previousSelectValue=el.dataset.savedValue??'auto';
- updateChatComposerModel(form,model);let revision=Number(el.dataset.revision);el.disabled=true;
- const save=()=>post('/api/conversations/'+escPath(ctx.route.id),{modelPref:model,revision});
+ const conversationId=ctx.route.id,form=document.querySelector('[data-chat-composer]');
+ updateChatComposerModel(form,model);el.disabled=true;
+ const save=revision=>post('/api/conversations/'+escPath(conversationId),{modelPref:model,revision});
  try{
-  let saved;
-  try{saved=await save();}
-  catch(e){
-   // The conversation moved on since the picker was drawn (a reply arrived a moment ago): that is not "another screen", take the current revision and save once more.
-   if(e.status!==409)throw e;const fresh=await get('/api/conversations/'+escPath(ctx.route.id));revision=Number(fresh?.conversation?.updated_at);if(!Number.isSafeInteger(revision))throw e;saved=await save();
+  let revision=Number(el.dataset.revision),saved=null,lastError=null;
+  // The conversation moves on while the picker is open (a reply arrives, a summary or session is stored): that is not "another screen". Take the current revision and save again, a few times.
+  for(let attempt=0;attempt<4&&!saved;attempt++){
+   try{saved=await save(revision);}
+   catch(e){lastError=e;if(e.status!==409)throw e;const fresh=await get('/api/conversations/'+escPath(conversationId));revision=Number(fresh?.conversation?.updated_at);if(!Number.isSafeInteger(revision))throw e;}
   }
-  if(Number.isSafeInteger(saved?.conversation?.updated_at))el.dataset.revision=String(saved.conversation.updated_at);el.dataset.savedValue=el.value;el.disabled=false;rememberChoice({model:model?modelKey(model):null});return true;
+  if(!saved)throw lastError;
+  if(Number.isSafeInteger(saved?.conversation?.updated_at))el.dataset.revision=String(saved.conversation.updated_at);el.dataset.savedValue=el.value;delete el.dataset.unsaved;el.title='Yanıtı hangi modelin vereceği. Otomatik seçim uygun modeli kendisi seçer.';el.disabled=false;
+  if(unsavedModel?.conversationId===conversationId)unsavedModel=null;
+  rememberChoice({model:model?modelKey(model):null});return true;
  }
- catch(e){updateChatComposerModel(form,previous);el.value=previousSelectValue;toast(e.status===409?'Sohbet başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Model tercihi kaydedilemedi.',{tone:'bad'});el.disabled=false;return false;}
+ catch(e){
+  // Keep what the person chose, mark it unsaved; the message is not sent until it is saved (the send retries the save first).
+  unsavedModel={conversationId,value,el};el.dataset.unsaved='1';el.title='Bu model seçimi henüz kaydedilmedi; mesaj gönderilirken yeniden denenecek.';el.disabled=false;
+  toast(e.status===409?'Model seçimi kaydedilemedi: sohbet başka bir ekranda değişti. Mesaj gönderirken yeniden denenecek.':e.message||'Model tercihi kaydedilemedi.',{tone:'bad'});return false;
+ }
 }
 function renameDialog(conv,ctx){
  const input=h('input',{type:'text',class:'input',maxlength:120,value:conv.title||'Yeni sohbet','aria-label':'Sohbet başlığı','data-autofocus':'1'});
@@ -340,7 +361,9 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
  const canRetry=latest&&['FAILED','INTERRUPTED'].includes(latest.status);
  const otherModelAvailable=canRetry&&available.some(x=>x.provider!==latest.provider||x.model!==latest.model);
  const actions=canRetry?h('div',{class:'chat-retry-actions'},h('button',{class:'btn sm',type:'button','data-act':'retry-chat','data-arg':latest.id,'data-status':latest.status},'Yeniden dene'),otherModelAvailable?h('button',{class:'btn sm','data-act':'retry-chat','data-arg':latest.id,'data-other-model':'true','data-status':latest.status,'data-provider':latest.provider,'data-model':latest.model},'Başka modelle'):null):null;
- const selectedModel=conv.model_pref?parseModelPref(conv.model_pref):(m.prefs?.ok?m.prefs.data?.values?.defaultModel:null)||null;
+ // A selection the server rejected stays visible (marked unsaved) until it is saved or changed again.
+ const intended=unsavedModel&&unsavedModel.conversationId===conv.id?(()=>{try{return {model:parseModel(unsavedModel.value)};}catch{return null;}})():null;
+ const selectedModel=intended?intended.model:conv.model_pref?parseModelPref(conv.model_pref):(m.prefs?.ok?m.prefs.data?.values?.defaultModel:null)||null;
  return h('div',{class:'chat-thread'},
   h('header',{class:'chat-thread-head'},
    h('a',{class:'chat-back mobile-only',href:'#/chat','aria-label':'Sohbet listesine dön'},icon('chevron')),
@@ -349,7 +372,7 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
   notice(m),
   h('div',{class:'chat-messages',role:'log','aria-label':'Sohbet mesajları','aria-live':'polite'},h('div',{class:'chat-flow'},nextBefore?h('div',{class:'chat-older',role:'note'},h('span',{class:'faint'},'Bu sohbetin daha eski mesajları var. '),btn('Önceki mesajları göster',{act:'load-older-messages',arg:String(nextBefore),cls:'sm'})):null,messagesView,status,actions)),
   composer({disabled:!ctx.route.id,conversationId:ctx.route.id,projectRoot:conv.project_root,selectedModel,models:available,maxAttachmentBytes,activeTurn:active||null,
-   controls:[modelSelect(available,conv.model_pref?parseModelPref(conv.model_pref):null,'thread-model',conv.updated_at)]}));
+   controls:[modelSelect(available,intended?intended.model:conv.model_pref?parseModelPref(conv.model_pref):null,'thread-model',conv.updated_at,!!intended)]}));
 }
 function failureText(code){return ({sandbox_required:'Korumalı alan kapalı olduğu için yanıt güvenli biçimde başlatılmadı.',security_refused:'Güvenlik denetimi sağlayıcı çağrısını başlatmadı.',attachment_integrity:'Bir ek doğrulanamadı. Eki kaldırıp yeniden yükleyin.',quota:'Kota şu anda uygun değil.',auth_required:'Sağlayıcı oturumu veya aboneliği gerekiyor.',worker_shutdown:'Servis kapandı; bu yanıt yeniden başlatılmadı.'})[code]||'Yanıt tamamlanamadı. Mesajınız ve sohbet geçmişiniz korundu.';}
 

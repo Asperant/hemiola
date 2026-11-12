@@ -39,9 +39,15 @@ export class ChatStore{
   const ids=messages.map(m=>Number(m.id));const attachmentRows=ids.length?this.db.prepare(`SELECT id,conversation_id,message_id,name,mime,bytes,kind,secret_flag FROM attachments WHERE conversation_id=? AND delete_pending=0 AND message_id IN (${ids.map(()=>'?').join(',')})`).all(id,...ids) as any[]:[];const byMessage=new Map<number,any[]>();for(const a of attachmentRows){const list=byMessage.get(Number(a.message_id))??[];list.push(a);byMessage.set(Number(a.message_id),list);}
   return {conversation,messages:messages.map(m=>({...m,meta:json(m.meta),attachments:byMessage.get(Number(m.id))??[]})),nextBefore:messages.length===pageSize?messages[0]?.id??null:null,turns,actions:actions.map(a=>({...a,payload:json(a.payload)}))};
  }
- sendMessage(conversationId:string,content:string,now=Date.now(),id=randomUUID(),attachmentIds:string[]=[],unverifiedImageModel:ChatModel|null=null){
+ /** The model a turn would run on if it were claimed right now: the conversation's saved choice, else the chat default. */
+ effectiveModel(conversation:Pick<Conversation,'model_pref'>):ChatModel|null{const saved=json(conversation.model_pref),fallback=(this.preferences().values as any).defaultModel;const m=saved??fallback??null;return m&&typeof m.provider==='string'&&typeof m.model==='string'?{provider:m.provider,model:m.model,effort:m.effort??null}:null;}
+ /**
+  * `expectedModel` is the model the person SAW selected when they pressed send (null = automatic). A turn always runs on the model saved on the conversation when it is claimed, so a selection that was not saved yet (or was overwritten) would otherwise be sent silently with the old model. The comparison and the insert happen in one transaction: a mismatch refuses the message instead of choosing a model for the person.
+  */
+ sendMessage(conversationId:string,content:string,now=Date.now(),id=randomUUID(),attachmentIds:string[]=[],unverifiedImageModel:ChatModel|null=null,expectedModel?:ChatModel|null){
   return this.db.transaction(()=>{
    const conversation=this.conversation(conversationId);if(!conversation)return null;
+   if(expectedModel!==undefined){const saved=this.effectiveModel(conversation);const same=expectedModel===null?saved===null:saved!==null&&saved.provider===expectedModel.provider&&saved.model===expectedModel.model&&(saved.effort??null)===(expectedModel.effort??null);if(!same)return {modelConflict:true,saved};}
    if(attachmentIds.length>10||new Set(attachmentIds).size!==attachmentIds.length)return {attachmentConflict:true};
    const prior=this.db.prepare('SELECT id,conversation_id,user_message_id,status FROM chat_turns WHERE id=?').get(id) as any;
    if(prior)return prior.conversation_id===conversationId?{turnId:id,messageId:prior.user_message_id,status:prior.status,duplicate:true}:{conflict:true};

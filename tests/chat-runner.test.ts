@@ -238,3 +238,26 @@ test('when the selected provider cannot serve the call (login invalid) the fallb
  const reply=await f.coordinator.invokeChat({conversationId:f.conversation.id,turnId:f.turn.turnId!,cwd:f.cwd,prompt:'hello',pref:{provider:'codex',model:'supported',effort:'low'}});
  assert.equal(reply.routed.provider,'claude');assert.equal(reply.automaticFallback,true);assert.equal(reply.fallbackKind,'unavailable');assert.match(String(reply.fallbackReason),/yeniden giriş yapın/);
 });
+
+test('a chosen model is honoured, and an explained fallback is told apart from a wrong model',async t=>{
+ // chosen model available: the call is made with exactly that model and the reply records it as requested
+ const invocations:Invocation[]=[];const executor:Executor=async input=>{invocations.push(input);return {text:'ok'};};
+ const f=rig(t,{executor,extraCaps:[{provider:'claude',available:true,version:'test',fullAccess:true,health:'healthy',efforts:['low'],models:['sonnet']} as any]});
+ f.chat.updateConversation(f.conversation.id,{modelPref:{provider:'codex',model:'supported',effort:'low'}});await f.coordinator.refreshQuota();
+ const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');}finally{await runner.stop();}
+ assert.equal(invocations.length,1);assert.equal(invocations[0]!.provider,'codex');assert.equal(invocations[0]!.model,'supported');
+ const meta=f.chat.detail(f.conversation.id)!.messages.at(-1)!.meta;assert.equal(meta.modelOutcome,'as_requested');assert.deepEqual(meta.requestedModel,{provider:'codex',model:'supported',effort:'low'});assert.equal(meta.automaticFallback,false);
+ assert.equal(f.store.events(`chat:${f.conversation.id}`).some((e:any)=>e.type==='chat_model_mismatch'),false);
+});
+
+test('when the chosen model is disabled the reply comes from another model WITH an explanation and is classified as an explained fallback',async t=>{
+ const invocations:Invocation[]=[];const executor:Executor=async input=>{invocations.push(input);return {text:'fallback answer'};};
+ const f=rig(t,{executor,disabled:true,extraCaps:[{provider:'claude',available:true,version:'test',fullAccess:true,health:'healthy',efforts:['low'],models:['sonnet']} as any]});
+ f.chat.updateConversation(f.conversation.id,{modelPref:{provider:'codex',model:'supported',effort:'low'}});await f.coordinator.refreshQuota();
+ const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');}finally{await runner.stop();}
+ const message=f.chat.detail(f.conversation.id)!.messages.at(-1)!;assert.equal(message.meta.modelOutcome,'explained_fallback');assert.equal(message.meta.automaticFallback,true);
+ assert.match(message.content,/Seçtiğiniz codex/,'the person is told which model was chosen and why another answered');
+ assert.equal(f.store.events(`chat:${f.conversation.id}`).some((e:any)=>e.type==='chat_model_mismatch'),false,'an explained fallback is not a mismatch');
+});

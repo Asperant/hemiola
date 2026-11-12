@@ -1049,6 +1049,37 @@ test('switching the model right after a reply is saved (stale revision retried) 
  assert.equal(JSON.parse(await page.$eval('select.model-select',(e:any)=>e.value)).provider,'codex','the picker keeps the new model');
 });
 
+test('a model choice the server did not save is never sent on the old model: it stays visible as unsaved, the send retries the save, and only then goes out',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Kaydedilmeyen model',modelPref:{provider:'claude',model:'sonnet',effort:null}} as any);
+ const codex={provider:'codex',model:'gpt-6.1-sol',effort:'low'};
+ await go(page,f.base,'#/chat/'+c.id);let reject=true;
+ // every model save is rejected (a revision that keeps moving): the old model must not come back as if nothing happened
+ await page.route(new RegExp('/api/conversations/'+c.id+'$'),(r:any)=>{if(r.request().method()!=='POST'||!reject)return r.continue();return r.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'revision',code:'conversation_conflict'})});});
+ await page.selectOption('select.model-select',JSON.stringify(codex));
+ await page.waitForFunction(()=>{const s=document.querySelector('select.model-select') as HTMLSelectElement;return !s.disabled&&s.dataset.unsaved==='1';},null,{timeout:10000});
+ assert.equal(JSON.parse(await page.$eval('select.model-select',(e:any)=>e.value)).provider,'codex','the person\'s choice stays on screen, marked unsaved');
+ await page.fill('.chat-input','Merhaba, bu mesaj eski modelle gitmemeli');await page.click('button[data-act="send-chat"]');
+ await page.waitForFunction(()=>/eski modelle gönderilmesin/.test(document.body.innerText),null,{timeout:10000});
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM chat_turns WHERE conversation_id=?').get(c.id) as any).n,0,'nothing was sent while the selection was unsaved');
+ assert.equal(await page.inputValue('.chat-input'),'Merhaba, bu mesaj eski modelle gitmemeli','the text is kept');
+ // the server accepts saves again: sending retries the save first, then the turn is created on the chosen model
+ reject=false;await page.click('button[data-act="send-chat"]');
+ await page.waitForFunction(()=>document.querySelectorAll('.chat-message').length>=1,null,{timeout:10000});
+ const saved=JSON.parse((f.store.db.prepare('SELECT model_pref FROM conversations WHERE id=?').get(c.id) as any).model_pref);assert.equal(saved.provider,'codex');
+ const claimed=chat.claimNext('browser-test',Date.now()+60_000)!;assert.equal(claimed.model_pref.provider,'codex','the turn is claimed on the model the person chose');
+});
+
+test('picking a model right after a reply, with the revision moving on every attempt, still lands before the message',{skip:SKIP},async t=>{
+ const {page,f}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Hareketli revizyon',modelPref:{provider:'claude',model:'sonnet',effort:null}} as any);
+ await go(page,f.base,'#/chat/'+c.id);let posts=0;
+ // the conversation is touched (reply, session write, summary) between reading the revision and saving it, twice in a row
+ await page.route(new RegExp('/api/conversations/'+c.id+'$'),(r:any)=>{if(r.request().method()!=='POST')return r.continue();posts++;if(posts<=2){chat.setProviderSession(c.id,null,Date.now()+posts);return r.continue();}return r.continue();});
+ await page.selectOption('select.model-select',JSON.stringify({provider:'codex',model:'gpt-6.1-sol',effort:'low'}));
+ await page.fill('.chat-input','hemen gönder');await page.waitForTimeout(900);await page.click('button[data-act="send-chat"]');
+ await page.waitForFunction(()=>document.querySelectorAll('.chat-message').length>=1,null,{timeout:15000});
+ const claimed=chat.claimNext('browser-test',Date.now()+60_000)!;assert.equal(claimed.model_pref.provider,'codex');assert.ok(posts>=3,'the save was retried until it matched the moving revision');
+});
+
 test('chat project picker, conversation row actions and responsive layout work with dense fixture data',{skip:SKIP,timeout:120_000},async t=>{
  const {f,page,errors}=await open(t,{tasks:['completed']},{w:1440,h:900,scheme:'light'});const chat=chatFixtureSetup(f);
  const roots=[f.cwd];for(let i=1;i<=24;i++){const root=join(f.dir,`sample-project-${String(i).padStart(2,'0')}`);mkdirSync(root,{recursive:true});f.store.addWorkspace(root,true);roots.push(root);}
