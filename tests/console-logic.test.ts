@@ -241,3 +241,10 @@ test('Markdown: a link inside bold text is still a link/code chip, headings rend
  const file=chat.parseInline('[strings.js](file:///tmp/p/strings.js)')[0];assert.equal(file.type,'code');assert.equal(file.text,'strings.js');assert.equal(file.title,'/tmp/p/strings.js');
  assert.ok(chat.parseInline('[x](javascript:alert(1))').every((t:any)=>typeof t==='string'),'unsafe URLs stay inert text');
 });
+
+test('attachment size limits are shown with the limit that is actually enforced',async()=>{
+ const F=await load('core/format.js');
+ assert.equal(F.fmtByteLimit(3000),'3 KB','a small configured limit is not rounded up to 1 MB');
+ assert.equal(F.fmtByteLimit(2_000_000),'2 MB');assert.equal(F.fmtByteLimit(1_500_000),'1,5 MB');assert.equal(F.fmtByteLimit(10_000_000),'10 MB');
+ assert.equal(F.fmtByteLimit(400),'1 KB');assert.equal(F.fmtByteLimit(0),'—');assert.equal(F.fmtByteLimit(NaN),'—');
+});

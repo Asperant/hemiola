@@ -30,3 +30,6 @@ export const modelLabel=(model,effort=null)=>{const m=/^(.+)-(low|medium|high|xh
 
 /** Which providers/models actually run a task's steps (from its nodes): "Claude · sonnet, Codex · gpt-5.6-terra"; null until a step has been assigned. */
 export const executorsOf=(nodes,providerName)=>{const seen=new Set();for(const n of Array.isArray(nodes)?nodes:[]){if(n&&n.provider&&!(n.readOnly&&seen.size))seen.add(`${providerName(n.provider)}${n.model?' · '+n.model:''}`);}return seen.size?[...seen].join(', '):null;};
+
+/** A byte limit as people read it: "3 KB", "1,5 MB", "2 MB". Rounding a small limit up to "1 MB" (as the attachment message once did) names a limit that is not the one being enforced. */
+export const fmtByteLimit=n=>{const v=Number(n);if(!Number.isFinite(v)||v<=0)return '—';if(v>=1_000_000){const mb=v/1_000_000;return (Number.isInteger(mb)?String(mb):mb.toFixed(1).replace('.',','))+' MB';}return Math.max(1,Math.round(v/1000))+' KB';};
