@@ -207,6 +207,15 @@ export class Coordinator {
   this.store.mergePayload(task.id,{baseline:git.acknowledge(baseline,changed)});// reported once: the retry that follows the user's decision is not stopped again for the same change
   return found;
  }
+ /** The project files as the task leaves them whenever a run stops; the next run tells the person's hand edits from the task's own leftovers by comparing against it (git-manager.ts adoptUserEdits). */
+ private recordIdleState(task:Task){
+  try{
+   const row=this.store.get(task.id);if(!row||['COMPLETED','CANCELLED'].includes(row.status))return;
+   const payload=JSON.parse(row.payload);if(!payload.phase||!payload.baseline||payload.baseline.version!==2)return;
+   const git=this.gitFor(task);if(!git)return;
+   this.store.mergePayload(task.id,{idleState:{at:Date.now(),paths:git.idleState(payload.baseline)}});
+  }catch{/* without a record the next run behaves as before: nothing is reclassified */}
+ }
  /** Curated project memory write. A failure here is recorded and shown, but never changes the task's real outcome and never turns a failed task into a success. */
  private rememberOutcome(task:Task,status:string,payload:any){
   try{
@@ -888,6 +897,13 @@ export class Coordinator {
    const gitPin:GitPin=payload.gitPin??capturePin(task.cwd);if(!payload.gitPin)payload={...payload,gitPin};
    if(isPinned(gitPin)){try{git=new GitManager(gitPin.top,join(this.data,'checkpoints',task.id),gitPin);this.gits.set(task.id,git);}catch{}}
    if(!payload.phase){if(git)baseline=git.snapshot();payload={...payload,phase:'planning',baseline,fingerprint:currentFingerprint};}
+   // A resumed or retried run: files the person edited by hand while the task was stopped are theirs, not the task's. They are fenced off before anything runs. The record is consumed here, so a run that dies
+   // without recording a new one can never be judged against an older one.
+   if(payload.phase&&git&&baseline&&payload.idleState&&typeof payload.idleState==='object'){
+    try{const adoption=git.adoptUserEdits(baseline,payload.idleState.paths??{});baseline=adoption.baseline;payload={...payload,baseline};if(adoption.adopted.length)this.store.event(task.id,'user_changes_protected',{count:adoption.adopted.length,paths:adoption.adopted.slice(0,20),note:'changed by hand while the task was stopped; kept out of the task commit and protected from the agents'});}
+    catch(e:any){this.store.event(task.id,'git_untrusted',{where:'resume',reason:redact(String(e?.message||e)).slice(0,200)});}
+  }
+  if('idleState'in payload)payload={...payload,idleState:undefined};
    this.store.patch(task.id,'RUNNING',payload);this.store.checkpoint(task.id,{fingerprint:currentFingerprint,phase:payload.phase,baseline});
    if(payload.phase==='planning'){
     const planned=await this.planWithRepair(task,currentFingerprint);const {plan,result}=planned;
@@ -999,7 +1015,7 @@ export class Coordinator {
     this.rememberOutcome(task,'COMPLETED',payload);
    }
   }catch(e:any){if(e instanceof Deferred)return;const current=this.store.get(task.id)!;const payload=JSON.parse(current.payload);const retries=(payload.retries||0)+1;const kind=e instanceof IncompleteWork||e instanceof TaskBlocked?'permanent':classifyError(e.message||'');if(kind==='transient'&&retries<=this.retryLimit(current)){this.store.patch(task.id,'READY',{...payload,retries,error:redact(e.message)},Date.now()+15000);this.store.event(task.id,'task_retry_scheduled',{attempt:retries,max:this.retryLimit(current),nextAt:Date.now()+15000,phase:payload.phase??null,reason:redact(String(e.message)).slice(0,200)});if(!(this.adaptive&&payload.phase==='execution'))this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:payload.phase});}else{const blocked=e instanceof TaskBlocked?e.info:undefined;const next={...payload,error:redact(e.message||String(e)),...(blocked?{blocked}:{blocked:undefined}),outcome:buildOutcome(e,redact(e.message||String(e)),this.store.nodes(task.id),Date.now())};this.store.patch(task.id,'BLOCKED',next);this.store.event(task.id,'task_outcome',{code:next.outcome.code,retrySafe:next.outcome.retrySafe,reconcilable:next.outcome.reconcilable,userInputRequired:next.outcome.userInputRequired,cleanupVerified:next.outcome.cleanupVerified,completed:next.outcome.completedNodes.length,remaining:next.outcome.remainingNodes.length,partial:next.outcome.partialNodes.length});if(blocked)this.store.event(task.id,'task_blocked',{reason:blocked.reason,provider:blocked.provider??null,node:blocked.node??null,evidence:blocked.evidence,action:blocked.action});this.rememberOutcome(task,'BLOCKED',next);}}
-  finally{try{this.recordMetrics(task);}catch{/* metrics never change the outcome of a task */}release();}
+  finally{try{this.recordMetrics(task);}catch{/* metrics never change the outcome of a task */}this.recordIdleState(task);release();}
  }
  /** One `task_metrics` event when a run ends in a terminal state (derived from the event log; see metrics.ts). */
  private recordMetrics(task:Task){
@@ -1048,7 +1064,7 @@ export class Coordinator {
   return scopes;
  }
  /** Conditions for an AUTOMATIC commit (invariant I6). Returns the reasons it must be withheld; an empty list means the commit may proceed. Only reads state. */
- recover(){const orphans=this.store.reconcileReservations(this.instance);for(const t of this.store.tasks().filter(x=>['RUNNING','RECOVERING'].includes(x.status))){try{const n=this.budgetOf(t).reconcile();if(n)this.store.event(t.id,'budget_reconciled',{released:n});}catch{/* the task is handled by the normal recovery below */}}this.guard.restore(orphans.map(o=>({id:o.id,provider:o.provider as Provider,scope:o.scope,five:o.five,weekly:o.weekly,endedAt:o.endedAt})));for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){
+ recover(){const orphans=this.store.reconcileReservations(this.instance);for(const t of this.store.tasks().filter(x=>['RUNNING','RECOVERING'].includes(x.status))){try{const n=this.budgetOf(t).reconcile();if(n)this.store.event(t.id,'budget_reconciled',{released:n});}catch{/* the task is handled by the normal recovery below */}}this.guard.restore(orphans.map(o=>({id:o.id,provider:o.provider as Provider,scope:o.scope,five:o.five,weekly:o.weekly,endedAt:o.endedAt})));for(const t of this.store.tasks().filter(x=>['RUNNING','RECOVERING'].includes(x.status)))this.recordIdleState(t);for(const task of this.store.tasks().filter(t=>['RUNNING','RECOVERING'].includes(t.status))){
    // A STOP/CANCEL requested before or during the restart is applied FIRST: nothing is resumed and no provider call can start for this task.
    const ctl=this.store.pendingControl(task.id);if(ctl){const state=ctl==='pause'?'PAUSED':'CANCELLED';this.store.patch(task.id,state,{...JSON.parse(task.payload),controlledAt:Date.now(),recovery:{appliedPendingStop:ctl,at:Date.now()}});this.store.event(task.id,'control_applied',{action:ctl,by:'recovery',state});continue;}
    // A leader-only call (planning/final) that was in flight when the worker died may already have consumed quota: it is NOT silently repeated.

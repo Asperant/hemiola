@@ -34,7 +34,7 @@ add('verification','warning','verification_failure_typed');
 add('verification','error','verification_refused');
 // recovery
 add('recovery','info','node_partial_recovered','fresh_session_required');
-add('recovery','warning','recovery_paused','node_interrupted');
+add('recovery','warning','user_changes_protected','recovery_paused','node_interrupted');
 // git / files
 add('git','info','git_diff_observed');
 add('git','warning','commit_withheld','git_untrusted');

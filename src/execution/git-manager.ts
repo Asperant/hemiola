@@ -140,6 +140,31 @@ export class GitManager {
       return commit;
     } finally { rmSync(temporaryIndex, { force: true }); }
   }
+  /**
+   * Fingerprint of every path the task currently has changed, taken when a run stops (pause, failure, block, restart). The baseline is taken once, when the task starts, so a file the person edits by hand
+   * while the task is stopped would otherwise look like the task's own work at the next run and end up in the task's commit.
+   */
+  idleState(b: Baseline): Record<string, string> {
+    const out: Record<string, string> = Object.create(null);
+    for (const p of this.changedPaths(b)) { const s = this.stateOf(p); out[p] = `${s.kind}:${s.mode}:${s.hash}`; }
+    return out;
+  }
+  /**
+   * Paths that changed (or appeared) since `idle` was recorded are the person's: nothing of the task runs while it is stopped. They join the baseline's dirty set in their CURRENT state, exactly like work that
+   * was uncommitted when the task started: they stay out of the task's commit and are protected (a copy is kept; a task that later overwrites them is stopped). A path the task had changed AND the person then
+   * edited is also adopted: the task's earlier part of that file is left uncommitted rather than risking the person's lines in the task's commit. Read-only apart from the content copies.
+   */
+  adoptUserEdits(b: Baseline, idle: Record<string, string>): { baseline: Baseline; adopted: string[] } {
+    const adopted: string[] = [];
+    const backup = { dir: this.backupDir, total: 0 };
+    const dirty: Record<string, DirtyState> = Object.assign(Object.create(null), b.dirty);
+    for (const p of this.changedPaths(b)) {
+      const s = this.stateOf(p);
+      if (idle[p] === `${s.kind}:${s.mode}:${s.hash}`) continue;
+      dirty[p] = this.stateOf(p, backup); adopted.push(p);
+    }
+    return { baseline: adopted.length ? { ...b, dirty } : b, adopted: adopted.sort() };
+  }
   /** The baseline after the user was told about `paths`: they count as dirty-at-start in their CURRENT state, so a retry is not stopped again for the same change. The copy of the original content is kept. */
   acknowledge(b: Baseline, paths: string[]): Baseline {
     const dirty: Record<string, DirtyState> = Object.assign(Object.create(null), b.dirty);

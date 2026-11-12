@@ -174,3 +174,78 @@ test('the user\'s own staging from BEFORE the task survives the task commit (its
     assert.equal(f.git('show', ':user.txt'), 'staged by the user BEFORE the task'); assert.equal(f.git('show', 'HEAD:user.txt'), 'original');
   } finally { f.cleanup(); }
 });
+
+test('a file the person edits by hand while the task is stopped (retry, pause/resume) never enters the task commit; the task\'s own partial work still does', () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.cwd, 'package.json'), '{"name":"app"}'); f.git('add', 'package.json'); f.git('commit', '-qm', 'package');
+    const manager = new GitManager(f.cwd, join(f.cwd, '..', 'backups'));
+    const baseline = manager.snapshot();                         // task start: the tree is clean
+    // run 1: the task writes part of its work, then stops (FAILED / PAUSED / BLOCKED)
+    writeFileSync(join(f.cwd, 'task.txt'), 'task, first part'); writeFileSync(join(f.cwd, 'new-module.js'), 'export const a = 1;');
+    const idle = manager.idleState(baseline);
+    assert.deepEqual(Object.keys(idle).sort(), ['new-module.js', 'task.txt']);
+    // while it is stopped the person edits package.json by hand and adds a note of their own
+    writeFileSync(join(f.cwd, 'package.json'), '{"name":"app","scripts":{"test":"mine"}}'); writeFileSync(join(f.cwd, 'my-notes.md'), 'user note');
+    assert.deepEqual(manager.changedPaths(baseline).sort(), ['my-notes.md', 'new-module.js', 'package.json', 'task.txt'], 'before the fix every one of these looked like the task\'s');
+    // run 2 starts: the hand edits are fenced off, the task's leftovers are not
+    const adoption = manager.adoptUserEdits(baseline, idle);
+    assert.deepEqual(adoption.adopted, ['my-notes.md', 'package.json']);
+    assert.deepEqual(manager.changedPaths(adoption.baseline).sort(), ['new-module.js', 'task.txt']);
+    assert.ok(manager.backupOf(adoption.baseline, 'package.json'), 'a copy of the person\'s version is kept');
+    // run 2 finishes the work and commits
+    writeFileSync(join(f.cwd, 'task.txt'), 'task, finished'); writeFileSync(join(f.cwd, 'second.js'), 'export const b = 2;');
+    const commit = manager.commit(adoption.baseline, 'orchestrator: retry');
+    assert.ok(commit);
+    const files = f.git('show', '--name-only', '--format=', commit!).split('\n').sort();
+    assert.deepEqual(files, ['new-module.js', 'second.js', 'task.txt'], 'the task commit holds only the task\'s files');
+    assert.equal(readFileSync(join(f.cwd, 'package.json'), 'utf8'), '{"name":"app","scripts":{"test":"mine"}}', 'the person\'s edit is still in the working tree, byte for byte');
+    assert.match(f.git('status', '--porcelain'), /package\.json/);
+    assert.match(f.git('status', '--porcelain'), /my-notes\.md/);
+    // reverting the task commit (the product's safe revert) leaves the person's work alone
+    f.git('revert', '--no-edit', commit!);
+    assert.equal(readFileSync(join(f.cwd, 'package.json'), 'utf8'), '{"name":"app","scripts":{"test":"mine"}}');
+    assert.equal(readFileSync(join(f.cwd, 'task.txt'), 'utf8'), 'original');
+  } finally { f.cleanup(); }
+});
+
+test('adopting hand edits: unchanged leftovers stay the task\'s, a leftover the person edited further is fenced off, a task that overwrites an adopted path is stopped', () => {
+  const f = fixture();
+  try {
+    const manager = new GitManager(f.cwd, join(f.cwd, '..', 'backups'));
+    const baseline = manager.snapshot();
+    writeFileSync(join(f.cwd, 'task.txt'), 'task v1'); writeFileSync(join(f.cwd, 'partial.js'), 'task partial');
+    const idle = manager.idleState(baseline);
+    // nothing touched: nothing is adopted and the same baseline object comes back
+    const none = manager.adoptUserEdits(baseline, idle);
+    assert.deepEqual(none.adopted, []); assert.equal(none.baseline, baseline);
+    // the person edits a file the task had already changed
+    writeFileSync(join(f.cwd, 'partial.js'), 'task partial + user lines');
+    const edited = manager.adoptUserEdits(baseline, idle);
+    assert.deepEqual(edited.adopted, ['partial.js']);
+    assert.deepEqual(manager.changedPaths(edited.baseline), ['task.txt'], 'the safe side: the mixed file is not committed');
+    // a later task write to an adopted path is a hard stop, exactly like a file that was dirty at the start
+    writeFileSync(join(f.cwd, 'partial.js'), 'task overwrote it');
+    assert.throws(() => manager.commit(edited.baseline, 'x'), /uncommitted user changes/);
+    // a path the person deleted is theirs too
+    const f2 = manager.idleState(baseline);
+    rmSync(join(f.cwd, 'task.txt'));
+    assert.deepEqual(manager.adoptUserEdits(baseline, f2).adopted.includes('task.txt'), true);
+  } finally { f.cleanup(); }
+});
+
+test('hand edits made before the task, in a repository with staged work, are unaffected by the stopped-task rule', () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.cwd, 'user.txt'), 'staged by the person'); f.git('add', 'user.txt');
+    const manager = new GitManager(f.cwd, join(f.cwd, '..', 'backups'));
+    const baseline = manager.snapshot();
+    writeFileSync(join(f.cwd, 'task.txt'), 'task');
+    const idle = manager.idleState(baseline);
+    assert.deepEqual(Object.keys(idle), ['task.txt'], 'the start-dirty file is not part of the task\'s state');
+    assert.deepEqual(manager.adoptUserEdits(baseline, idle).adopted, []);
+    const commit = manager.commit(baseline, 'orchestrator');
+    assert.deepEqual(f.git('show', '--name-only', '--format=', commit!).split('\n'), ['task.txt']);
+    assert.match(f.git('status', '--porcelain'), /^M\s+user\.txt/m, 'the person\'s staging is intact');
+  } finally { f.cleanup(); }
+});

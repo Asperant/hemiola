@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {arig,node,until,sleep} from './adaptive-helpers.js';
@@ -132,4 +132,34 @@ test('telemetri: her model çağrısı task/node/provider/model/effort/zaman/sü
  for(const c of nodeCalls){assert.equal(c.taskId,id);assert.ok(c.nodeId.startsWith(id+':'));assert.ok(c.provider&&c.model!==undefined);assert.ok(c.endedAt>=c.startedAt&&c.durationMs===c.endedAt-c.startedAt);assert.equal(c.outcome,'completed');
   assert.deepEqual(c.usage.reported,{input:1000,output:100,cacheRead:null,cacheWrite:null,reasoning:null,engineTurns:null,requests:1,semantics:null});assert.equal(c.usage.estimated.method,'characters-divided-by-four');assert.notDeepEqual(c.usage.estimated,c.usage.reported);assert.ok(c.usage.reported.cacheRead===null&&c.usage.reported.cacheWrite===null,'no cache figure is invented: an unreported figure is null, never a number');}
  const done2=r.payload(id).pool;assert.equal(done2.peakActive,2);assert.ok(done2.history.length>=3);
+});
+
+// ---------------------------------------------------------------- user edits while a task is stopped
+test('a file the person edits by hand between a failed run and its retry stays out of the task commit (real Git repository); the task\'s own files are committed and the revert keeps the person\'s edit',async t=>{
+ const r=arig(t,{git:true,nodes:[node('impl',{scopes:['src/feature.js']})],checks:[{cmd:process.execPath,args:['-e',"process.exit(require('fs').existsSync('pass.flag')?0:1)"]}],config:{maxRetries:0},onNode:(g,cwd)=>w(cwd,'src/feature.js','export const feature = 1;\n')});
+ const gitOut=(...a:string[])=>execFileSync('git',a,{cwd:r.cwd,encoding:'utf8'}).trim();
+ writeFileSync(join(r.cwd,'package.json'),'{"name":"app","scripts":{}}\n');gitOut('add','-A');gitOut('commit','-q','-m','add package.json');
+ const {id,done}=r.run();await done;for(let i=0;i<6&&['READY','RUNNING'].includes(r.store.get(id)!.status);i++)await r.coordinator.tick();
+ assert.equal(r.store.get(id)!.status,'FAILED','the first run stops with its work uncommitted');
+ assert.equal(r.payload(id).commit,undefined);
+ assert.ok(r.payload(id).idleState,'the files the task left are recorded when the run stops');
+ assert.deepEqual(Object.keys(r.payload(id).idleState.paths).sort(),['src/feature.js']);
+ // the person fixes the check themselves and edits package.json by hand, then asks for a retry
+ const mine='{"name":"app","scripts":{"test":"node --test"},"private":true}\n';
+ writeFileSync(join(r.cwd,'package.json'),mine);writeFileSync(join(r.cwd,'pass.flag'),'ok');
+ const {controlTask}=await import('../src/panel/control.js');
+ assert.equal(controlTask(r.store,id,'retry',{ack:{cleanup:true,reconcile:true}}).status,'READY');
+ for(let i=0;i<8&&r.store.get(id)!.status!=='COMPLETED'&&r.store.get(id)!.status!=='FAILED';i++)await r.coordinator.tick();
+ assert.equal(r.store.get(id)!.status,'COMPLETED',r.payload(id).error);
+ const commit=r.payload(id).commit as string;assert.ok(commit,'the task committed');
+ const files=gitOut('show','--name-only','--format=',commit).split('\n').sort();
+ assert.ok(files.includes('src/feature.js'),'the task\'s own file is committed');
+ assert.ok(!files.includes('package.json'),'the person\'s package.json is not in the task commit: '+files.join(','));
+ assert.ok(!files.includes('pass.flag'),'nor is their other file');
+ assert.equal(readFileSync(join(r.cwd,'package.json'),'utf8'),mine,'the person\'s edit is intact in the working tree');
+ assert.match(gitOut('status','--porcelain'),/package\.json/);
+ const protectedEvent=r.events(id,'user_changes_protected');assert.equal(protectedEvent.length,1);assert.deepEqual(protectedEvent[0].paths,['package.json','pass.flag']);
+ gitOut('revert','--no-edit',commit);
+ assert.equal(readFileSync(join(r.cwd,'package.json'),'utf8'),mine,'a safe revert of the task leaves the person\'s edit alone');
+ assert.equal(existsSync(join(r.cwd,'src/feature.js')),false);
 });
