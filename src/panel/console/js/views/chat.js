@@ -12,6 +12,7 @@ import {icon} from '../ui/icons.js';
 import {openModal,confirmDialog} from '../ui/modal.js';
 import {composer,removeChatAttachment,updateChatComposerModel,saveDraft} from '../ui/composer.js';
 import {taskActionList,runTaskAction} from '../ui/actions.js';
+import {addProject} from './projects.js';
 
 const escPath=s=>encodeURIComponent(String(s));
 const modelKey=m=>m?JSON.stringify({provider:m.provider,model:m.model,effort:m.effort||null}):'auto';
@@ -22,7 +23,7 @@ const projectName=root=>root?String(root).split('/').filter(Boolean).pop()||root
 
 // ---- what the person chose last time (project + model) is the default for the next conversation ----
 const LAST_KEY='console.chat.last.v1';
-const lastChoice=()=>{try{const v=JSON.parse(localStorage.getItem(LAST_KEY)||'{}');return {project:typeof v.project==='string'?v.project:null,model:typeof v.model==='string'?v.model:null};}catch{return {project:null,model:null};}};
+const lastChoice=()=>{try{const v=JSON.parse(localStorage.getItem(LAST_KEY)||'{}');return {project:typeof v.project==='string'?v.project:null,model:typeof v.model==='string'?v.model:null,recentProjects:Array.isArray(v.recentProjects)?v.recentProjects.filter(item=>typeof item==='string').slice(0,3):[]};}catch{return {project:null,model:null,recentProjects:[]};}};
 const rememberChoice=patch=>{try{localStorage.setItem(LAST_KEY,JSON.stringify({...lastChoice(),...patch}));}catch{/* storage unavailable: defaults simply do not persist */}};
 
 // ---- drafts of the approval card (title / goal) survive live refreshes ----
@@ -71,7 +72,7 @@ export default {
   const [list,worker,detail]=await Promise.all([settle(get('/api/conversations'+qs({q,limit:60,archived:archived?'1':null}))),settle(get('/api/worker')),route.id?settle(get('/api/conversations/'+escPath(route.id))):Promise.resolve(null)]);
   const taskCards=detail?.ok?await loadTaskCards(detail.data):{};
   if(detail?.ok){const conv=detail.data.conversation;rememberChoice({project:conv.project_root||null,model:conv.model_pref?modelKey(parseModelPref(conv.model_pref)):null});}
-  if(previous)return {...previous,list,worker,detail,taskCards};
+  if(previous)return {...previous,list,worker,detail,taskCards,projects:await settle(get('/api/projects'))};
   const [projects,prefs,models,security,config]=await Promise.all([settle(get('/api/projects')),settle(get('/api/chat/preferences')),settle(get('/api/models')),settle(get('/api/security')),settle(get('/api/config'))]);
   return {list,projects,prefs,models,worker,security,config,detail,taskCards};
  },
@@ -80,16 +81,9 @@ export default {
    if(name==='search')setQuery({q:value||null});
    if(name==='thread-model')saveConversationModel(value,el,ctx);
    if(name==='new-project'){
-    rememberChoice({project:value||null});const picker=el.closest('[data-project-picker]'),label=el.options[el.selectedIndex]?.textContent||'Projesiz sohbet',trigger=picker?.querySelector('.project-picker-trigger');
+    if(value)rememberProjectChoice(value);else rememberChoice({project:null});const picker=el.closest('[data-project-picker]'),label=el.options[el.selectedIndex]?.textContent||'Projesiz sohbet',trigger=picker?.querySelector('.project-picker-trigger');
     if(trigger){picker.querySelector('.project-picker-current').textContent=label;trigger.setAttribute('aria-label',`Proje seç: ${label}`);}
-    for(const option of picker?.querySelectorAll('[data-project-root]')||[])option.setAttribute('aria-selected',String(option.dataset.projectRoot===(value||'')));
-   }
-   if(name==='project-filter'){
-    projectSearch=value;
-    const query=value.trim().toLocaleLowerCase('tr');
-    const options=el.closest('[data-project-picker]')?.querySelectorAll('[data-project-root]')||[];
-    for(const option of options)option.hidden=!!query&&!`${option.dataset.projectName||''} ${option.dataset.projectRoot||''}`.toLocaleLowerCase('tr').includes(query);
-    const empty=el.closest('[data-project-picker]')?.querySelector('[data-project-empty]');if(empty)empty.hidden=[...options].some(option=>!option.hidden);
+    for(const option of picker?.querySelectorAll('[data-project-root]')||[])option.setAttribute('aria-checked',String(option.dataset.projectRoot===(value||'')));
    }
    if(name==='new-model'){rememberChoice({model:value==='auto'?null:value});updateChatComposerModel(el.closest('[data-chat-composer]'),parseModel(value));}
    rememberApprovalDraft(name,value);
@@ -97,22 +91,23 @@ export default {
   'new-chat'(arg,el,ctx){
    const current=ctx.route.id?ctx.model?.detail?.ok?ctx.model.detail.data.conversation:null:null;
    // the next conversation starts from the project and model of the one being left
-   if(current)rememberChoice({project:current.project_root||null,model:current.model_pref?modelKey(parseModelPref(current.model_pref)):null});
+   if(current){if(current.project_root)rememberProjectChoice(current.project_root);else rememberChoice({project:null});rememberChoice({model:current.model_pref?modelKey(parseModelPref(current.model_pref)):null});}
    if(ctx.route.id||ctx.route.query.q||ctx.route.query.archived)location.hash='#/chat';
    setTimeout(()=>document.querySelector('.chat-input')?.focus(),150);
   },
   'toggle-archived'(arg){setQuery({archived:arg==='1'?null:'1',q:null});},
   'open-task-drawer'(arg){if(/^[0-9a-f-]{36}$/i.test(String(arg)))setQuery({drawer:'task:'+arg});},
-  'open-project-picker'(arg,el){const root=el.closest('[data-project-picker]');if(!root)return;const menu=root.querySelector('.project-picker-menu'),trigger=root.querySelector('.project-picker-trigger');menu.hidden=false;trigger.setAttribute('aria-expanded','true');root.dataset.open='true';root.querySelector('[data-bind="project-filter"]')?.focus();},
+  'open-project-picker'(arg,el){const root=el.closest('[data-project-picker]');if(!root)return;const menu=root.querySelector('.project-picker-menu'),trigger=root.querySelector('.project-picker-trigger');menu.hidden=false;trigger.setAttribute('aria-expanded','true');root.dataset.open='true';menu.querySelector('button')?.focus();},
   'close-project-picker'(arg,el){closeProjectPicker(el.closest('[data-project-picker]'),arg!=='outside');},
-  'select-project'(arg,el){
+  'select-project'(arg,el,ctx){
    const root=el.closest('[data-project-picker]'),select=root?.querySelector('[data-bind="new-project"]');if(!root||!select||select.disabled)return;
-   select.value=arg||'';select.dispatchEvent(new Event('change',{bubbles:true}));projectSearch='';
+   select.value=arg||'';select.dispatchEvent(new Event('change',{bubbles:true}));
    const selected=select.options[select.selectedIndex],trigger=root.querySelector('.project-picker-trigger'),label=selected?.textContent||'Projesiz sohbet';root.querySelector('.project-picker-current').textContent=label;trigger.title=selected?.title||'Asistanın üzerinde çalışacağı proje klasörü';trigger.setAttribute('aria-label',`Proje seç: ${label}`);
-   root.querySelector('[data-bind="project-filter"]').value='';for(const option of root.querySelectorAll('[data-project-root]'))option.hidden=false;
-   for(const option of root.querySelectorAll('[data-project-root]'))option.setAttribute('aria-selected',String(option.dataset.projectRoot===arg));
-   root.querySelector('[data-project-empty]').hidden=true;closeProjectPicker(root,true);
+   for(const option of root.querySelectorAll('[data-project-root]'))option.setAttribute('aria-checked',String(option.dataset.projectRoot===(arg||'')));
+   closeProjectPicker(root,true);ctx.refresh();
   },
+  'add-chat-project'(arg,el,ctx){const root=el.closest('[data-project-picker]');closeProjectPicker(root,true);addProject(ctx,{onAdded:project=>rememberProjectChoice(project.root)});},
+  'view-all-projects'(arg,el){closeProjectPicker(el.closest('[data-project-picker]'),false);location.hash='#/projects';},
   'rename-chat'(arg,el,ctx){const conv=conversationForAction(ctx,el);if(conv)renameDialog(conv,ctx);},
   async 'chat-details'(arg,el,ctx){
    const conv=conversationForAction(ctx,el);if(!conv)return;
@@ -230,25 +225,27 @@ function modelSelect(models,value,name,revision=null){
  return h('select',{class:'input model-select','data-bind':name,'data-user-state':name==='new-model'?'':null,'data-revision':revision==null?null:String(revision),'data-saved-value':modelKey(value),'aria-label':'Model','title':'Yanıtı hangi modelin vereceği. Otomatik seçim uygun modeli kendisi seçer.'},
   h('option',{value:'auto',selected:!value},'Model: Otomatik'),[...groups].map(([provider,list])=>h('optgroup',{label:providerName(provider)},list.flatMap(optionsFor))));
 }
-let projectSearch='';
+function rememberProjectChoice(root){
+ const previous=lastChoice().recentProjects;
+ rememberChoice({project:root,recentProjects:[root,...previous.filter(item=>item!==root)].slice(0,3)});
+}
 function closeProjectPicker(root,restoreFocus=false){
  if(!root)return;
  root.dataset.open='false';const menu=root.querySelector('.project-picker-menu'),trigger=root.querySelector('.project-picker-trigger');
  if(menu)menu.hidden=true;if(trigger){trigger.setAttribute('aria-expanded','false');if(restoreFocus)trigger.focus();}
 }
 function projectSelect(items,name,value){
- const selected=items.find(p=>p.root===value),label=selected?.name||'Projesiz sohbet',query=projectSearch.trim().toLocaleLowerCase('tr');
- const options=[{root:'',name:'Projesiz sohbet'},...items].map(p=>{
-  const matches=!query||`${p.name} ${p.root}`.toLocaleLowerCase('tr').includes(query),chosen=(p.root||'')===(value||'');
-  return h('button',{type:'button',class:['project-picker-option',chosen&&'selected'],role:'option','aria-selected':String(chosen),'data-project-root':p.root||'','data-project-name':p.name,'data-arg':p.root||'','data-act':'select-project',hidden:!matches},h('span',{class:'project-option-name'},p.name),chosen?h('span',{class:'project-option-current'},'Seçili'):null);
- });
+ const selected=items.find(p=>p.root===value),label=selected?.name||'Projesiz sohbet',last=lastChoice(),byRoot=new Map(items.map(p=>[p.root,p]));
+ const recent=[...new Set([value,last.project,...last.recentProjects])].filter(root=>root&&byRoot.has(root)).slice(0,3).map(root=>byRoot.get(root));
+ const projectOption=p=>{const chosen=(p.root||'')===(value||'');return h('button',{type:'button',class:['project-picker-option',chosen&&'selected'],role:'menuitemradio','aria-checked':String(chosen),'data-project-root':p.root||'','data-arg':p.root||'','data-act':'select-project',title:p.root||'Projesiz sohbet'},h('span',{class:'project-option-name'},p.name),chosen?h('span',{class:'project-option-current'},'Seçili'):null);};
  const select=h('select',{hidden:true,class:'project-select','data-bind':name,'data-user-state':'','aria-label':'Proje'},h('option',{value:'',selected:!value},'Projesiz sohbet'),items.map(p=>h('option',{value:p.root,selected:value===p.root,title:p.root},p.name)));
  return h('div',{class:'project-picker','data-project-picker':'','data-open':'false'},select,
-  h('button',{class:'input project-picker-trigger','data-act':'open-project-picker',type:'button','aria-haspopup':'listbox','aria-controls':'chat-project-options','aria-expanded':'false','aria-label':`Proje seç: ${label}`,'data-keep-attrs':'aria-expanded',title:selected?.root||'Asistanın üzerinde çalışacağı proje klasörü'},h('span',{class:'project-picker-current'},label),icon('chevron')),
-  h('div',{class:'project-picker-menu','data-keep-attrs':'hidden',hidden:true},
-   h('input',{class:'input project-picker-search',type:'search',value:projectSearch,'data-bind':'project-filter','data-user-state':'','aria-label':'Projelerde ara',placeholder:'Proje ara…'}),
-   h('div',{class:'project-picker-options','id':'chat-project-options','role':'listbox','aria-label':'Proje seçimi'},options),
-   h('p',{class:'project-picker-empty faint','data-project-empty':'',hidden:options.some(o=>!o.hidden)},'Eşleşen proje yok')));
+  h('button',{class:'input project-picker-trigger','data-act':'open-project-picker',type:'button','aria-haspopup':'menu','aria-controls':'chat-project-menu','aria-expanded':'false','aria-label':`Proje seç: ${label}`,'data-keep-attrs':'aria-expanded',title:selected?.root||'Asistanın üzerinde çalışacağı proje klasörü'},h('span',{class:'project-picker-current'},label),icon('chevron')),
+  h('div',{class:'project-picker-menu','id':'chat-project-menu','role':'menu','aria-label':'Sohbet projesi','data-keep-attrs':'hidden',hidden:true},
+   projectOption({root:'',name:'Projesiz sohbet'}),recent.length?h('div',{class:'project-picker-label'},'Son kullanılanlar'):null,recent.map(projectOption),
+   h('div',{class:'project-picker-divider','role':'separator'}),
+   h('button',{class:'project-picker-action','type':'button','role':'menuitem','data-act':'add-chat-project'},icon('plus'),'+ Proje ekle'),
+   h('button',{class:'project-picker-action','type':'button','role':'menuitem','data-act':'view-all-projects'},'Tüm projeleri görüntüle')));
 }
 /** Chat notices are shown once, in one calm line, instead of repeating technical status. */
 function notice(m){
@@ -261,8 +258,8 @@ async function ensureConversation(form){
  if(form._conversationId)return form._conversationId;
  const root=form.querySelector('[data-bind="new-project"]')?.value||null,model=parseModel(form.querySelector('[data-bind="new-model"]')?.value||'auto');
  const r=await post('/api/conversations',{...(root?{projectRoot:root}:{}),modelPref:model});
- form._conversationId=r.conversation.id;rememberChoice({project:root,model:model?modelKey(model):null});
- const project=form.querySelector('[data-bind="new-project"]');if(project){project.disabled=true;project.title='Dosya eklendiği için proje sabitlendi; başka bir proje için yeni sohbet açın.';}
+ form._conversationId=r.conversation.id;if(root)rememberProjectChoice(root);rememberChoice({model:model?modelKey(model):null});
+ const project=form.querySelector('[data-bind="new-project"]');if(project){project.disabled=true;project.title='Dosya eklendiği için proje sabitlendi; başka bir proje için yeni sohbet açın.';}const trigger=form.querySelector('.project-picker-trigger');if(trigger)trigger.disabled=true;
  return form._conversationId;
 }
 function renderWelcome({m,projects,available,ctx,maxAttachmentBytes}){

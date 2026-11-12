@@ -27,11 +27,11 @@ export const projectsList={
     return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,'Projeler'),h('div',{class:'sub'},'Kullandığınız yerel klasörleri ekleyin; görevleri aynı projede başlatın.')),btn('Proje ekle',{act:'add-project',cls:'primary',ic:'plus'})),section('Projeler',body,{flush:true}),gm);
   },
 };
-function addProject(ctx){
+export function addProject(ctx,{onAdded=null}={}){
  const root=h('input',{type:'text',class:'input',placeholder:'/home/kullanici/proje','spellcheck':'false','aria-label':'Proje klasörünün mutlak yolu','data-autofocus':'1'});
  const save=h('button',{type:'button',class:'btn primary'},'Klasörü ekle');const cancel=h('button',{type:'button',class:'btn','data-modal-close':'1'},'Vazgeç');
  const modal=openModal({title:'Proje ekle',body:h('div',{class:'stack'},h('p',{class:'muted'},'Bu bilgisayardaki var olan proje klasörünün yolunu girin. Git deposuysa depo kökü seçilir; klasör bulunamazsa eklenmez.'),h('label',{class:'field'},'Klasör yolu',root)),footer:[cancel,save]});
- save.addEventListener('click',async()=>{if(modal.busy)return;modal.setBusy(true);modal.setError(null);try{const r=await post('/api/projects',{root:root.value.trim()});modal.setBusy(false);modal.close();toast('Proje eklendi.');ctx.refresh();location.hash='#/projects/'+encodeURIComponent(r.root);}catch(e){modal.setBusy(false);modal.setError(e.message||'Proje eklenemedi.');}});
+ save.addEventListener('click',async()=>{if(modal.busy)return;modal.setBusy(true);modal.setError(null);try{const r=await post('/api/projects',{root:root.value.trim()});modal.setBusy(false);modal.close();toast('Proje eklendi.');if(onAdded){onAdded(r);ctx.refresh();}else{ctx.refresh();location.hash='#/projects/'+encodeURIComponent(r.root);}}catch(e){modal.setBusy(false);modal.setError(e.message||'Proje eklenemedi.');}});
 }
 const TABS=[['tasks','Görevler'],['git','Git'],['memory','Hafıza'],['events','Olaylar'],['usage','Kullanım']];
 export const projectDetail={
