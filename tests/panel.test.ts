@@ -11,7 +11,7 @@ import {Store} from '../src/queue/task-store.js';
 import {recordUsage,usageRecords} from '../src/quota/usage-ledger.js';
 import {Coordinator} from '../src/coordinator.js';
 import {schema} from '../config/schema.js';
-import {createPanel} from '../src/panel/server.js';
+import {createPanel,GTK_FOLDER_PICKER} from '../src/panel/server.js';
 import {controlTask,createTask,ControlError} from '../src/panel/control.js';
 import type {Capability} from '../src/claw/capability-check.js';
 import type {Provider,Snapshot} from '../src/quota/cclimits-adapter.js';
@@ -192,6 +192,47 @@ test('panel registers a real local project directory and exposes its empty state
  const added=await post(f.base,'/api/projects',s,{root:f.cwd});assert.equal(added.status,201);const project=await added.json() as any;assert.equal(project.root,f.cwd);assert.equal(project.isGit,true);
  const list=await (await fetch(f.base+'/api/projects',{headers:{cookie:s.cookie}})).json() as any;assert.equal(list.items.find((x:any)=>x.root===f.cwd).tasks.total,0);
  const detail=await (await fetch(f.base+'/api/projects/detail?root='+encodeURIComponent(f.cwd),{headers:{cookie:s.cookie}})).json() as any;assert.equal(detail.totalTasks,0);assert.deepEqual(detail.tasks,[]);assert.equal(detail.git.trust.unrecorded,0);
+});
+
+test('native folder picker dialog is forced above other windows (background service windows otherwise open behind the browser)',()=>{
+ const stub=mkdtempSync(join(tmpdir(),'gtk-stub-'));
+ try{
+  mkdirSync(join(stub,'gi'));
+  writeFileSync(join(stub,'gi','__init__.py'),"def require_version(*a): pass\n");
+  writeFileSync(join(stub,'gi','repository.py'),[
+   'import sys',
+   'calls = []',
+   'class _Const:',
+   '    def __getattr__(self, name): return name',
+   'class Dlg:',
+   '    def __init__(self, **kw): calls.append("new")',
+   '    def __getattr__(self, name):',
+   '        def f(*a, **k):',
+   '            calls.append(name)',
+   '            if name == "run": return "ACCEPT"',
+   '            if name == "get_filename": return "/picked"',
+   '        return f',
+   'class Gtk:',
+   '    ResponseType = type("R", (), {"CANCEL": "CANCEL", "ACCEPT": "ACCEPT"})',
+   '    FileChooserAction = _Const()',
+   '    WindowPosition = _Const()',
+   '    @staticmethod',
+   '    def init_check(): return (True, None)',
+   '    FileChooserDialog = Dlg',
+   'import atexit',
+   'atexit.register(lambda: sys.stderr.write(",".join(calls)))',
+  ].join('\n'));
+  let stderr='',stdout='';
+  try{stdout=execFileSync('python3',['-c',GTK_FOLDER_PICKER],{env:{...process.env,PYTHONPATH:stub},encoding:'utf8',stdio:['ignore','pipe','pipe']});}
+  catch(e:any){stdout=String(e.stdout||'');stderr=String(e.stderr||'');}
+  assert.equal(stdout.trim(),'/picked');
+  // stderr from the success path is not captured by execFileSync; re-run capturing it explicitly
+  const r=execFileSync('sh',['-c','python3 -c "$0" 2>&1 >/dev/null',GTK_FOLDER_PICKER],{env:{...process.env,PYTHONPATH:stub},encoding:'utf8'});
+  const calls=r.trim().split(',');
+  assert.ok(calls.includes('set_keep_above'),'dialog must be kept above other windows');
+  assert.ok(calls.indexOf('set_keep_above')<calls.indexOf('run'),'keep-above is applied before the dialog runs');
+  void stderr;
+ }finally{rmSync(stub,{recursive:true,force:true});}
 });
 
 test('local folder picker returns an absolute path, handles cancel and keeps manual entry fallback on failure',async t=>{

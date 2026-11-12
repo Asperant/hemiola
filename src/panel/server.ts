@@ -32,7 +32,7 @@ export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:numbe
  /** when set, the panel re-reads this config file (2 s cache) for quota policy/settings instead of using its start-up copy (production passes the real path; tests do not) */liveConfigPath?:string};
 const TYPES:Record<string,string>={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'};
 const SESSION_MS=12*3600*1000;
-const GTK_FOLDER_PICKER=[
+export const GTK_FOLDER_PICKER=[
  'import sys',
  'import gi',
  "gi.require_version('Gtk', '3.0')",
@@ -41,6 +41,9 @@ const GTK_FOLDER_PICKER=[
  "dialog = Gtk.FileChooserDialog(title='Proje klasörü seç', parent=None, action=Gtk.FileChooserAction.SELECT_FOLDER)",
  "dialog.add_buttons('Vazgeç', Gtk.ResponseType.CANCEL, 'Klasörü seç', Gtk.ResponseType.ACCEPT)",
  'dialog.set_modal(True)',
+ // The picker is spawned by the background panel service, so the window manager treats it as an unrequested window and opens it *behind* the browser the person just clicked in. Keep it above and centred so it cannot be missed.
+ 'dialog.set_keep_above(True)',
+ 'dialog.set_position(Gtk.WindowPosition.CENTER)',
  'response = dialog.run()',
  'selected = dialog.get_filename() if response == Gtk.ResponseType.ACCEPT else None',
  'dialog.destroy()',
