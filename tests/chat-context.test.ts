@@ -82,3 +82,18 @@ test('summary persistence atomically keeps one marker, advances cursor, and inva
  assert.equal(chat.saveSummary(conversation.id,'bounded summary',1,3),true);assert.equal(chat.saveSummary(conversation.id,'stale',0,4),false);
  const result=chat.detail(conversation.id)!;assert.equal(result.messages.filter(m=>m.kind==='summary_marker').length,1);assert.equal(result.messages.some(m=>m.content==='original message'),true);assert.equal(chat.providerSession(conversation.id),null);assert.equal(result.conversation.summary,'bounded summary');assert.equal(result.conversation.summary_upto,1);
 });
+
+test('a chat without a project tells the model it cannot start tasks, a project chat does not',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'orchestrator-chat-noproject-')),store=new Store(join(dir,'state.sqlite3'));
+ t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+ const chat=new ChatStore(store.db),conversation=chat.createConversation({});
+ chat.sendMessage(conversation.id,'Add a function.',1,'cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+ const input={conversationId:conversation.id,cwd:dir,userMessage:'Add a function.'};
+ const without=chatPrompt(chatContext(store.db,{...input,projectBound:false}),'abcdef0123456789');
+ const withProject=chatPrompt(chatContext(store.db,{...input,projectBound:true}),'abcdef0123456789');
+ const defaulted=chatPrompt(chatContext(store.db,input),'abcdef0123456789');
+ assert.match(without,/No project folder is attached to this chat/);
+ assert.match(without,/do NOT say a task is starting/);
+ assert.doesNotMatch(withProject,/No project folder is attached/);
+ assert.doesNotMatch(defaulted,/No project folder is attached/,'callers that do not know stay unchanged');
+});

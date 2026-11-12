@@ -58,7 +58,7 @@ export class ChatRunner{
    },200);
    let sessionRevision=this.data.contextRevision(turn.conversation_id);
    const fileRefs=[...turn.content.matchAll(/@([A-Za-z0-9._/-]{1,120})/g)].map(m=>m[1]!.replace(/[.,;:!?)}]+$/,''));const projectFileHints=turn.project_root?fileRefs.flatMap(path=>trustedProjectFiles(this.coordinator.store,turn.project_root,path).filter(file=>file===path)).slice(0,20):[];
-   const context=chatContext(this.coordinator.store.db,{conversationId:turn.conversation_id,cwd:chatCwd,userMessage:turn.content,attachments:turnAttachments,secretAttachmentsOmitted,projectFileHints});
+   const context=chatContext(this.coordinator.store.db,{conversationId:turn.conversation_id,cwd:chatCwd,userMessage:turn.content,attachments:turnAttachments,secretAttachmentsOmitted,projectFileHints,projectBound:!!turn.project_root});
    const hasImages=turnAttachments.some(a=>a.kind==='image');
    const nonce=randomBytes(16).toString('hex');
    const prior=this.data.providerSession(turn.conversation_id);const now=Date.now();const currentSummaryUpto=context.summaryUpto;
