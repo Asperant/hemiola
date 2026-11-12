@@ -837,6 +837,18 @@ test('a registered project that is not among the recent chat projects can still 
  const label=await page.textContent('.project-picker-current');assert.equal(label,f.cwd.split('/').pop(),'the chat opens with the project already selected');
  assert.equal(await page.inputValue('[data-bind="new-project"]'),f.cwd);assert.deepEqual(errors,[],errors.join('\n'));
 });
+test('a second tab refreshing a project-less chat does not overwrite the project chosen in the first tab',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const loose=chat.createConversation({title:'Projesiz arka sekme'});
+ const other=await page.context().newPage();t.after(async()=>{await other.close().catch(()=>{});});
+ await other.goto(f.base+'/#/chat/'+loose.id);await other.waitForSelector('.chat-thread',{timeout:15000});
+ await go(page,f.base,'#/chat');await page.waitForSelector('.project-picker-current');
+ await page.evaluate((root:string)=>localStorage.setItem('console.chat.last.v1',JSON.stringify({project:root,model:null,recentProjects:[root]})),f.cwd);
+ // new activity in the background tab's conversation makes it refresh several times
+ for(let i=0;i<3;i++){chat.sendMessage(loose.id,'arka plan '+i,Date.now()+i,('7777777'+i+'-7777-4777-8777-777777777777') as any);await other.waitForTimeout(600);}
+ await other.waitForTimeout(1500);
+ const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('console.chat.last.v1')||'{}'));
+ assert.equal(saved.project,f.cwd,'the project chosen in one tab survives live refreshes of another tab');assert.deepEqual(errors,[],errors.join('\n'));
+});
 test('project add dialog fills the native picker result and keeps the path editable',{skip:SKIP},async t=>{
  const {f,page,errors}=await open(t,{empty:true});const selected='/tmp/native-folder-picker-result';await go(page,f.base,'#/projects');
  await page.route('**/api/projects/pick-directory',(route:any)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({root:selected})}));

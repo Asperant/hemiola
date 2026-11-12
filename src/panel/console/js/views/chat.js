@@ -71,7 +71,8 @@ export default {
   const q=route.query.q||'',archived=route.query.archived==='1';
   const [list,worker,detail]=await Promise.all([settle(get('/api/conversations'+qs({q,limit:60,archived:archived?'1':null}))),settle(get('/api/worker')),route.id?settle(get('/api/conversations/'+escPath(route.id))):Promise.resolve(null)]);
   const taskCards=detail?.ok?await loadTaskCards(detail.data):{};
-  if(detail?.ok){const conv=detail.data.conversation;rememberChoice({project:conv.project_root||null,model:conv.model_pref?modelKey(parseModelPref(conv.model_pref)):null});}
+  // Only when a conversation is opened, not on every live refresh: the remembered choice lives in localStorage, which every open tab shares, so a background tab refreshing a project-less chat kept overwriting the project another tab had just chosen.
+  if(detail?.ok&&!previous){const conv=detail.data.conversation;rememberChoice({project:conv.project_root||null,model:conv.model_pref?modelKey(parseModelPref(conv.model_pref)):null});}
   if(previous)return {...previous,list,worker,detail,taskCards,projects:await settle(get('/api/projects'))};
   const [projects,prefs,models,security,config]=await Promise.all([settle(get('/api/projects')),settle(get('/api/chat/preferences')),settle(get('/api/models')),settle(get('/api/security')),settle(get('/api/config'))]);
   return {list,projects,prefs,models,worker,security,config,detail,taskCards};
