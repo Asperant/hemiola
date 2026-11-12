@@ -1,4 +1,5 @@
 import {createServer,type IncomingMessage,type ServerResponse,type Server} from 'node:http';
+import {execFile} from 'node:child_process';
 import {randomBytes,timingSafeEqual,createHash} from 'node:crypto';
 import {readFileSync,readdirSync,writeFileSync,renameSync,existsSync,lstatSync,realpathSync,statSync} from 'node:fs';
 import {join,extname,sep,isAbsolute} from 'node:path';
@@ -26,11 +27,33 @@ import {createChatApi} from './chat-api.js';
 import {readBoundedUpload,AttachmentTooLarge,ChatAttachments} from '../chat/attachments.js';
 import {acquirePanelSingleton,type PanelSingletonLease} from './singleton-lock.js';
 
-export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:number;token:string;config:Config;resources:()=>unknown;sessionFile?:string;capabilities:()=>Promise<Capability[]>;now?:()=>number;/** scheduler management; production uses systemctl --user + the maintenance lock, tests inject fakes */isAlive?:(pid:number)=>boolean;scheduler?:Partial<Pick<AdminDeps,'configPath'|'restartWorker'|'lock'|'sleep'|'verifyTimeoutMs'>>;
+export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:number;token:string;config:Config;resources:()=>unknown;sessionFile?:string;capabilities:()=>Promise<Capability[]>;now?:()=>number;/** test seam for the native local folder picker */projectDirectoryPicker?:()=>Promise<string|null>;/** scheduler management; production uses systemctl --user + the maintenance lock, tests inject fakes */isAlive?:(pid:number)=>boolean;scheduler?:Partial<Pick<AdminDeps,'configPath'|'restartWorker'|'lock'|'sleep'|'verifyTimeoutMs'>>;
  /** which UI `/` serves: the legacy panel (default) or the operations console. The other one stays reachable at `/legacy/` resp. `/next/`. */rootUi?:'legacy'|'console';
  /** when set, the panel re-reads this config file (2 s cache) for quota policy/settings instead of using its start-up copy (production passes the real path; tests do not) */liveConfigPath?:string};
 const TYPES:Record<string,string>={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'};
 const SESSION_MS=12*3600*1000;
+const GTK_FOLDER_PICKER=[
+ 'import sys',
+ 'import gi',
+ "gi.require_version('Gtk', '3.0')",
+ 'from gi.repository import Gtk',
+ 'if not Gtk.init_check()[0]: sys.exit(3)',
+ "dialog = Gtk.FileChooserDialog(title='Proje klasörü seç', parent=None, action=Gtk.FileChooserAction.SELECT_FOLDER)",
+ "dialog.add_buttons('Vazgeç', Gtk.ResponseType.CANCEL, 'Klasörü seç', Gtk.ResponseType.ACCEPT)",
+ 'dialog.set_modal(True)',
+ 'response = dialog.run()',
+ 'selected = dialog.get_filename() if response == Gtk.ResponseType.ACCEPT else None',
+ 'dialog.destroy()',
+ 'if selected: print(selected)',
+ 'sys.exit(0 if selected else 2 if response != Gtk.ResponseType.ACCEPT else 3)',
+].join('\n');
+function pickLocalProjectDirectory():Promise<string|null>{
+ return new Promise((resolve,reject)=>execFile('/usr/bin/python3',['-c',GTK_FOLDER_PICKER],{encoding:'utf8',timeout:300_000,maxBuffer:16_384},(error,stdout)=>{
+  if(!error){const root=stdout.trim();if(root)resolve(root);else reject(new Error('Native folder picker returned no path.'));return;}
+  if(error.code===2){resolve(null);return;}
+  reject(error);
+ }));
+}
 
 const same=(a:string,b:string)=>{const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);};
 
@@ -53,6 +76,7 @@ function createPanelLocked(opts:PanelOptions,lease:PanelSingletonLease){
  const persist=()=>{if(!opts.sessionFile)return;try{const tmp=opts.sessionFile+'.tmp';writeFileSync(tmp,JSON.stringify([...sessions].filter(([,v])=>v.expires>now())),{mode:0o600});renameSync(tmp,opts.sessionFile);}catch{}};
  if(opts.sessionFile){try{for(const [k,v] of JSON.parse(readFileSync(opts.sessionFile,'utf8')))if(v.expires>now())sessions.set(k,v);}catch{}}
  const failures:number[]=[];
+ let projectPickerOpen=false;
  let port=opts.port;
  const hosts=new Set<string>();const origins=new Set<string>();
  const allow=(p:number)=>{port=p;hosts.clear();origins.clear();for(const h of ['127.0.0.1','localhost']){hosts.add(`${h}:${p}`);origins.add(`http://${h}:${p}`);}};allow(opts.port);
@@ -104,6 +128,18 @@ function createPanelLocked(opts:PanelOptions,lease:PanelSingletonLease){
    const extra=await consoleApi(path,url);if(extra!==undefined)return send(res,200,extra);
   }
   if(method==='POST'){
+   if(path==='/api/projects/pick-directory'){
+    const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).length)throw new ControlError('Klasör seçici isteği geçersiz.',400);
+    if(projectPickerOpen)throw new ControlError('Bir klasör seçme penceresi zaten açık.',409);
+    projectPickerOpen=true;
+    try{
+     let root:string|null;
+     try{root=await (opts.projectDirectoryPicker??pickLocalProjectDirectory)();}catch{throw new ControlError('Yerel klasör seçme penceresi açılamadı. Klasör yolunu elle girebilirsiniz.',503);}
+     if(root===null)return send(res,200,{cancelled:true});
+     if(typeof root!=='string'||!root||root.length>4096||!isAbsolute(root))throw new ControlError('Seçilen klasörün tam yolu alınamadı. Klasör yolunu elle girebilirsiniz.',503);
+     return send(res,200,{root});
+    }finally{projectPickerOpen=false;}
+   }
    if(path==='/api/projects'){
     const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>k!=='root')||typeof b.root!=='string'||b.root.length>4096||!isAbsolute(b.root))throw new ControlError('Proje klasörünün mutlak yolu gerekli.',400);
     let directory:string;try{directory=realpathSync(b.root);if(!statSync(directory).isDirectory())throw new Error();}catch{throw new ControlError('Bu klasör bulunamadı veya klasör değil.',400);}

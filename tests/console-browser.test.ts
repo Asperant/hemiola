@@ -827,6 +827,14 @@ test('chat welcome: attaching before the first message opens the conversation la
  await page.waitForSelector('.chat-message.user .chat-attachment-chip',{timeout:10000});assert.match(await text(page,'.chat-message.user'),/first\.txt/);
  const row=f.store.db.prepare('SELECT project_root FROM conversations ORDER BY created_at DESC LIMIT 1').get() as any;assert.equal(row.project_root,f.cwd);assert.equal(chat.list().length,1,'no orphan conversation');
 });
+test('project add dialog fills the native picker result and keeps the path editable',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{empty:true});const selected='/tmp/native-folder-picker-result';await go(page,f.base,'#/projects');
+ await page.route('**/api/projects/pick-directory',(route:any)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({root:selected})}));
+ await page.getByRole('button',{name:'Proje ekle'}).click();await page.getByRole('button',{name:'Klasör seç'}).click();
+ const path=page.getByLabel('Proje klasörünün mutlak yolu');await page.waitForFunction((expected:string)=>(document.querySelector('[aria-label="Proje klasörünün mutlak yolu"]') as HTMLInputElement|null)?.value===expected,selected);
+ assert.equal(await path.inputValue(),selected);assert.equal(await path.isEnabled(),true,'the selected full path remains manually editable');await path.fill('/tmp/manual-folder-path');assert.equal(await path.inputValue(),'/tmp/manual-folder-path');
+ await page.getByRole('button',{name:'Vazgeç'}).click();assert.deepEqual(errors,[],errors.join('\n'));
+});
 test('chat first screen: the message box leads; no technical lines, one primary action, model picker visible, details are opt-in',{skip:SKIP},async t=>{
  const {f,page,errors}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Sade ekran'});
  chat.sendMessage(c.id,'Merhaba',Date.now(),'66666666-6666-4666-8666-666666666666');

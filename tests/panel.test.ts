@@ -194,6 +194,16 @@ test('panel registers a real local project directory and exposes its empty state
  const detail=await (await fetch(f.base+'/api/projects/detail?root='+encodeURIComponent(f.cwd),{headers:{cookie:s.cookie}})).json() as any;assert.equal(detail.totalTasks,0);assert.deepEqual(detail.tasks,[]);assert.equal(detail.git.trust.unrecorded,0);
 });
 
+test('local folder picker returns an absolute path, handles cancel and keeps manual entry fallback on failure',async t=>{
+ let selection:string|null='/tmp/selected-project';let unavailable=false;
+ const f=await setup(t,{projectDirectoryPicker:async()=>{if(unavailable)throw new Error('picker unavailable');return selection;}});
+ assert.equal((await fetch(f.base+'/api/projects/pick-directory',{method:'POST'})).status,401,'the desktop picker is behind the local panel session');
+ const s=await login(f.base),selected=await post(f.base,'/api/projects/pick-directory',s,{});assert.equal(selected.status,200);assert.deepEqual(await selected.json(),{root:'/tmp/selected-project'});
+ selection=null;const cancelled=await post(f.base,'/api/projects/pick-directory',s,{});assert.equal(cancelled.status,200);assert.deepEqual(await cancelled.json(),{cancelled:true});
+ unavailable=true;const failed=await post(f.base,'/api/projects/pick-directory',s,{});assert.equal(failed.status,503);assert.match((await failed.json() as any).error,/elle girebilirsiniz/);
+ const list=await (await fetch(f.base+'/api/projects',{headers:{cookie:s.cookie}})).json() as any;assert.equal(list.items.some((p:any)=>p.root==='/tmp/selected-project'),false,'opening the picker never registers or changes a project');
+});
+
 test('task detail exposes subtasks, leader, agents, handoffs, tokens, tests and final output; tokens stay honest',async t=>{
  const f=await setup(t);const s=await login(f.base);
  const id=f.store.submit('Build feature',f.cwd);

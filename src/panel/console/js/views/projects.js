@@ -29,8 +29,10 @@ export const projectsList={
 };
 export function addProject(ctx,{onAdded=null}={}){
  const root=h('input',{type:'text',class:'input',placeholder:'/home/kullanici/proje','spellcheck':'false','aria-label':'Proje klasörünün mutlak yolu','data-autofocus':'1'});
+ const choose=h('button',{type:'button',class:'btn'},'Klasör seç');
  const save=h('button',{type:'button',class:'btn primary'},'Klasörü ekle');const cancel=h('button',{type:'button',class:'btn','data-modal-close':'1'},'Vazgeç');
- const modal=openModal({title:'Proje ekle',body:h('div',{class:'stack'},h('p',{class:'muted'},'Bu bilgisayardaki var olan proje klasörünün yolunu girin. Git deposuysa depo kökü seçilir; klasör bulunamazsa eklenmez.'),h('label',{class:'field'},'Klasör yolu',root)),footer:[cancel,save]});
+ const modal=openModal({title:'Proje ekle',body:h('div',{class:'stack'},h('p',{class:'muted'},'Bu bilgisayardaki var olan proje klasörünün yolunu girin. Git deposuysa depo kökü seçilir; klasör bulunamazsa eklenmez.'),h('div',{class:'project-path-row'},h('label',{class:'field'},'Klasör yolu',root),choose)),footer:[cancel,save]});
+ choose.addEventListener('click',async()=>{if(modal.busy||choose.disabled)return;modal.setBusy(true);choose.disabled=true;choose.textContent='Pencere açılıyor…';modal.setError(null);try{const result=await post('/api/projects/pick-directory',{});if(result.root){root.value=result.root;root.dispatchEvent(new Event('input',{bubbles:true}));root.focus();}}catch(e){modal.setError(e.message||'Yerel klasör seçici açılamadı. Klasör yolunu elle girebilirsiniz.');}finally{choose.disabled=false;choose.textContent='Klasör seç';modal.setBusy(false);}});
  save.addEventListener('click',async()=>{if(modal.busy)return;modal.setBusy(true);modal.setError(null);try{const r=await post('/api/projects',{root:root.value.trim()});modal.setBusy(false);modal.close();toast('Proje eklendi.');if(onAdded){onAdded(r);ctx.refresh();}else{ctx.refresh();location.hash='#/projects/'+encodeURIComponent(r.root);}}catch(e){modal.setBusy(false);modal.setError(e.message||'Proje eklenemedi.');}});
 }
 const TABS=[['tasks','Görevler'],['git','Git'],['memory','Hafıza'],['events','Olaylar'],['usage','Kullanım']];

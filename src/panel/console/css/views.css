@@ -19,6 +19,8 @@
 .qlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
 .qlist li{display:flex;justify-content:space-between;gap:var(--s-5);padding:var(--s-2) 0;border-bottom:var(--bw) dashed var(--border)}.qlist li:last-child{border-bottom:0}
 .filters{gap:var(--s-4)}.filters select{width:auto;min-width:130px}
+.project-path-row{display:flex;align-items:flex-end;gap:var(--s-3);min-width:0}
+.project-path-row .field{flex:1;min-width:0}.project-path-row input{width:auto;min-width:0;flex:1}
 /* ---- two column pages ---- */
 .two-col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap);align-items:start}
 @media (max-width:1100px){.two-col{grid-template-columns:minmax(0,1fr)}}
