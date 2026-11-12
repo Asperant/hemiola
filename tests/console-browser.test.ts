@@ -24,9 +24,9 @@ test.after(async()=>{if(browser)await browser.close();});
 
 type Page=any;
 const freePort=()=>new Promise<number>(res=>{const s=createServer();s.listen(0,'127.0.0.1',()=>{const p=(s.address() as any).port;s.close(()=>res(p));});});
-async function open(t:any,fx:FixtureOpts={},o:{w?:number;h?:number;scheme?:'light'|'dark';hash?:string;keepErrors?:boolean}={}){
+async function open(t:any,fx:FixtureOpts={},o:{w?:number;h?:number;scheme?:'light'|'dark';hash?:string;keepErrors?:boolean;touch?:boolean}={}){
  const f=await startFixture(fx);let fixtureClosing:Promise<void>|null=null;const closeFixture=()=>fixtureClosing??(fixtureClosing=f.close());t.after(()=>closeFixture());
- const ctx=await browser.newContext({viewport:{width:o.w??1440,height:o.h??900},colorScheme:o.scheme??'dark'});let closing:Promise<void>|null=null;const close=()=>closing??(closing=(async()=>{try{await ctx.close();}finally{await closeFixture();}})());t.after(()=>close());
+ const ctx=await browser.newContext({viewport:{width:o.w??1440,height:o.h??900},colorScheme:o.scheme??'dark',...(o.touch?{hasTouch:true,isMobile:true}:{})});let closing:Promise<void>|null=null;const close=()=>closing??(closing=(async()=>{try{await ctx.close();}finally{await closeFixture();}})());t.after(()=>close());
  const page:Page=await ctx.newPage();const errors:string[]=[];
  page.on('pageerror',(e:any)=>errors.push('PAGEERROR '+e.message));// GET /api/tasks/:id/diff answers 409 by contract when a task has no pinned repository/commit (never started, withheld, non-git): that is an expected "diff unavailable" state, not a fault.
  const diffUnavailable=(u:string)=>/\/api\/tasks\/[0-9a-f-]{36}\/diff$/.test(new URL(u).pathname);
@@ -42,6 +42,11 @@ async function go(page:Page,base:string,hash:string){await page.evaluate((h:stri
  await page.waitForTimeout(80);const guard=page.getByRole('button',{name:'Değişiklikleri at ve ayrıl'});if(await guard.isVisible().catch(()=>false))await guard.click();await settle(page);}
 async function settle(page:Page){await page.waitForTimeout(150);await page.waitForFunction(()=>{const v=document.querySelector('#view');return !!v&&!v.querySelector('[aria-busy="true"]')&&v.children.length>0;},null,{timeout:15000});await page.waitForTimeout(250);}
 const text=(page:Page,sel='#view')=>page.evaluate((s:string)=>document.querySelector(s)?.textContent||'',sel);
+async function selectProject(page:Page,root:string){
+ await page.locator('.project-picker-trigger').click();
+ const index=await page.locator('.project-picker-option').evaluateAll((options:any[],value:string)=>options.findIndex(option=>option.dataset.projectRoot===value),root);
+ assert.ok(index>=0,`project is offered: ${root}`);await page.locator('.project-picker-option').nth(index).click();
+}
 
 test('safe smoke: local console fixture starts and renders the main landmark',{skip:SKIP},async t=>{
  const {page,errors}=await open(t,{empty:true});
@@ -117,12 +122,12 @@ test('chat: project/model context, first-message title, archive management and t
  assert.equal(contextual.project_root,f.cwd,'new conversation inherits the selected project');assert.deepEqual(JSON.parse(contextual.model_pref!),model,'new conversation inherits the selected model and effort');
  await page.waitForFunction(()=>document.querySelector('.chat-thread-head h1')?.textContent==='Explain a useful workflow');
  assert.equal(chat.conversation(contextualId)?.title,'Explain a useful workflow','first user message becomes the title');
- await page.locator('.chat-manage summary').click();await page.click('.chat-manage-menu [data-act="rename-chat"]');await page.fill('.modal input[type=text]','Renamed through the interface');await page.click('.modal footer .primary');await page.waitForFunction(()=>document.querySelector('.chat-thread-head h1')?.textContent==='Renamed through the interface');assert.equal(chat.conversation(contextualId)?.title,'Renamed through the interface');
+ await page.locator('.chat-thread-head .chat-manage summary').click();await page.click('.chat-thread-head .chat-manage-menu [data-act="rename-chat"]');await page.fill('.modal input[type=text]','Renamed through the interface');await page.click('.modal footer .primary');await page.waitForFunction(()=>document.querySelector('.chat-thread-head h1')?.textContent==='Renamed through the interface');assert.equal(chat.conversation(contextualId)?.title,'Renamed through the interface');
  const manual=chat.createConversation({projectRoot:f.cwd,title:'Manual before message'});await go(page,f.base,'#/chat/'+manual.id);await page.fill('.chat-input','This first message must not replace my title');await page.click('button[data-act="send-chat"]');await page.waitForFunction(()=>document.querySelector('.chat-thread-head h1')?.textContent==='Manual before message');
- await page.locator('.chat-manage summary').click();await page.click('.chat-manage-menu [data-act="archive-chat"]');await page.waitForFunction(()=>location.hash==='#/chat');await page.click('button[data-act="toggle-archived"]');await page.waitForFunction(()=>location.hash.includes('archived=1'));assert.match(await text(page,'.chat-list'),/Manual before message/);
+ await page.locator('.chat-thread-head .chat-manage summary').click();await page.click('.chat-thread-head .chat-manage-menu [data-act="archive-chat"]');await page.waitForFunction(()=>location.hash==='#/chat');await page.click('button[data-act="toggle-archived"]');await page.waitForFunction(()=>location.hash.includes('archived=1'));assert.match(await text(page,'.chat-list'),/Manual before message/);
  await page.click('.chat-row');await settle(page);assert.equal((chat.conversation(manual.id) as any).archived,1);
- await page.locator('.chat-manage summary').click();await page.click('.chat-manage-menu [data-act="archive-chat"]');await page.waitForFunction(()=>location.hash==='#/chat');assert.equal((chat.conversation(manual.id) as any).archived,0,'unarchive updates the backend');
- await page.click('.chat-row:has-text("Manual before message")');await settle(page);await page.locator('.chat-manage summary').click();await page.click('.chat-manage-menu [data-act="delete-chat"]');assert.match(await text(page,'.modal'),/Geri alma/);await page.click('.modal footer .danger');await page.waitForFunction(()=>location.hash==='#/chat');assert.equal(chat.conversation(manual.id),undefined,'confirmed delete removes the conversation');
+ await page.locator('.chat-thread-head .chat-manage summary').click();await page.click('.chat-thread-head .chat-manage-menu [data-act="archive-chat"]');await page.waitForFunction(()=>location.hash==='#/chat');assert.equal((chat.conversation(manual.id) as any).archived,0,'unarchive updates the backend');
+ await page.click('.chat-row:has-text("Manual before message")');await settle(page);await page.locator('.chat-thread-head .chat-manage summary').click();await page.click('.chat-thread-head .chat-manage-menu [data-act="delete-chat"]');assert.match(await text(page,'.modal'),/Geri alma/);await page.click('.modal footer .danger');await page.waitForFunction(()=>location.hash==='#/chat');assert.equal(chat.conversation(manual.id),undefined,'confirmed delete removes the conversation');
  const cardConversation=chat.createConversation({projectRoot:f.cwd,title:'Task card'});f.store.db.prepare("INSERT INTO messages(conversation_id,role,kind,content,meta,task_id,created_at) VALUES(?,'event','task_card','Task linked','{}',?,?)").run(cardConversation.id,f.seeded.ids.completed,Date.now());
  await go(page,f.base,'#/chat/'+cardConversation.id);await page.click('button[data-act="open-task-drawer"]');await page.waitForSelector('#drawer:not([hidden])');assert.match(await text(page,'#drawer-b'),/Add retry with backoff/);assert.equal(await page.$eval('#drawer',(e:any)=>getComputedStyle(e).position),'fixed');assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'task drawer fits the phone viewport');
  await page.click('#drawer button[data-act="close-drawer"]');await page.waitForSelector('#drawer[hidden]',{state:'attached'});await page.click('.chat-live-task a');await page.waitForFunction(()=>location.hash.includes('/tasks/'));await settle(page);assert.ok(await page.$('.task-grid'),'full task detail remains reachable from the chat card');
@@ -657,7 +662,7 @@ test('chat on desktop (1440): choose a project and model, send, attach a file, r
  const {f,page,errors}=await open(t,{empty:true},{w:1440,h:900});
  f.store.addWorkspace(f.cwd,true);f.store.syncModelCatalog([{provider:'codex',model:'gpt-6.1-sol',supported:true}]);f.store.setModelEnabled('codex','gpt-6.1-sol',true);
  const chat=new ChatStore(f.store.db);await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await go(page,f.base,'#/chat');// projects and models are read when the console loads
- const project=page.locator('[data-bind="new-project"]');assert.equal(await project.count(),1,'project selector is on the chat home');await project.selectOption(f.cwd);assert.equal(await page.locator('[data-bind="new-model"]').count(),1,'the model picker is visible on the chat home, not hidden in a menu');
+ const project=page.locator('[data-bind="new-project"]');assert.equal(await project.count(),1,'project value remains available to the composer');await selectProject(page,f.cwd);assert.equal(await page.locator('[data-bind="new-model"]').count(),1,'the model picker is visible on the chat home, not hidden in a menu');
  await page.fill('.chat-input','Projeyi kısaca özetler misin?');await page.click('button[data-act="send-chat"]');await page.waitForFunction(()=>/^#\/chat\/[0-9a-f-]{36}/.test(location.hash));
  const id=decodeURIComponent(await page.evaluate(()=>location.hash.split('/')[2]));assert.equal(chat.conversation(id)?.project_root,f.cwd,'the chosen project is attached to the new chat');
  await settle(page);const model=page.locator('[data-bind="thread-model"]');assert.ok(await model.count()===1,'model selector is on the thread');
@@ -689,7 +694,7 @@ test('phone (390): chat model and attachment controls, diff/revert and recovery 
  await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});
  const fits=async(sel:string,what:string)=>{const box=await page.locator(sel).first().boundingBox();assert.ok(box,what+' is rendered');assert.ok(box!.x>=-1&&box!.x+box!.width<=391,`${what} fits the 390 px width (x=${box!.x}, w=${box!.width})`);};
  await go(page,f.base,'#/chat/'+conv.id);
- for(const [sel,what] of [['[data-bind="thread-model"]','model selector'],['.chat-input','message box'],['button[data-act="send-chat"]','send button'],['button[data-act="choose-chat-files"]','attach button'],['.chat-manage summary','manage menu']] as const)await fits(sel,what);
+ for(const [sel,what] of [['[data-bind="thread-model"]','model selector'],['.chat-input','message box'],['button[data-act="send-chat"]','send button'],['button[data-act="choose-chat-files"]','attach button'],['.chat-thread-head .chat-manage summary','manage menu']] as const)await fits(sel,what);
  const option=await page.locator('[data-bind="thread-model"] option').evaluateAll((os:any[])=>os.map(o=>o.value).find(v=>/gpt-6\.1-sol/.test(v)));await page.selectOption('[data-bind="thread-model"]',option);await page.waitForTimeout(600);
  assert.match(String(chat.conversation(conv.id)?.model_pref||''),/gpt-6\.1-sol/,'model choice persists from the phone layout');
  await page.locator('[data-chat-files]').setInputFiles({name:'phone.txt',mimeType:'text/plain',buffer:Buffer.from('hi\n')});await page.waitForFunction(()=>document.querySelector('[data-chat-upload-status]')?.textContent?.includes('Dosyalar eklendi'),null,{timeout:10000});await fits('.chat-attachment-chip','attachment chip');
@@ -745,11 +750,11 @@ test('F3 the model picked on the new-chat screen survives live refreshes and is 
 });
 test('F5/F6/F7 chat: menu closes after use, an empty send explains itself, drafts survive a reload',{skip:SKIP},async t=>{
  const {f,page}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Menu'});await go(page,f.base,'#/chat/'+c.id);
- await page.locator('.chat-manage summary').click();assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),true);
- await page.locator('[data-act="rename-chat"]').click();await page.waitForSelector('.modal');assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),false,'menu closed after choosing an action');
+ await page.locator('.chat-thread-head .chat-manage summary').click();assert.equal(await page.$eval('.chat-thread-head details.chat-manage',(e:any)=>e.open),true);
+ await page.locator('.chat-thread-head [data-act="rename-chat"]').click();await page.waitForSelector('.modal');assert.equal(await page.$eval('.chat-thread-head details.chat-manage',(e:any)=>e.open),false,'menu closed after choosing an action');
  await page.keyboard.press('Escape');await page.waitForFunction(()=>!document.querySelector('.modal'));
- await page.locator('.chat-manage summary').click();await page.keyboard.press('Escape');assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),false,'Esc closes the menu');
- await page.locator('.chat-manage summary').click();await page.mouse.click(700,500);assert.equal(await page.$eval('details.chat-manage',(e:any)=>e.open),false,'outside click closes the menu');
+ await page.locator('.chat-thread-head .chat-manage summary').click();await page.keyboard.press('Escape');assert.equal(await page.$eval('.chat-thread-head details.chat-manage',(e:any)=>e.open),false,'Esc closes the menu');
+ await page.locator('.chat-thread-head .chat-manage summary').click();await page.mouse.click(700,500);assert.equal(await page.$eval('.chat-thread-head details.chat-manage',(e:any)=>e.open),false,'outside click closes the menu');
  await page.click('button[data-act="send-chat"]');assert.match(await text(page,'[data-chat-upload-status]'),/mesaj yazın/,'empty send is explained');assert.equal(chat.detail(c.id)!.messages.length,0);
  await page.fill('.chat-input','Yarım kalan taslak');await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await page.waitForSelector('.chat-input');
  assert.equal(await page.inputValue('.chat-input'),'Yarım kalan taslak','draft restored after reload');
@@ -788,7 +793,7 @@ test('chat end to end with a FAKE provider: message → runner → reply → UI,
  const chat=chatFixtureSetup(f);chat.savePreferences({autoStart:true,graceMs:0},0);
  await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await go(page,f.base,'#/chat');
  const send=async(textValue:string)=>{await page.fill('.chat-input',textValue);await page.click('button[data-act="send-chat"]');};
- await page.selectOption('[data-bind="new-project"]',f.cwd);await send('README dosyasında ne yazıyor?');
+ await selectProject(page,f.cwd);await send('README dosyasında ne yazıyor?');
  await page.waitForFunction(()=>/^#\/chat\/.+/.test(location.hash));
  await page.waitForFunction(()=>/README dosyası var/.test(document.querySelector('.chat-message.assistant')?.textContent||''),null,{timeout:20000});
  assert.match(await page.locator('.chat-message.assistant li').first().innerText(),/Kurulum notları/,'Markdown list rendered from the reply');
@@ -813,7 +818,7 @@ test('chat end to end with a FAKE provider: message → runner → reply → UI,
 });
 test('chat welcome: attaching before the first message opens the conversation lazily and keeps the project locked',{skip:SKIP},async t=>{
  const {f,page}=await open(t,{empty:true});const chat=chatFixtureSetup(f);await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await go(page,f.base,'#/chat');
- await page.selectOption('[data-bind="new-project"]',f.cwd);assert.equal(await page.locator('button[data-act="choose-chat-files"]').count(),1,'one attach button for files and images');assert.equal(await page.locator('[data-chat-images]').count(),0);
+ await selectProject(page,f.cwd);assert.equal(await page.locator('button[data-act="choose-chat-files"]').count(),1,'one attach button for files and images');assert.equal(await page.locator('[data-chat-images]').count(),0);
  await page.locator('[data-chat-files]').setInputFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('ilk dosya\n')});
  await page.waitForSelector('.chat-attachment-chip',{timeout:10000});assert.equal(await page.$eval('[data-bind="new-project"]',(e:any)=>e.disabled),true,'project is locked once the conversation exists');
  assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM attachments').get() as any).n,1);
@@ -826,14 +831,15 @@ test('chat first screen: the message box leads; no technical lines, one primary 
  chat.sendMessage(c.id,'Merhaba',Date.now(),'66666666-6666-4666-8666-666666666666');
  await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await go(page,f.base,'#/chat');
  const box=await page.locator('.chat-input').boundingBox();assert.ok(box&&box.y<500,'the message box is on the first screen');
+ assert.equal(await page.locator('.chat-hint').count(),0,'the composer does not show the Enter hint');assert.doesNotMatch(await text(page,'.chat-composer'),/Enter gönderir/);
  assert.doesNotMatch(await text(page),/token|Sandbox|Worker|DAG/i,'no technical wording on the first screen');
  assert.equal(await page.locator('#view .btn.primary').count(),2,'Yeni sohbet and Gönder are the only primary buttons');
  assert.ok(await page.isVisible('.rail .nav .label'),'navigation keeps its labels in the chat');
  await go(page,f.base,'#/chat/'+c.id);assert.ok(await page.isVisible('[data-bind="thread-model"]'),'the model picker is a visible control of the conversation');
  assert.doesNotMatch(await text(page,'.chat-thread'),/sağlayıcı raporu|çıkış belirteci/,'usage details are not printed under the messages');
- await page.locator('.chat-manage summary').click();await page.click('[data-act="chat-details"]');assert.match(await text(page,'.modal'),/Sohbet ayrıntıları/);assert.match(await text(page,'.modal'),/belirteç|Kullanım/);await page.keyboard.press('Escape');
+ await page.locator('.chat-thread-head .chat-manage summary').click();await page.click('.chat-thread-head [data-act="chat-details"]');assert.match(await text(page,'.modal'),/Sohbet ayrıntıları/);assert.match(await text(page,'.modal'),/belirteç|Kullanım/);await page.keyboard.press('Escape');
  const fs=await page.evaluate(()=>parseFloat(getComputedStyle(document.querySelector('.chat-message .chat-markdown,.chat-message.user')||document.body).fontSize));assert.ok(fs>=15,'conversation text is at least 15 px, got '+fs);
- const w=await page.evaluate(()=>Math.round((document.querySelector('.chat-flow') as HTMLElement).getBoundingClientRect().width));assert.ok(w<=760,'reading column is limited to 760 px, got '+w);
+ const w=await page.evaluate(()=>Math.round((document.querySelector('.chat-flow') as HTMLElement).getBoundingClientRect().width));assert.ok(w<=800,'reading column is limited to 800 px, got '+w);
  assert.deepEqual(errors,[],errors.join('\n'));
 });
 
@@ -906,7 +912,7 @@ test('type scale: no visible text below 12 px on the main screens, body text is 
 
 test('a notification never covers the controls the person needs next: it sits in the bottom corner, not over the header actions or the send button',{skip:SKIP},async t=>{
  const {f,page}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Toast'});await go(page,f.base,'#/chat/'+c.id);
- await page.locator('.chat-manage summary').click();await page.click('[data-act="rename-chat"]');await page.fill('.modal input','Yeni ad');await page.click('.modal footer .primary');await page.waitForSelector('#toasts > *');
+ await page.locator('.chat-thread-head .chat-manage summary').click();await page.click('.chat-thread-head [data-act="rename-chat"]');await page.fill('.modal input','Yeni ad');await page.click('.modal footer .primary');await page.waitForSelector('#toasts > *');
  const covered=await page.evaluate(()=>{const b=document.querySelector('button[data-act="send-chat"]')!.getBoundingClientRect();const el=document.elementFromPoint(b.x+b.width/2,b.y+b.height/2);return !el||!el.closest('button[data-act="send-chat"]');});assert.equal(covered,false,'the toast does not sit on top of the send button');
  await page.fill('.chat-input','Hemen gönder');await page.click('button[data-act="send-chat"]',{timeout:3000});await page.waitForFunction(()=>document.querySelector('.chat-message.user'));
  const bottom=await page.$eval('#toasts',(e:any)=>innerHeight-e.getBoundingClientRect().bottom);assert.ok(bottom<80,'toasts sit in the bottom corner, away from the page header actions; distance from bottom '+bottom);assert.equal(await page.$eval('#toasts',(e:any)=>getComputedStyle(e).pointerEvents),'none','a notification never intercepts a click (it is text only)');
@@ -999,7 +1005,7 @@ test('chat history beyond 50 messages and conversations beyond 60 are reachable'
  f.store.db.prepare('UPDATE conversations SET updated_at=? + rowid*10').run(Date.now()-10_000);// the paging cursor is the update time: distinct times, as in real use
  await go(page,f.base,'#/chat/'+c.id);assert.equal(await page.locator('.chat-message').count(),50);
  await page.getByRole('button',{name:'Önceki mesajları göster'}).click();await page.waitForFunction(()=>document.querySelectorAll('.chat-message').length===70);assert.match(await page.locator('.chat-message').first().innerText(),/Mesaj 1\b/);assert.equal(await page.getByRole('button',{name:'Önceki mesajları göster'}).count(),0);
- assert.equal(await page.locator('.chat-conversations > a').count(),60);await page.getByRole('button',{name:'Daha eski sohbetler'}).click();await page.waitForFunction(()=>document.querySelectorAll('.chat-conversations > a').length===76);assert.equal(await page.getByRole('button',{name:'Daha eski sohbetler'}).count(),0);
+ assert.equal(await page.locator('.chat-conversations .chat-row').count(),60);await page.getByRole('button',{name:'Daha eski sohbetler'}).click();await page.waitForFunction(()=>document.querySelectorAll('.chat-conversations .chat-row').length===76);assert.equal(await page.getByRole('button',{name:'Daha eski sohbetler'}).count(),0);
 });
 
 test('switching the model right after a reply is saved (stale revision retried) before the next message is sent',{skip:SKIP},async t=>{
@@ -1010,4 +1016,70 @@ test('switching the model right after a reply is saved (stale revision retried) 
  await page.waitForFunction(()=>!(document.querySelector('select.model-select') as HTMLSelectElement).disabled,null,{timeout:10000});
  assert.equal(posts,2,'409 once, then saved with the current revision');assert.equal(JSON.parse((f.store.db.prepare('SELECT model_pref FROM conversations WHERE id=?').get(c.id) as any).model_pref).provider,'codex');
  assert.equal(JSON.parse(await page.$eval('select.model-select',(e:any)=>e.value)).provider,'codex','the picker keeps the new model');
+});
+
+test('chat project picker, conversation row actions and responsive layout work with dense fixture data',{skip:SKIP,timeout:120_000},async t=>{
+ const {f,page,errors}=await open(t,{tasks:['completed']},{w:1440,h:900,scheme:'light'});const chat=chatFixtureSetup(f);
+ const roots=[f.cwd];for(let i=1;i<=24;i++){const root=join(f.dir,`sample-project-${String(i).padStart(2,'0')}`);mkdirSync(root,{recursive:true});f.store.addWorkspace(root,true);roots.push(root);}
+ const base=Date.now()-100_000;
+ for(let i=1;i<=78;i++)chat.createConversation({title:`Long review conversation ${String(i).padStart(2,'0')} — investigating the interaction between the scheduler, provider capabilities and task recovery`},base+i);
+ const current=chat.createConversation({title:'Current conversation with a deliberately long heading that must not collide with row controls'},Date.now());
+ const renameTarget=chat.createConversation({title:'Rename target with a long title which should truncate before the menu'},Date.now()+1);
+ const archiveTarget=chat.createConversation({title:'Archive target'},Date.now()+2);
+ const deleteTarget=chat.createConversation({title:'Delete target'},Date.now()+3);
+ const untouched=chat.createConversation({title:'Untouched conversation'},Date.now()+4);
+ const sent=chat.sendMessage(current.id,'Can you explain how this recovery path behaves when a worker restarts?',Date.now()-30_000,'99999999-9999-4999-8999-999999999999')!;
+ f.store.db.prepare("UPDATE chat_turns SET status='DONE' WHERE id=?").run(sent.turnId);
+ f.store.db.prepare("INSERT INTO messages(conversation_id,turn_id,role,kind,content,meta,created_at) VALUES(?,?,'assistant','text',?,'{}',?)").run(current.id,sent.turnId,'The recovery path records an interrupted turn and keeps the conversation history.\n\n1. The service restores the panel state.\n2. The chat turn remains visible and can be retried with the selected model.\n3. Existing task files and project data stay in place.',Date.now()-20_000);
+ f.store.db.prepare("INSERT INTO messages(conversation_id,role,kind,content,meta,task_id,created_at) VALUES(?,'event','task_card','Synthetic completed task','{}',?,?)").run(current.id,f.seeded.ids.completed,Date.now()-10_000);
+ const screenshotDir=process.env.CHAT_UI_SCREENSHOT_DIR;if(screenshotDir)mkdirSync(screenshotDir,{recursive:true});
+ await page.reload();await page.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});
+ if(process.env.CHAT_UI_CAPTURE_BASELINE==='1'&&screenshotDir){
+  await go(page,f.base,'#/chat');await page.screenshot({path:join(screenshotDir,'chat-before-desktop-welcome.png')});
+  await go(page,f.base,'#/chat/'+current.id);await page.screenshot({path:join(screenshotDir,'chat-before-desktop-thread.png')});
+  await page.setViewportSize({width:820,height:900});await page.screenshot({path:join(screenshotDir,'chat-before-tablet-thread.png')});
+  await page.setViewportSize({width:390,height:844});await go(page,f.base,'#/chat');await page.screenshot({path:join(screenshotDir,'chat-before-mobile-welcome.png')});
+  return;
+ }
+ await go(page,f.base,'#/chat');assert.equal(await page.locator('.chat-row').count(),60,'the first conversation page is bounded at 60 rows');
+ await page.locator('.project-picker-trigger').click();
+ const projectMenu=page.locator('.project-picker-menu'),optionList=page.locator('.project-picker-options');assert.ok(await projectMenu.isVisible());assert.equal(await page.locator('.project-picker-option').count(),roots.length+1,'the list includes all fixture projects and projesiz sohbet');
+ const listBounds=await optionList.evaluate((el:any)=>({height:el.getBoundingClientRect().height,scrollHeight:el.scrollHeight,clientHeight:el.clientHeight}));assert.ok(listBounds.height<=280&&listBounds.scrollHeight>listBounds.clientHeight,'many projects scroll inside a bounded list: '+JSON.stringify(listBounds));
+ const desktopMenuBounds=await projectMenu.evaluate((el:any)=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height,vw:innerWidth,vh:innerHeight};});assert.ok(desktopMenuBounds.left>=0&&desktopMenuBounds.right<=desktopMenuBounds.vw&&desktopMenuBounds.height<=360,JSON.stringify(desktopMenuBounds));
+ if(screenshotDir)await page.screenshot({path:join(screenshotDir,'chat-after-desktop-project-picker.png')});
+ await page.fill('[data-bind="project-filter"]','sample-project-24');await page.waitForFunction(()=>[...document.querySelectorAll('.project-picker-option')].filter((el:any)=>!el.hidden).length===1);
+ assert.equal(await page.locator('.project-picker-option:not([hidden])').getAttribute('data-project-root'),roots.at(-1));await page.locator('.project-picker-option:not([hidden])').click();
+ assert.equal(await page.inputValue('[data-bind="new-project"]'),roots.at(-1));assert.match(await page.locator('.project-picker-trigger').innerText(),/sample-project-24/);assert.equal(await page.locator('.project-picker-option[aria-selected="true"]').getAttribute('data-project-root'),roots.at(-1));
+ await selectProject(page,'');assert.match(await page.locator('.project-picker-trigger').innerText(),/Projesiz sohbet/);assert.equal(await page.locator('.project-picker-option[aria-selected="true"]').getAttribute('data-project-root'),'','the unscoped option remains clearly selected');
+ await page.setViewportSize({width:820,height:900});await page.locator('.project-picker-trigger').click();
+ const tabletBounds=await page.locator('.project-picker-menu').evaluate((el:any)=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height,vw:innerWidth,vh:innerHeight};});
+ assert.ok(tabletBounds.left>=0&&tabletBounds.right<=tabletBounds.vw&&tabletBounds.height<=360,JSON.stringify(tabletBounds));
+ const tabletList=await optionList.evaluate((el:any)=>({height:el.getBoundingClientRect().height,scrollHeight:el.scrollHeight,clientHeight:el.clientHeight}));assert.ok(tabletList.height<=280&&tabletList.scrollHeight>tabletList.clientHeight,'tablet project list stays bounded and scrollable: '+JSON.stringify(tabletList));
+ if(screenshotDir)await page.screenshot({path:join(screenshotDir,'chat-after-tablet-project-picker.png')});
+ await page.keyboard.press('Escape');assert.equal(await page.locator('.project-picker-menu').isVisible(),false);assert.equal(await page.evaluate(()=>document.activeElement?.classList.contains('project-picker-trigger')),true,'closing the picker returns keyboard focus to its trigger');
+
+ await go(page,f.base,'#/chat/'+current.id);assert.equal(await page.locator('.chat-row').count(),60);
+ const rowTrigger=page.locator(`.chat-row-menu[data-chat-id="${renameTarget.id}"] summary`);await page.mouse.move((await rowTrigger.boundingBox())!.x,(await rowTrigger.boundingBox())!.y);assert.equal(await rowTrigger.evaluate((el:any)=>getComputedStyle(el.parentElement).opacity),'1','hover reveals row actions');
+ const titleBounds=await page.locator(`.chat-row-menu[data-chat-id="${renameTarget.id}"]`).evaluate((menu:any)=>{const row=menu.parentElement.getBoundingClientRect(),title=menu.parentElement.querySelector('.chat-row b').getBoundingClientRect(),button=menu.querySelector('summary').getBoundingClientRect();return {rowRight:row.right,titleRight:title.right,buttonLeft:button.left};});assert.ok(titleBounds.titleRight<=titleBounds.buttonLeft,JSON.stringify(titleBounds));
+ const routeBefore=await page.evaluate(()=>location.hash);await rowTrigger.click();assert.equal(await page.evaluate(()=>location.hash),routeBefore,'opening the menu does not open its conversation');
+ assert.equal(await page.$eval(`.chat-row-menu[data-chat-id="${renameTarget.id}"]`,(el:any)=>el.open),true);
+ await page.locator(`.chat-row-menu[data-chat-id="${renameTarget.id}"] [data-act="rename-chat"]`).click();await page.fill('.modal input[type="text"]','Renamed from the conversation list');await page.click('.modal footer .primary');
+ await page.waitForFunction((id:string)=>document.querySelector(`.chat-row-menu[data-chat-id="${id}"]`)?.closest('.chat-row-wrap')?.querySelector('.chat-row b')?.textContent==='Renamed from the conversation list',renameTarget.id);
+ assert.equal(chat.conversation(renameTarget.id)?.title,'Renamed from the conversation list');assert.equal(await page.evaluate(()=>location.hash),routeBefore,'renaming a different conversation leaves the selected one open');
+ const archiveMenu=page.locator(`.chat-row-menu[data-chat-id="${archiveTarget.id}"]`),archiveTrigger=archiveMenu.locator('summary');await archiveMenu.locator('xpath=..').hover();await archiveTrigger.click();await page.locator(`.chat-row-menu[data-chat-id="${archiveTarget.id}"] [data-act="archive-chat"]`).click();await page.waitForFunction(()=>document.querySelector('#toasts')?.textContent?.includes('Sohbet arşivlendi.'));
+ assert.equal((chat.conversation(archiveTarget.id) as any).archived,1);assert.equal((chat.conversation(untouched.id) as any).archived,0);assert.equal(await page.evaluate(()=>location.hash),routeBefore,'archiving a different conversation leaves the selected one open');
+ const deleteMenu=page.locator(`.chat-row-menu[data-chat-id="${deleteTarget.id}"]`),deleteTrigger=deleteMenu.locator('summary');await deleteMenu.locator('xpath=..').hover();await deleteTrigger.click();await page.locator(`.chat-row-menu[data-chat-id="${deleteTarget.id}"] [data-act="delete-chat"]`).click();assert.match(await text(page,'.modal'),/Delete target/);await page.click('.modal footer .danger');await page.waitForFunction(()=>document.querySelector('#toasts')?.textContent?.includes('Sohbet silindi.'));
+ assert.equal(chat.conversation(deleteTarget.id),undefined);assert.ok(chat.conversation(untouched.id));assert.equal(await page.evaluate(()=>location.hash),routeBefore,'deleting a different conversation leaves the selected one open');
+ const keyboardTrigger=page.locator(`.chat-row-menu[data-chat-id="${untouched.id}"] summary`);await keyboardTrigger.focus();assert.equal(await keyboardTrigger.evaluate((el:any)=>document.activeElement===el),true,'row menu is keyboard reachable');await page.keyboard.press('Enter');assert.equal(await page.$eval(`.chat-row-menu[data-chat-id="${untouched.id}"]`,(el:any)=>el.open),true);await page.keyboard.press('Escape');assert.equal(await page.$eval(`.chat-row-menu[data-chat-id="${untouched.id}"]`,(el:any)=>el.open),false,'Escape closes the keyboard-opened menu');assert.equal(await keyboardTrigger.evaluate((el:any)=>document.activeElement===el),true,'focus remains on the row menu trigger after Escape');
+ if(screenshotDir){await go(page,f.base,'#/chat/'+current.id);await page.waitForFunction(()=>{const host=document.querySelector('#toasts');return !host||host.childElementCount===0;},null,{timeout:8000});await page.mouse.move(0,0);await page.evaluate(()=>{if(document.activeElement instanceof HTMLElement)document.activeElement.blur();});await page.setViewportSize({width:1440,height:900});await page.screenshot({path:join(screenshotDir,'chat-after-desktop-thread.png')});await page.setViewportSize({width:820,height:900});await page.screenshot({path:join(screenshotDir,'chat-after-tablet-thread.png')});}
+ const threadOverflow=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,flow:document.querySelector('.chat-flow')?.getBoundingClientRect().width}));assert.equal(threadOverflow.scroll,threadOverflow.width);assert.ok((threadOverflow.flow||0)<=800);
+
+ const touchContext=await browser.newContext({viewport:{width:390,height:844},colorScheme:'light',hasTouch:true,isMobile:true});t.after(()=>touchContext.close());const touchPage=await touchContext.newPage();const touchErrors:string[]=[];touchPage.on('pageerror',(e:any)=>touchErrors.push(e.message));
+ await touchPage.goto(loginUrl(f.base));await touchPage.waitForFunction(()=>(window as any).__consoleReady===true,null,{timeout:15000});await go(touchPage,f.base,'#/chat');
+ assert.equal(await touchPage.evaluate(()=>matchMedia('(hover:none)').matches),true,'touch layout is exercised without hover');
+ const touchTrigger=touchPage.locator('.chat-row-menu summary').first();assert.equal(await touchTrigger.evaluate((el:any)=>getComputedStyle(el.parentElement).opacity),'1','row menu remains visible without hover');await touchTrigger.click();assert.equal(await touchTrigger.evaluate((el:any)=>el.parentElement.open),true);
+ await touchPage.locator('.project-picker-trigger').click();const mobileBounds=await touchPage.locator('.project-picker-menu').evaluate((el:any)=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,vw:innerWidth,vh:innerHeight,height:r.height};});assert.ok(mobileBounds.left>=0&&mobileBounds.right<=mobileBounds.vw&&mobileBounds.top>=0&&mobileBounds.bottom<=mobileBounds.vh,JSON.stringify(mobileBounds));
+ if(screenshotDir)await touchPage.screenshot({path:join(screenshotDir,'chat-after-mobile-project-picker.png')});
+ await touchPage.fill('[data-bind="project-filter"]','sample-project-24');await touchPage.waitForFunction(()=>[...document.querySelectorAll('.project-picker-option')].filter((el:any)=>!el.hidden).length===1);assert.equal(await touchPage.locator('.project-picker-option:not([hidden])').count(),1);
+ const mobileOverflow=await touchPage.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth}));assert.equal(mobileOverflow.scroll,mobileOverflow.width,'the project menu does not cause horizontal overflow on mobile');assert.deepEqual(touchErrors,[],touchErrors.join('\\n'));assert.deepEqual(errors,[],errors.join('\\n'));
 });

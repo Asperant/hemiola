@@ -79,7 +79,18 @@ export default {
   bind(name,value,el,ctx){
    if(name==='search')setQuery({q:value||null});
    if(name==='thread-model')saveConversationModel(value,el,ctx);
-   if(name==='new-project')rememberChoice({project:value||null});
+   if(name==='new-project'){
+    rememberChoice({project:value||null});const picker=el.closest('[data-project-picker]'),label=el.options[el.selectedIndex]?.textContent||'Projesiz sohbet',trigger=picker?.querySelector('.project-picker-trigger');
+    if(trigger){picker.querySelector('.project-picker-current').textContent=label;trigger.setAttribute('aria-label',`Proje seç: ${label}`);}
+    for(const option of picker?.querySelectorAll('[data-project-root]')||[])option.setAttribute('aria-selected',String(option.dataset.projectRoot===(value||'')));
+   }
+   if(name==='project-filter'){
+    projectSearch=value;
+    const query=value.trim().toLocaleLowerCase('tr');
+    const options=el.closest('[data-project-picker]')?.querySelectorAll('[data-project-root]')||[];
+    for(const option of options)option.hidden=!!query&&!`${option.dataset.projectName||''} ${option.dataset.projectRoot||''}`.toLocaleLowerCase('tr').includes(query);
+    const empty=el.closest('[data-project-picker]')?.querySelector('[data-project-empty]');if(empty)empty.hidden=[...options].some(option=>!option.hidden);
+   }
    if(name==='new-model'){rememberChoice({model:value==='auto'?null:value});updateChatComposerModel(el.closest('[data-chat-composer]'),parseModel(value));}
    rememberApprovalDraft(name,value);
   },
@@ -92,17 +103,31 @@ export default {
   },
   'toggle-archived'(arg){setQuery({archived:arg==='1'?null:'1',q:null});},
   'open-task-drawer'(arg){if(/^[0-9a-f-]{36}$/i.test(String(arg)))setQuery({drawer:'task:'+arg});},
-  'rename-chat'(arg,el,ctx){const conv=currentConversation(ctx);if(conv)renameDialog(conv,ctx);},
-  'chat-details'(arg,el,ctx){const conv=currentConversation(ctx),detail=ctx.model?.detail?.ok?ctx.model.detail.data:null;if(conv&&detail)detailsDialog(conv,detail);},
-  async 'archive-chat'(arg,el,ctx){const conv=currentConversation(ctx);if(!conv)return;const archived=arg==='1';el.disabled=true;try{await post('/api/conversations/'+escPath(conv.id),{archived,revision:conv.updated_at});toast(archived?'Sohbet arşivlendi.':'Sohbet arşivden çıkarıldı.');location.hash='#/chat';}catch(e){toast(e.status===409?'Sohbet başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Sohbet güncellenemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
+  'open-project-picker'(arg,el){const root=el.closest('[data-project-picker]');if(!root)return;const menu=root.querySelector('.project-picker-menu'),trigger=root.querySelector('.project-picker-trigger');menu.hidden=false;trigger.setAttribute('aria-expanded','true');root.dataset.open='true';root.querySelector('[data-bind="project-filter"]')?.focus();},
+  'close-project-picker'(arg,el){closeProjectPicker(el.closest('[data-project-picker]'),arg!=='outside');},
+  'select-project'(arg,el){
+   const root=el.closest('[data-project-picker]'),select=root?.querySelector('[data-bind="new-project"]');if(!root||!select||select.disabled)return;
+   select.value=arg||'';select.dispatchEvent(new Event('change',{bubbles:true}));projectSearch='';
+   const selected=select.options[select.selectedIndex],trigger=root.querySelector('.project-picker-trigger'),label=selected?.textContent||'Projesiz sohbet';root.querySelector('.project-picker-current').textContent=label;trigger.title=selected?.title||'Asistanın üzerinde çalışacağı proje klasörü';trigger.setAttribute('aria-label',`Proje seç: ${label}`);
+   root.querySelector('[data-bind="project-filter"]').value='';for(const option of root.querySelectorAll('[data-project-root]'))option.hidden=false;
+   for(const option of root.querySelectorAll('[data-project-root]'))option.setAttribute('aria-selected',String(option.dataset.projectRoot===arg));
+   root.querySelector('[data-project-empty]').hidden=true;closeProjectPicker(root,true);
+  },
+  'rename-chat'(arg,el,ctx){const conv=conversationForAction(ctx,el);if(conv)renameDialog(conv,ctx);},
+  async 'chat-details'(arg,el,ctx){
+   const conv=conversationForAction(ctx,el);if(!conv)return;
+   const detail=ctx.route.id===conv.id&&ctx.model?.detail?.ok?ctx.model.detail.data:await get('/api/conversations/'+escPath(conv.id)).catch(()=>null);
+   if(detail)detailsDialog(conv,detail);
+  },
+  async 'archive-chat'(arg,el,ctx){const conv=conversationForAction(ctx,el);if(!conv)return;const archived=arg==='1';el.disabled=true;try{await post('/api/conversations/'+escPath(conv.id),{archived,revision:conv.updated_at});toast(archived?'Sohbet arşivlendi.':'Sohbet arşivden çıkarıldı.');if(ctx.route.id===conv.id)location.hash='#/chat';else ctx.refresh();}catch(e){toast(e.status===409?'Sohbet başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Sohbet güncellenemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
   'delete-chat'(arg,el,ctx){
-   const conv=currentConversation(ctx);if(!conv)return;
+   const conv=conversationForAction(ctx,el);if(!conv)return;
    confirmDialog({title:'Sohbeti sil',summary:`“${conv.title||'Yeni sohbet'}” kalıcı olarak silinsin mi?`,confirmLabel:'Sohbeti sil',danger:true,
     effects:[['Ne olacak','Bu sohbetteki bütün mesajlar ve yüklenen ekler silinir.'],['Etki','Sohbetten başlatılan görevlerin geçmişi ve proje dosyaları korunur.'],['Geri alma','Silinen sohbet geri getirilemez; isterseniz önce “Arşivle” seçeneğini kullanın.']],
-    run:async()=>{await post('/api/conversations/'+escPath(conv.id)+'/delete',{});toast('Sohbet silindi.');location.hash='#/chat';}});
+    run:async()=>{await post('/api/conversations/'+escPath(conv.id)+'/delete',{});toast('Sohbet silindi.');if(ctx.route.id===conv.id)location.hash='#/chat';else ctx.refresh();}});
   },
   'new-context'(arg,el,ctx){
-   const conv=currentConversation(ctx);if(!conv)return;
+   const conv=conversationForAction(ctx,el);if(!conv)return;
    confirmDialog({title:'Yeni bağlam başlat',summary:'Asistanın önceki konuşmayı hatırlama biçimi sıfırlansın mı?',confirmLabel:'Yeni bağlam başlat',
     effects:[['Ne olacak','Sağlayıcı oturumu sıfırlanır; sonraki yanıt temiz bir oturumla başlar.'],['Etki','Sohbet geçmişiniz ve ekler korunur.'],['Geri alma','Oturum eski haline getirilemez; gerekirse konuyu yeniden anlatabilirsiniz.']],
     run:async()=>{await post('/api/conversations/'+escPath(conv.id)+'/new-context',{});toast('Yeni bağlam başlatıldı; sohbet geçmişi korundu.');ctx.refresh();}});
@@ -123,7 +148,7 @@ export default {
     if(!ctx.route.id)location.hash='#/chat/'+encodeURIComponent(id);else ctx.refresh();
    }catch(e){
     // A first message that fails (missing project folder, unavailable model) must not leave an empty "Yeni sohbet" behind or keep the project picker locked: the person has to be able to fix the choice and send again.
-    if(createdHere&&form?._conversationId&&!(form._chatAttachments||[]).length){const orphan=form._conversationId;form._conversationId=null;try{await post('/api/conversations/'+escPath(orphan)+'/delete',{});}catch{/* the empty chat stays in the list; nothing else to do */}const picker=form.querySelector('[data-bind="new-project"]');if(picker){picker.disabled=false;picker.title='';}}
+    if(createdHere&&form?._conversationId&&!(form._chatAttachments||[]).length){const orphan=form._conversationId;form._conversationId=null;try{await post('/api/conversations/'+escPath(orphan)+'/delete',{});}catch{/* the empty chat stays in the list; nothing else to do */}const picker=form.querySelector('[data-bind="new-project"]');if(picker){picker.disabled=false;picker.title='';}const trigger=form.querySelector('.project-picker-trigger');if(trigger)trigger.disabled=false;}
     toast(e.message||'Mesaj gönderilemedi; metniniz korunuyor.',{tone:'bad'});el.disabled=false;}
   },
   'start-task-from-chat'(arg){const hint=taskHints.get(String(arg));if(!hint){toast('İstek metni bulunamadı; Görevler sayfasından başlatın.',{tone:'warn'});return;}openNewTask({cwd:hint.cwd,prompt:hint.prompt});},
@@ -166,7 +191,8 @@ export default {
    h('div',{class:'chat-list-head'},h('h2',null,archived?'Arşiv':'Sohbetler')),
    h('button',{class:'btn primary chat-new',type:'button','data-act':'new-chat'},icon('plus'),'Yeni sohbet'),
    h('input',{class:'input chat-search',type:'search',value:route.query.q||'','data-bind':'search',placeholder:'Sohbetlerde ara…','aria-label':'Sohbetlerde ara'}),
-   !m.list?.ok?errBox(m.list?.error||'Sohbetler alınamadı.'):rows.length?h('nav',{class:'chat-conversations','aria-label':archived?'Arşivlenmiş sohbetler':'Konuşma listesi'},rows.map(c=>h('a',{class:['chat-row',route.id===c.id&&'selected'],href:link({route:'chat',id:c.id,query:archived?{archived:'1'}:{}}),'aria-current':route.id===c.id?'page':null},h('b',{class:'trunc'},c.title||'Yeni sohbet'),h('span',{class:'chat-preview'},c.last_message||'Henüz mesaj yok'),h('span',{class:'faint'},fmtAgo(c.updated_at,ctx.serverNow()))))):empty(route.query.q?'Eşleşen sohbet yok':archived?'Arşivlenmiş sohbet yok':'Henüz sohbet yok',route.query.q?'Farklı bir kelime deneyin.':archived?'Arşivlenen sohbetler burada görünür.':'Aşağıdaki kutuya yazarak başlayın.'),
+   !m.list?.ok?errBox(m.list?.error||'Sohbetler alınamadı.'):rows.length?h('nav',{class:'chat-conversations','aria-label':archived?'Arşivlenmiş sohbetler':'Konuşma listesi'},rows.map(c=>h('div',{class:'chat-row-wrap','data-k':`chat-row-${c.id}`},
+    h('a',{class:['chat-row',route.id===c.id&&'selected'],href:link({route:'chat',id:c.id,query:archived?{archived:'1'}:{}}),'aria-current':route.id===c.id?'page':null},h('b',{class:'trunc','title':c.title||'Yeni sohbet'},c.title||'Yeni sohbet'),h('span',{class:'chat-preview','title':c.last_message||''},c.last_message||'Henüz mesaj yok'),h('span',{class:'faint'},fmtAgo(c.updated_at,ctx.serverNow()))),conversationMenu(c,{row:true})))):empty(route.query.q?'Eşleşen sohbet yok':archived?'Arşivlenmiş sohbet yok':'Henüz sohbet yok',route.query.q?'Farklı bir kelime deneyin.':archived?'Arşivlenen sohbetler burada görünür.':'Aşağıdaki kutuya yazarak başlayın.'),
    firstPage.length>=60&&!moreChats.done?h('button',{class:'btn ghost sm',type:'button','data-act':'load-more-chats'},'Daha eski sohbetler'):null,
    h('button',{class:'btn ghost sm chat-archive-toggle',type:'button','data-act':'toggle-archived','data-arg':archived?'1':'0'},archived?'Etkin sohbetlere dön':'Arşivlenmiş sohbetler'));
   const main=route.id?renderThread({m,detail,available,ctx,route,maxAttachmentBytes}):renderWelcome({m,projects,available,ctx,maxAttachmentBytes});
@@ -178,6 +204,22 @@ export default {
 export function enabledChatModels(rows){return (rows||[]).filter(m=>m.enabled===true&&m.supported===true&&m.providerEnabled!==false);}
 function modelsOf(result){return result?.ok?enabledChatModels(result.data.models||[]):[];}
 const currentConversation=ctx=>ctx.model?.detail?.ok?ctx.model.detail.data.conversation:null;
+function conversationForAction(ctx,el){
+ const id=el?.dataset.chatId;if(!id)return currentConversation(ctx);
+ if(ctx.route.id===id&&ctx.model?.detail?.ok)return ctx.model.detail.data.conversation;
+ return [...(ctx.model?.list?.ok?ctx.model.list.data.items:[]),...moreChats.items].find(item=>item.id===id)||null;
+}
+function conversationMenu(conv,{row=false}={}){
+ const id=conv.id;
+ return h('details',{class:['chat-manage',row&&'chat-row-menu'],'data-chat-id':id,'data-k':row?`chat-menu-${id}`:null},
+  h('summary',{class:'btn sm ghost chat-manage-trigger','aria-label':`Sohbet işlemleri: ${conv.title||'Yeni sohbet'}`,title:'Sohbet işlemleri'},icon('more')),
+  h('div',{class:'chat-manage-menu'},
+   h('button',{type:'button','data-act':'rename-chat','data-chat-id':id},'Yeniden adlandır'),
+   h('button',{type:'button','data-act':'new-context','data-chat-id':id},'Yeni bağlam başlat'),
+   h('button',{type:'button','data-act':'archive-chat','data-chat-id':id,'data-arg':conv.archived?'0':'1'},conv.archived?'Arşivden çıkar':'Arşivle'),
+   h('button',{type:'button','data-act':'chat-details','data-chat-id':id},'Ayrıntılar ve kullanım'),
+   h('button',{type:'button',class:'danger-text','data-act':'delete-chat','data-chat-id':id},'Sohbeti sil')));
+}
 function effortName(e){return ({low:'düşük',medium:'orta',high:'yüksek',xhigh:'çok yüksek',max:'en yüksek'})[e]||e;}
 function parseModelPref(value){try{return typeof value==='string'?JSON.parse(value):value;}catch{return null;}}
 
@@ -188,8 +230,25 @@ function modelSelect(models,value,name,revision=null){
  return h('select',{class:'input model-select','data-bind':name,'data-user-state':name==='new-model'?'':null,'data-revision':revision==null?null:String(revision),'data-saved-value':modelKey(value),'aria-label':'Model','title':'Yanıtı hangi modelin vereceği. Otomatik seçim uygun modeli kendisi seçer.'},
   h('option',{value:'auto',selected:!value},'Model: Otomatik'),[...groups].map(([provider,list])=>h('optgroup',{label:providerName(provider)},list.flatMap(optionsFor))));
 }
+let projectSearch='';
+function closeProjectPicker(root,restoreFocus=false){
+ if(!root)return;
+ root.dataset.open='false';const menu=root.querySelector('.project-picker-menu'),trigger=root.querySelector('.project-picker-trigger');
+ if(menu)menu.hidden=true;if(trigger){trigger.setAttribute('aria-expanded','false');if(restoreFocus)trigger.focus();}
+}
 function projectSelect(items,name,value){
- return h('select',{class:'input project-select','data-bind':name,'data-user-state':'','aria-label':'Proje','title':'Asistanın üzerinde çalışacağı proje klasörü'},h('option',{value:'',selected:!value},'Projesiz sohbet'),items.map(p=>h('option',{value:p.root,selected:value===p.root,title:p.root},p.name)));
+ const selected=items.find(p=>p.root===value),label=selected?.name||'Projesiz sohbet',query=projectSearch.trim().toLocaleLowerCase('tr');
+ const options=[{root:'',name:'Projesiz sohbet'},...items].map(p=>{
+  const matches=!query||`${p.name} ${p.root}`.toLocaleLowerCase('tr').includes(query),chosen=(p.root||'')===(value||'');
+  return h('button',{type:'button',class:['project-picker-option',chosen&&'selected'],role:'option','aria-selected':String(chosen),'data-project-root':p.root||'','data-project-name':p.name,'data-arg':p.root||'','data-act':'select-project',hidden:!matches},h('span',{class:'project-option-name'},p.name),chosen?h('span',{class:'project-option-current'},'Seçili'):null);
+ });
+ const select=h('select',{hidden:true,class:'project-select','data-bind':name,'data-user-state':'','aria-label':'Proje'},h('option',{value:'',selected:!value},'Projesiz sohbet'),items.map(p=>h('option',{value:p.root,selected:value===p.root,title:p.root},p.name)));
+ return h('div',{class:'project-picker','data-project-picker':'','data-open':'false'},select,
+  h('button',{class:'input project-picker-trigger','data-act':'open-project-picker',type:'button','aria-haspopup':'listbox','aria-controls':'chat-project-options','aria-expanded':'false','aria-label':`Proje seç: ${label}`,'data-keep-attrs':'aria-expanded',title:selected?.root||'Asistanın üzerinde çalışacağı proje klasörü'},h('span',{class:'project-picker-current'},label),icon('chevron')),
+  h('div',{class:'project-picker-menu','data-keep-attrs':'hidden',hidden:true},
+   h('input',{class:'input project-picker-search',type:'search',value:projectSearch,'data-bind':'project-filter','data-user-state':'','aria-label':'Projelerde ara',placeholder:'Proje ara…'}),
+   h('div',{class:'project-picker-options','id':'chat-project-options','role':'listbox','aria-label':'Proje seçimi'},options),
+   h('p',{class:'project-picker-empty faint','data-project-empty':'',hidden:options.some(o=>!o.hidden)},'Eşleşen proje yok')));
 }
 /** Chat notices are shown once, in one calm line, instead of repeating technical status. */
 function notice(m){
@@ -288,12 +347,7 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
   h('header',{class:'chat-thread-head'},
    h('a',{class:'chat-back mobile-only',href:'#/chat','aria-label':'Sohbet listesine dön'},icon('chevron')),
    h('div',{class:'grow min-w-0'},h('h1',{class:'trunc'},conv.title||'Yeni sohbet'),h('div',{class:'chat-project faint trunc',title:conv.project_root||''},conv.project_root?projectName(conv.project_root):'Projesiz sohbet')),
-   h('details',{class:'chat-manage'},h('summary',{class:'btn sm ghost','aria-label':'Sohbet işlemleri',title:'Sohbet işlemleri'},icon('more')),h('div',{class:'chat-manage-menu'},
-    h('button',{type:'button','data-act':'rename-chat'},'Yeniden adlandır'),
-    h('button',{type:'button','data-act':'new-context'},'Yeni bağlam başlat'),
-    h('button',{type:'button','data-act':'archive-chat','data-arg':conv.archived?'0':'1'},conv.archived?'Arşivden çıkar':'Arşivle'),
-    h('button',{type:'button','data-act':'chat-details'},'Ayrıntılar ve kullanım'),
-    h('button',{type:'button',class:'danger-text','data-act':'delete-chat'},'Sohbeti sil')))),
+   conversationMenu(conv)),
   notice(m),
   h('div',{class:'chat-messages',role:'log','aria-label':'Sohbet mesajları','aria-live':'polite'},h('div',{class:'chat-flow'},nextBefore?h('div',{class:'chat-older',role:'note'},h('span',{class:'faint'},'Bu sohbetin daha eski mesajları var. '),btn('Önceki mesajları göster',{act:'load-older-messages',arg:String(nextBefore),cls:'sm'})):null,messagesView,status,actions)),
   composer({disabled:!ctx.route.id,conversationId:ctx.route.id,projectRoot:conv.project_root,selectedModel,models:available,maxAttachmentBytes,activeTurn:active||null,
