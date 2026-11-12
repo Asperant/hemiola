@@ -119,7 +119,7 @@ export default {
     const id=ctx.route.id||await ensureConversation(form);
     const hasImage=(form._chatAttachments||[]).some(a=>a.kind==='image'),model=form._chatSelectedModel;
     await post('/api/conversations/'+escPath(id)+'/messages',{content,attachmentIds:(form._chatAttachments||[]).map(a=>a.id),...(form._imageContinue===true&&hasImage&&model?{unverifiedImageModel:{provider:model.provider,model:model.model,effort:model.effort??null}}:{})});
-    if(input)input.value='';saveDraft(ctx.route.id||'new','');form._chatAttachments=[];form._imageContinue=false;form._conversationId=null;
+    if(input)input.value='';saveDraft(ctx.route.id||'new','');form._chatAttachments=[];form._imageContinue=false;form._conversationId=null;if(status&&!status.dataset.error)status.textContent='';
     if(!ctx.route.id)location.hash='#/chat/'+encodeURIComponent(id);else ctx.refresh();
    }catch(e){
     // A first message that fails (missing project folder, unavailable model) must not leave an empty "Yeni sohbet" behind or keep the project picker locked: the person has to be able to fix the choice and send again.

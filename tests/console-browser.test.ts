@@ -667,6 +667,7 @@ test('chat on desktop (1440): choose a project and model, send, attach a file, r
  await page.waitForFunction(()=>document.querySelector('[data-chat-upload-status]')?.textContent?.includes('Dosyalar eklendi'),null,{timeout:10000});
  assert.match(await text(page,'.chat-attachment-list'),/notes\.txt/);assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM attachments WHERE conversation_id=?').get(id) as any).n,1);
  await page.click('.chat-attachment-chip button[data-act="remove-chat-attachment"]');await page.waitForFunction(()=>!document.querySelector('.chat-attachment-chip'),null,{timeout:10000});
+ assert.equal(await page.locator('[data-chat-upload-status]').textContent(),'','removing the last file clears the stale success message');
  assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM attachments WHERE conversation_id=? AND delete_pending=0').get(id) as any).n,0,'removing the chip deletes the upload');
  await page.locator('[data-chat-files]').setInputFiles({name:'keep.md',mimeType:'text/markdown',buffer:Buffer.from('# keep\n')});await page.waitForFunction(()=>document.querySelector('[data-chat-upload-status]')?.textContent?.includes('Dosyalar eklendi'),null,{timeout:10000});
  await page.fill('.chat-input','Please read the attached notes and explain them');await page.click('.chat-thread-head h1');await page.waitForTimeout(4500);
@@ -675,6 +676,7 @@ test('chat on desktop (1440): choose a project and model, send, attach a file, r
  await page.waitForFunction(()=>[...document.querySelectorAll('.chat-message.user')].at(-1)?.textContent?.includes('Please read the attached notes'),null,{timeout:10000});
  assert.match(await page.locator('.chat-message.user').last().innerText(),/keep\.md/,'sent message shows its attachment');assert.equal((f.store.db.prepare("SELECT COUNT(*) n FROM chat_turns WHERE conversation_id=?").get(id) as any).n,2);
  assert.equal(await page.inputValue('.chat-input'),'','composer clears after sending');
+ assert.equal(await page.locator('[data-chat-upload-status]').textContent(),'','sending the attachment clears the stale success message');
  await go(page,f.base,'#/chat?q=attached');assert.match(await text(page,'.chat-list'),/Please read/,'search finds the conversation by its first message');await go(page,f.base,'#/chat?q=zzzz-no-match');assert.doesNotMatch(await text(page,'.chat-list'),/Please read/);
  const dims=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:innerWidth}));assert.ok(dims.scroll<=dims.width,'no horizontal overflow on desktop chat');
  assert.deepEqual(errors,[],errors.join('\n'));
