@@ -46,7 +46,7 @@ export async function startFixture(o:FixtureOpts={}){
  const timer=setInterval(beat,1000);timer.unref();
  const config=schema.parse(JSON.parse(await import('node:fs').then(f=>f.readFileSync(cfgPath,'utf8'))));
  const res=()=>({cpuRatio:.12,freeMemoryMb:8000,totalMemoryMb:15715,cores:12,cpuState:'measured' as const});
- const panel=createPanel({store,dataDir:data,sourceDir:SOURCE,port:o.port??0,token:TOKEN,config,resources:res,capabilities:async()=>caps,sessionFile:o.sessionFile?join(dir,'sessions.json'):undefined,isAlive:()=>alive,rootUi:o.rootUi??'console',liveConfigPath:cfgPath,
+ const panel=await createPanel({store,dataDir:data,sourceDir:SOURCE,port:o.port??0,token:TOKEN,config,resources:res,capabilities:async()=>caps,sessionFile:o.sessionFile?join(dir,'sessions.json'):undefined,isAlive:()=>alive,rootUi:o.rootUi??'console',liveConfigPath:cfgPath,
   scheduler:{configPath:cfgPath,lock:async<T>(fn:()=>Promise<T>)=>fn(),verifyTimeoutMs:200,sleep:async()=>{},restartWorker:async()=>{if(!o.mockConfigRestart)throw new Error('restart disabled in fixtures');mockPid++;beat();}}} as any);
  await panel.listen();const port=panel.address().port;
  let runner:ChatRunner|null=null;

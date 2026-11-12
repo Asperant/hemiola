@@ -9,13 +9,18 @@ cat > "$HOME/.config/systemd/user/ai-orchestrator-panel.service" <<UNIT
 [Unit]
 Description=Personal Claw AI Orchestrator web panel (127.0.0.1 only)
 After=ai-orchestrator.service
+StartLimitIntervalSec=60s
+StartLimitBurst=5
 [Service]
 Type=simple
 WorkingDirectory=$APP_DIR
 ExecStart=$NODE_BIN $APP_DIR/dist/src/panel/main.js
 Environment=PATH=$HOME/.local/bin:$(dirname "$NODE_BIN"):/usr/local/bin:/usr/bin:/bin
-Restart=always
+Restart=on-failure
 RestartSec=3
+RestartPreventExitStatus=75
+KillMode=mixed
+TimeoutStopSec=15s
 UMask=0077
 NoNewPrivileges=yes
 [Install]

@@ -168,7 +168,7 @@ test('update gate for Antigravity: every quota group needs both windows, and the
 test('panel: real tokens, estimates, request counts and money are separate; quota windows show their own states; leader/final info comes from the real calls',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-panel-final-'));const data=join(dir,'state');const store=new Store(join(data,'state.sqlite3'));
  const source=resolve(fileURLToPath(new URL('../..',import.meta.url)));const TOKEN='c'.repeat(64);
- const panel=createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:schema.parse({}),resources:()=>({cpuRatio:.1,freeMemoryMb:1,totalMemoryMb:2}),capabilities:async()=>[]});await panel.listen();
+ const panel=await createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:schema.parse({}),resources:()=>({cpuRatio:.1,freeMemoryMb:1,totalMemoryMb:2}),capabilities:async()=>[]});await panel.listen();
  t.after(async()=>{await panel.close();store.close();rmSync(dir,{recursive:true,force:true});});
  const base=`http://127.0.0.1:${panel.address().port}`;const login=await fetch(base+'/login?key='+TOKEN,{redirect:'manual'});const cookie=(login.headers.get('set-cookie')||'').split(';')[0]!;const get=async(p:string)=>await (await fetch(base+p,{headers:{cookie}})).json() as any;
  const id=store.submit('Do it','/tmp');store.patch(id,'COMPLETED',{phase:'done',result:'ok',leader:{provider:'codex',model:'gpt-6.1-sol',effort:'medium',status:'final_prepared',finalBy:{provider:'claude',model:'sonnet',effort:'low'},switched:true},memory:{status:'failed',error:'disk full'},rollback:{git:'restored',files:'restored'}});

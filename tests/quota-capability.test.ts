@@ -328,7 +328,7 @@ test('agy groups end to end: exhausted Gemini keeps Antigravity waiting and neve
 test('panel quota status uses the same per-window / per-group gate as the router',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-panel-quota-'));const data=join(dir,'state');const store=new Store(join(data,'state.sqlite3'));
  const source=resolve(fileURLToPath(new URL('../..',import.meta.url)));const TOKEN='b'.repeat(64);
- const panel=createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:schema.parse({}),resources:()=>({cpuRatio:.1,freeMemoryMb:1,totalMemoryMb:2}),capabilities:async()=>[]});await panel.listen();
+ const panel=await createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:schema.parse({}),resources:()=>({cpuRatio:.1,freeMemoryMb:1,totalMemoryMb:2}),capabilities:async()=>[]});await panel.listen();
  t.after(async()=>{await panel.close();store.close();rmSync(dir,{recursive:true,force:true});});
  const base=`http://127.0.0.1:${panel.address().port}`;const login=await fetch(base+'/login?key='+TOKEN,{redirect:'manual'});const cookie=(login.headers.get('set-cookie')||'').split(';')[0]!;
  for(const x of [...pq('claude',{five:95,week:0}),...pq('codex',{five:80,week:70}),...aq({g5:3,p5:90})])store.receipt('quota_snapshots',x);

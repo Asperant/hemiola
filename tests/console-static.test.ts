@@ -30,7 +30,7 @@ test('static serving: traversal, dotfiles, unknown extensions, directories and s
  mkdirSync(join(tmp,'src/panel/console/js'),{recursive:true});mkdirSync(join(tmp,'src/panel/public'),{recursive:true});writeFileSync(join(tmp,'src/panel/console/index.html'),'<!doctype html>ok');writeFileSync(join(tmp,'src/panel/console/js/ok.js'),'export {}');
  writeFileSync(join(tmp,'secret.js'),'SECRET');writeFileSync(join(tmp,'src/panel/console/data.json'),'{}');writeFileSync(join(tmp,'src/panel/console/js/.hidden.js'),'x');
  symlinkSync(join(tmp,'secret.js'),join(tmp,'src/panel/console/js/evil.js'));symlinkSync(tmp,join(tmp,'src/panel/console/linkdir'));
- const store=new Store(join(tmp,'state','s.sqlite3'));const panel=createPanel({store,dataDir:join(tmp,'state'),sourceDir:tmp,port:0,token:'b'.repeat(64),config:schema.parse({}),resources:()=>({cpuRatio:0,freeMemoryMb:1,totalMemoryMb:2}),capabilities:async()=>[]} as any);
+ const store=new Store(join(tmp,'state','s.sqlite3'));const panel=await createPanel({store,dataDir:join(tmp,'state'),sourceDir:tmp,port:0,token:'b'.repeat(64),config:schema.parse({}),resources:()=>({cpuRatio:0,freeMemoryMb:1,totalMemoryMb:2}),capabilities:async()=>[]} as any);
  await panel.listen();t.after(async()=>{await panel.close();store.close();});const base=`http://127.0.0.1:${panel.address().port}`;
  assert.equal((await fetch(base+'/next/js/ok.js')).status,200);
  const raw=(path:string)=>new Promise<number>(res=>{import('node:http').then(({request})=>{const rq=request({host:'127.0.0.1',port:panel.address().port,path,method:'GET'},r=>{r.resume();res(r.statusCode||0);});rq.on('error',()=>res(0));rq.end();});});

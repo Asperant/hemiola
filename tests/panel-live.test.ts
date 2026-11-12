@@ -20,7 +20,7 @@ const hb=(o:Record<string,unknown>={},calls:any[]=[])=>({pid:999,at:NOW-1000,int
 
 async function setup(t:any,o:{alive?:boolean}={}){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-live-'));const data=join(dir,'state');mkdirSync(data,{recursive:true});const store=new Store(join(data,'state.sqlite3'));let capsCalls=0;let clock=NOW;
- const panel=createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:schema.parse({}),resources:()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}),capabilities:async()=>{capsCalls++;return caps;},now:()=>clock,isAlive:()=>o.alive??true} as any);
+ const panel=await createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:schema.parse({}),resources:()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}),capabilities:async()=>{capsCalls++;return caps;},now:()=>clock,isAlive:()=>o.alive??true} as any);
  await panel.listen();const base=`http://127.0.0.1:${panel.address().port}`;t.after(async()=>{await panel.close();store.close();rmSync(dir,{recursive:true,force:true});});
  const r=await fetch(base+'/login?key='+TOKEN,{redirect:'manual'});const cookie=(r.headers.get('set-cookie')||'').split(';')[0]!;
  const get=(p:string)=>fetch(base+p,{headers:{cookie}});const live=async(id:string,after=0)=>await (await get(`/api/tasks/${id}/live?after=${after}`)).json() as any;

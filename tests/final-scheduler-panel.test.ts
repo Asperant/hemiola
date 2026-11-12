@@ -34,7 +34,7 @@ async function setup(t:any,o:{config?:Record<string,unknown>;restart?:(w:ReturnT
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-sched-panel-'));const data=join(dir,'state');mkdirSync(data,{recursive:true});const cfgDir=join(dir,'cfg');mkdirSync(cfgDir);const configPath=join(cfgDir,'config.json');
  writeFileSync(configPath,JSON.stringify({providerConcurrency:2,maxAgents:3,providers:['claude','codex','antigravity'],futureUnknownKey:{keep:true},...(o.config??{})},null,2)+'\n',{mode:0o600});
  const store=new Store(join(data,'state.sqlite3'));const worker=fakeWorker(data,configPath);let calls=0;
- const panel=createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:schema.parse({}),liveConfigPath:configPath,resources:()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}),capabilities:async()=>caps,
+ const panel=await createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:schema.parse({}),liveConfigPath:configPath,resources:()=>({cpuRatio:.1,freeMemoryMb:8000,totalMemoryMb:16000}),capabilities:async()=>caps,
   scheduler:{configPath,verifyTimeoutMs:o.verifyTimeoutMs??1500,sleep:(ms:number)=>new Promise<void>(r=>setTimeout(r,Math.min(ms,5))),...(o.realLock?{}:{lock:<T>(fn:()=>Promise<T>)=>fn()}),restartWorker:async()=>{calls++;worker.restarts=calls;if(o.restart)await o.restart(worker,calls);else worker.restart();}}} as any);
  await panel.listen();const base=`http://127.0.0.1:${panel.address().port}`;
  t.after(async()=>{await panel.close();store.close();rmSync(dir,{recursive:true,force:true});});

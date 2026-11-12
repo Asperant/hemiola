@@ -28,7 +28,7 @@ const resources=()=>({cpuRatio:.25,freeMemoryMb:4000,totalMemoryMb:8000});
 async function setup(t:any,extra:Record<string,unknown>={}){
  const dir=mkdtempSync(join(tmpdir(),'orchestrator-panel-test-'));const cwd=join(dir,'project');mkdirSync(cwd);const data=join(dir,'state');
  const store=new Store(join(data,'state.sqlite3'));
- const panel=createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:config(),resources,capabilities:async()=>caps,sessionFile:join(data,'sessions.json'),...extra} as any);
+ const panel=await createPanel({store,dataDir:data,sourceDir:source,port:0,token:TOKEN,config:config(),resources,capabilities:async()=>caps,sessionFile:join(data,'sessions.json'),...extra} as any);
  await panel.listen();const port=panel.address().port;
  t.after(async()=>{await panel.close();store.close();rmSync(dir,{recursive:true,force:true});});
  return {dir,cwd,data,store,panel,port,base:`http://127.0.0.1:${port}`};
@@ -280,7 +280,7 @@ test('SSE announces database changes live and a restarted panel reconnects with 
  // "service restart": new panel instance on the same database + session file keeps the browser logged in
  const port=f.port;await f.panel.close();await new Promise(r=>setTimeout(r,150));// let the HTTP client observe the closed keep-alive sockets
  
- const again=createPanel({store:f.store,dataDir:f.data,sourceDir:source,port,token:TOKEN,config:config(),resources,capabilities:async()=>caps,sessionFile:join(f.data,'sessions.json')});await again.listen();t.after(()=>again.close());
+ const again=await createPanel({store:f.store,dataDir:f.data,sourceDir:source,port,token:TOKEN,config:config(),resources,capabilities:async()=>caps,sessionFile:join(f.data,'sessions.json')});await again.listen();t.after(()=>again.close());
  const o=await fetch(f.base+'/api/overview',{headers:{cookie:s.cookie,connection:'close'}});assert.equal(o.status,200);assert.equal((await o.json() as any).counts.total,1);
  assert.equal(statSync(join(f.data,'sessions.json')).mode&0o777,0o600);assert.ok(!readFileSync(join(f.data,'sessions.json'),'utf8').includes(s.cookie.split('=')[1]!));
 });

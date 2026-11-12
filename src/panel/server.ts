@@ -1,6 +1,6 @@
 import {createServer,type IncomingMessage,type ServerResponse,type Server} from 'node:http';
 import {randomBytes,timingSafeEqual,createHash} from 'node:crypto';
-import {readFileSync,readdirSync,writeFileSync,renameSync,existsSync,lstatSync,realpathSync,statSync,mkdirSync,chmodSync,unlinkSync} from 'node:fs';
+import {readFileSync,readdirSync,writeFileSync,renameSync,existsSync,lstatSync,realpathSync,statSync} from 'node:fs';
 import {join,extname,sep,isAbsolute} from 'node:path';
 import type {Store} from '../queue/task-store.js';
 import type {Config} from '../../config/schema.js';
@@ -24,6 +24,7 @@ import {parseTaskPolicy} from '../policy.js';
 import {projectOf} from './projects-api.js';
 import {createChatApi} from './chat-api.js';
 import {readBoundedUpload,AttachmentTooLarge,ChatAttachments} from '../chat/attachments.js';
+import {acquirePanelSingleton,type PanelSingletonLease} from './singleton-lock.js';
 
 export type PanelOptions={store:Store;dataDir:string;sourceDir:string;port:number;token:string;config:Config;resources:()=>unknown;sessionFile?:string;capabilities:()=>Promise<Capability[]>;now?:()=>number;/** scheduler management; production uses systemctl --user + the maintenance lock, tests inject fakes */isAlive?:(pid:number)=>boolean;scheduler?:Partial<Pick<AdminDeps,'configPath'|'restartWorker'|'lock'|'sleep'|'verifyTimeoutMs'>>;
  /** which UI `/` serves: the legacy panel (default) or the operations console. The other one stays reachable at `/legacy/` resp. `/next/`. */rootUi?:'legacy'|'console';
@@ -33,19 +34,14 @@ const SESSION_MS=12*3600*1000;
 
 const same=(a:string,b:string)=>{const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);};
 
-/** Prevents a second panel process from sweeping/serving the same attachment store concurrently. */
-export function acquirePanelSingleton(dataDir:string){
- mkdirSync(dataDir,{recursive:true,mode:0o700});chmodSync(dataDir,0o700);const lock=join(dataDir,'panel.pid'),token=`${process.pid}:${randomBytes(12).toString('hex')}`;
- // Never reclaim an existing lock by PID inspection: between the check and unlink,
- // another process could replace a stale lock with its fresh live lock.
- try{writeFileSync(lock,token,{flag:'wx',mode:0o600});return ()=>{try{if(readFileSync(lock,'utf8')===token)unlinkSync(lock);}catch{}};}
- catch(e:any){if(e.code==='EEXIST')throw new Error('Panel singleton lock already exists; refusing to sweep shared data. Remove it only after confirming no panel process is running.');throw e;}
-}
-
 /** Local-only control panel. Binds to loopback; authenticated by a local session cookie + CSRF token + Origin/Host checks. */
-export function createPanel(opts:PanelOptions){
+export async function createPanel(opts:PanelOptions){
+ const lease=await acquirePanelSingleton(opts.dataDir);
+ try{return createPanelLocked(opts,lease);}
+ catch(error){await lease.release();throw error;}
+}
+function createPanelLocked(opts:PanelOptions,lease:PanelSingletonLease){
  const {store}=opts;const now=opts.now??Date.now;const startedAt=now();const rootUi=opts.rootUi??'legacy';
- const releasePanelLock=acquirePanelSingleton(opts.dataDir);
  const startupConfig=opts.config;
  // Config freshness: the worker reads its config once at start; the panel must not judge quota/safety with a stale copy of its own.
  let cfgCache:{at:number;value:Config;error:string|null}={at:-1e15,value:startupConfig,error:null};
@@ -70,8 +66,7 @@ export function createPanel(opts:PanelOptions){
  const workerH=()=>L.workerHealth(heartbeat(),now(),opts.isAlive);
  const admin=createSchedulerAdmin({configPath:opts.scheduler?.configPath??configPath,dataDir:opts.dataDir,store,quotaRows:()=>q.quotaStatus(store,policy(),now()) as any,now,...opts.scheduler});
  const consoleApi=createConsoleApi({store,dataDir:opts.dataDir,sourceDir:opts.sourceDir,now,heartbeat,workerH,config:()=>fresh().value,configError:()=>fresh().error,policy,caps,admin,resources:opts.resources,resourceHistory:()=>resHistory,panel:()=>({pid:process.pid,startedAt,port,sessions:sessions.size,rootUi})});
- try{const attachmentStore=new ChatAttachments(store.db,opts.dataDir);attachmentStore.recoverPendingDeletes();attachmentStore.sweepOrphans();}// one startup pass before this panel begins accepting upload requests; turn handling never sweeps
- catch(e){releasePanelLock();throw e;}
+ const attachmentStore=new ChatAttachments(store.db,opts.dataDir);attachmentStore.recoverPendingDeletes();attachmentStore.sweepOrphans();// one startup pass before this panel begins accepting upload requests; turn handling never sweeps
  const chatApi=createChatApi({store,dataDir:opts.dataDir,attachmentMaxBytes:()=>fresh().value.chatAttachmentMaxBytes,sandboxReady:()=>fresh().error===null&&fresh().value.sandboxMode==='enforce-agents',workerReady:()=>workerH().canProgress,modelEnabled:model=>{const row=store.db.prepare('SELECT enabled,supported FROM model_preferences WHERE provider=? AND model=?').get(model.provider,model.model) as {enabled:number;supported:number}|undefined;return !!row&&row.enabled===1&&row.supported===1;},modelEffortSupported:model=>{const cache=capsCache;if(!model.effort||!cache||now()-cache.at>120_000)return false;const capability=cache.value.find(c=>c.provider===model.provider);if(!capability?.models.includes(model.model)||model.provider==='antigravity')return false;const suffix=/-(low|medium|high|xhigh|max)$/.exec(model.model)?.[1];const efforts=capability.metadata?.[model.model]?.efforts??(suffix?[suffix]:[]);return efforts.includes(model.effort);},revertTask:(taskId,expect)=>withMaintenance(opts.dataDir,async()=>revertTaskCommit(store,taskId,expect))});
 
  const headers={'Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'};
@@ -224,6 +219,7 @@ export function createPanel(opts:PanelOptions){
  timer.unref();
 
  const server:Server=createServer(async(req,res)=>{
+  if(lockLost)return fail(res,503,'Panel tekil çalışma kilidi kayboldu.');
   try{
    if(!hosts.has(String(req.headers.host)))return fail(res,403,'Geçersiz Host başlığı.');
    const url=new URL(req.url||'/','http://'+req.headers.host);
@@ -266,6 +262,7 @@ export function createPanel(opts:PanelOptions){
    return fail(res,500,'Sunucu hatası.');
   }
  });
- server.on('close',()=>{clearInterval(timer);clearInterval(resTimer);releasePanelLock();});
- return {server,sessions,address:()=>server.address() as {address:string;port:number},listen:()=>new Promise<void>((resolve,reject)=>{server.once('error',error=>{releasePanelLock();reject(error);});server.listen(opts.port,'127.0.0.1',()=>{allow((server.address() as any).port);resolve();});}),close:()=>new Promise<void>(resolve=>{for(const r of streams)r.end();clearInterval(timer);clearInterval(resTimer);if(!server.listening){releasePanelLock();resolve();return;}server.close(()=>resolve());server.closeAllConnections?.();})};
+ let lockLost=false;lease.onLost(error=>{lockLost=true;process.exitCode=1;console.error(error.message);if(server.listening){server.closeAllConnections?.();server.close();}});
+ server.on('close',()=>{clearInterval(timer);clearInterval(resTimer);void lease.release().catch(error=>{process.exitCode=1;console.error(String(error?.message||error));});});
+ return {server,sessions,address:()=>server.address() as {address:string;port:number},listen:()=>new Promise<void>((resolve,reject)=>{server.once('error',error=>{void lease.release().then(()=>reject(error),reject);});server.listen(opts.port,'127.0.0.1',()=>{if(lockLost){server.close();reject(new Error('Panel kernel lock was lost during startup.'));return;}allow((server.address() as any).port);resolve();});}),close:async()=>{for(const r of streams)r.end();clearInterval(timer);clearInterval(resTimer);if(server.listening)await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections?.();});await lease.release();}};
 }

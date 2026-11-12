@@ -15,6 +15,7 @@ Personal Linux CLI/service orchestration using pinned Claw 7.12.0 sessions, Clau
 | Shared writes/Git | `src/execution/file-locks.ts`, `git-manager.ts`, `verifier.ts` | Cooperative locks, preexisting user changes, task diff/commit/rollback, independent command execution |
 | Handoff/memory | `src/handoff/`, `src/memory/` | Text/artifact handoffs, project memory and verified reusable knowledge |
 | Chat attachments | `src/chat/attachments.ts`, chat API, SQLite v13 | Private per-conversation blobs; pending deletion is durably marked before unlink and recovered at panel startup |
+| Panel singleton | `src/panel/singleton-lock.ts`, `src/panel/server.ts`, `scripts/install-panel.sh` | Kernel `flock` on the opened data-directory inode prevents concurrent attachment sweeps; the lock is released on shutdown or process death |
 | Tools | `src/tools/tool-registry.ts`, `browser.ts` | Exact package/license/source receipts, bounded smoke tests, Playwright MCP browsing |
 | Updates | `src/updates/` | Weekly idle service checks, exact dependency upgrades in staging, online DB backups, validation and rollback |
 | Operations | `config/schema.ts`, `src/config.ts`, `scripts/ai-orchestrator.service` | Defaults, private runtime directories, systemd restart and linger |
