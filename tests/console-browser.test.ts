@@ -827,6 +827,16 @@ test('chat welcome: attaching before the first message opens the conversation la
  await page.waitForSelector('.chat-message.user .chat-attachment-chip',{timeout:10000});assert.match(await text(page,'.chat-message.user'),/first\.txt/);
  const row=f.store.db.prepare('SELECT project_root FROM conversations ORDER BY created_at DESC LIMIT 1').get() as any;assert.equal(row.project_root,f.cwd);assert.equal(chat.list().length,1,'no orphan conversation');
 });
+test('a registered project that is not among the recent chat projects can still be chosen: project page → "Bu projede sohbet" → new chat starts in it',{skip:SKIP},async t=>{
+ const {f,page,errors}=await open(t,{empty:true});await go(page,f.base,'#/projects');
+ await page.getByRole('button',{name:'Proje ekle'}).click();await page.getByLabel('Proje klasörünün mutlak yolu').fill(f.cwd);await page.getByRole('button',{name:'Klasörü ekle'}).click();
+ await page.waitForFunction(()=>/^#\/projects\/.+/.test(location.hash),null,{timeout:10000});
+ await page.evaluate(()=>localStorage.removeItem('console.chat.last.v1'));// as if the project had never been used in a chat
+ await page.getByRole('button',{name:'Bu projede sohbet'}).click();await page.waitForFunction(()=>location.hash==='#/chat');
+ await page.waitForSelector('.project-picker-current');
+ const label=await page.textContent('.project-picker-current');assert.equal(label,f.cwd.split('/').pop(),'the chat opens with the project already selected');
+ assert.equal(await page.inputValue('[data-bind="new-project"]'),f.cwd);assert.deepEqual(errors,[],errors.join('\n'));
+});
 test('project add dialog fills the native picker result and keeps the path editable',{skip:SKIP},async t=>{
  const {f,page,errors}=await open(t,{empty:true});const selected='/tmp/native-folder-picker-result';await go(page,f.base,'#/projects');
  await page.route('**/api/projects/pick-directory',(route:any)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({root:selected})}));

@@ -41,7 +41,9 @@ export const projectDetail={
   crumbs:(r)=>[{label:'Projeler',href:'#/projects'},{label:String(r.id).split('/').filter(Boolean).pop()||r.id}],
   skeleton:()=>section('Proje',skeleton(6)),
   async load(route){return {d:await settle(get('/api/projects/detail'+qs({root:route.id})))};},
-  acts:{'new-here'(arg,el,ctx){openNewTask({cwd:ctx.route.id});}},
+  acts:{'new-here'(arg,el,ctx){openNewTask({cwd:ctx.route.id});},
+    // The chat project picker only lists the last few projects that were used there; this is the way to chat in any registered project. Same storage key as views/chat.js (that module imports this one, so it cannot be imported back).
+    'chat-here'(arg,el,ctx){const root=ctx.route.id;try{const v=JSON.parse(localStorage.getItem('console.chat.last.v1')||'{}');const recent=Array.isArray(v.recentProjects)?v.recentProjects.filter(x=>typeof x==='string'):[];localStorage.setItem('console.chat.last.v1',JSON.stringify({...v,project:root,recentProjects:[root,...recent.filter(x=>x!==root)].slice(0,3)}));}catch{/* storage unavailable: the chat simply opens without the project */}location.hash='#/chat';}},
   render(m,route,ctx){
     if(!m.d.ok)return h('div',null,section('Proje',errBox(m.d.error,false)),btn('Projelere dön',{href:'#/projects'}));
     const d=m.d.data;const tab=TABS.some(t=>t[0]===route.tab)?route.tab:'tasks';const now=ctx.serverNow();
@@ -52,7 +54,7 @@ export const projectDetail={
     else if(tab==='memory')body=h('div',{class:'stack'},h('div',{class:'row'},Object.entries(d.memory.kinds).map(([k,v])=>h('span',{class:'chip','data-k':k},k+': '+v))),table({rows:d.memory.entries,key:e=>e.kind+e.topic+e.at,caption:'Hafıza',empty:{title:'Hafıza kaydı yok'},cols:[{label:'Tür',render:e=>tag(e.kind)},{label:'Konu',render:e=>e.topic},{label:'İçerik',cls:'wrap',render:e=>h('span',{class:'wrap-any'},e.content)},{label:'Doğrulanmış',render:e=>e.verified?'evet':'hayır'},{label:'Zaman',render:e=>fmtAgo(e.at,now)}]}));
     else if(tab==='events')body=eventTable(d.events,route,{caption:'Son olaylar'});
     else body=kv([['Yerel gerçek çağrı',fmtNum(d.usage.localCalls)],['Sağlayıcı raporlu çağrı',fmtNum(d.usage.reportedCalls)],['Raporlu girdi / çıktı',d.usage.reportedInput==null?h('span',{class:'tone-unk'},'BİLİNMİYOR'):`${fmtNum(d.usage.reportedInput)} / ${fmtNum(d.usage.reportedOutput)}`],['Not',d.usage.note]]);
-    return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,d.name),h('div',{class:'row',style:{marginTop:'4px'}},d.isGit?tag('git'):tag('dizin'),h('span',{class:'mono muted',title:d.root},midTrunc(d.root,70)),h('span',{class:'muted'},d.totalTasks+' görev'))),btn('Bu projede yeni görev',{act:'new-here',cls:'primary',ic:'plus'})),
+    return h('div',{class:'stack',style:{gap:'var(--gap)'}},h('div',{class:'page-h'},h('div',{class:'titles'},h('h1',null,d.name),h('div',{class:'row',style:{marginTop:'4px'}},d.isGit?tag('git'):tag('dizin'),h('span',{class:'mono muted',title:d.root},midTrunc(d.root,70)),h('span',{class:'muted'},d.totalTasks+' görev'))),h('div',{class:'row'},btn('Bu projede sohbet',{act:'chat-here',ic:'chat'}),btn('Bu projede yeni görev',{act:'new-here',cls:'primary',ic:'plus'}))),
       tabs(TABS.map(([id,l])=>({id,label:l,href:link({route:'projects',id:route.id,tab:id==='tasks'?null:id})})),tab,'Proje sekmeleri'),section(TABS.find(t=>t[0]===tab)[1],body,{flush:['tasks','events'].includes(tab)}));
   },
 };
