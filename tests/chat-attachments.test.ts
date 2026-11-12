@@ -70,3 +70,19 @@ test('a very long file name keeps its extension and an empty file gets an honest
  assert.ok(saved.name.length<=160);assert.ok(saved.name.endsWith('.txt'),saved.name);void added;
  assert.throws(()=>service.add({conversationId:conversation.id,name:'empty.txt',mime:'text/plain',data:Buffer.alloc(0),configuredMax:1_000_000}),/Dosya boş\./);
 });
+
+test('source files are accepted with the MIME types Chromium really reports; binary content and unsupported extensions stay rejected',t=>{
+ const {dataDir,store,conversation}=rig(t),service=new ChatAttachments(store.db,dataDir);
+ // MIME values measured in Chromium 149 on Ubuntu for each extension (see live acceptance run)
+ const reported:Record<string,string>={'a.py':'application/octet-stream','a.ts':'video/mp2t','a.tsx':'application/octet-stream','a.go':'application/octet-stream','a.rs':'application/rls-services+xml','a.kt':'application/octet-stream','a.swift':'application/octet-stream','a.sh':'application/x-sh','a.sql':'application/x-sql','a.java':'text/x-java-source','a.jsx':'text/jsx','a.cjs':'application/node','a.toml':'application/toml','a.txt':'text/plain'};
+ for(const [name,mime] of Object.entries(reported)){
+  const fresh=new ChatStore(store.db).createConversation({});// at most 10 pending files per conversation
+  assert.doesNotThrow(()=>service.add({conversationId:fresh.id,name,mime,data:Buffer.from('print("merhaba")\n'),configuredMax:1_000_000}),`${name} (${mime}) must be accepted`);
+ }
+ // the extension is still the allow-list ...
+ assert.throws(()=>service.add({conversationId:conversation.id,name:'virus.exe',mime:'application/octet-stream',data:Buffer.from('MZ'),configuredMax:1_000_000}),/desteklenmiyor/);
+ assert.throws(()=>service.add({conversationId:conversation.id,name:'a.ts.exe',mime:'video/mp2t',data:Buffer.from('x'),configuredMax:1_000_000}),/desteklenmiyor/);
+ // ... a TypeScript MIME does not make a .py file something else, and the bytes must still be UTF-8 text
+ assert.throws(()=>service.add({conversationId:conversation.id,name:'b.py',mime:'video/mp2t',data:Buffer.from('print(1)\n'),configuredMax:1_000_000}),/desteklenmiyor/);
+ assert.throws(()=>service.add({conversationId:conversation.id,name:'c.py',mime:'application/octet-stream',data:Buffer.from([0xff,0xfe,0x00,0x80,0x81]),configuredMax:1_000_000}),/UTF-8/);
+});

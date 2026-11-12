@@ -15,6 +15,14 @@ export async function readBoundedUpload(stream:Readable,maxBytes:number){
 const TEXT_EXT=new Set(['.txt','.md','.csv','.json','.xml','.yaml','.yml','.toml','.log','.ts','.tsx','.js','.jsx','.mjs','.cjs','.py','.go','.rs','.java','.kt','.swift','.sh','.sql','.html','.css']);
 const TEXT_MIME=new Set(['text/plain','text/markdown','text/csv','application/json','application/xml','text/xml','application/yaml','text/yaml','text/x-python','text/x-shellscript','text/x-sql','text/html','text/css','text/javascript','application/javascript','application/typescript','text/typescript','application/toml','text/x-rust','text/x-go']);
 const IMAGE_EXT=new Set(['.png','.jpg','.jpeg','.webp','.gif']);
+/** Browsers report source code with whatever their MIME database says (Chromium on Linux: `.ts` → video/mp2t, `.py`/`.go`/`.kt`/`.swift`/`.tsx` → application/octet-stream, `.rs` → application/rls-services+xml, `.sh` → application/x-sh). The extension is the allow-list; the MIME only has to be a plausible text or generic one, and the content must still decode as UTF-8. */
+const GENERIC_TEXT_MIME=new Set(['application/octet-stream','application/x-sh','application/x-sql','application/node','application/x-yaml','application/x-httpd-php','application/rls-services+xml','text/jsx','video/mp2t']);
+function textMimeAllowed(ext:string,type:string){
+ if(TEXT_MIME.has(type)||type.startsWith('text/'))return true;
+ if(type==='video/mp2t')return ext==='.ts';
+ if(type==='application/rls-services+xml')return ext==='.rs';
+ return GENERIC_TEXT_MIME.has(type);
+}
 /** Long names are shortened in the middle: cutting the end would drop the extension, and a valid .txt would then be refused as an unsupported type. */
 function displayName(value:string){const base=(value.replace(/\\/g,'/').split('/').pop()||'attachment').replace(/[\u0000-\u001f\u007f]/g,'');if(base.length<=160)return base||'attachment';const ext=extname(base).slice(0,16);return base.slice(0,160-ext.length)+ext;}
 function classify(name:string,mime:string,data:Buffer):'text'|'image'|'binary'{
@@ -27,7 +35,7 @@ function classify(name:string,mime:string,data:Buffer):'text'|'image'|'binary'{
  if(ext==='.pdf'||type==='application/pdf'){
   if(ext!=='.pdf'||type!=='application/pdf'||data.length<5||data.toString('ascii',0,5)!=='%PDF-')throw new Error('PDF türü ve içerik eşleşmiyor.');return 'binary';
  }
- if(!TEXT_EXT.has(ext)||!TEXT_MIME.has(type))throw new Error('Bu dosya türü desteklenmiyor.');
+ if(!TEXT_EXT.has(ext)||!textMimeAllowed(ext,type))throw new Error('Bu dosya türü desteklenmiyor.');
  try{new TextDecoder('utf-8',{fatal:true}).decode(data);}catch{throw new Error('Metin dosyası geçerli UTF-8 olmalıdır.');}return 'text';
 }
 export class ChatAttachments{
