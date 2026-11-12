@@ -452,11 +452,12 @@ export function safeMarkdown(source){
  flushList();flushParagraph();return blocks;
 }
 export function parseInline(text){
- const re=/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;const out=[];let at=0;
+ // `_text_` is the italic form the server uses for the "answered by another provider" note; it only counts at word edges so snake_case identifiers stay untouched.
+ const re=/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|(?<![A-Za-z0-9_])_[^_\n]+_(?![A-Za-z0-9_])|\[[^\]]+\]\([^)]+\))/g;const out=[];let at=0;
  for(const match of text.matchAll(re)){const token=match[0],index=match.index??0;if(index>at)out.push(text.slice(at,index));
   if(token[0]==='`')out.push({type:'code',text:token.slice(1,-1)});
   else if(token.startsWith('**'))out.push({type:'strong',text:token.slice(2,-2)});/* a link or code inside bold text is still a link or code */
-  else if(token[0]==='*')out.push({type:'em',text:token.slice(1,-1)});
+  else if(token[0]==='*'||token[0]==='_')out.push({type:'em',text:token.slice(1,-1)});
   else {const m=/^\[([^\]]+)\]\(([^)]+)\)$/.exec(token),url=m?.[2]||'';if(m&&/^(https?:|mailto:)/i.test(url))out.push({type:'link',text:m[1],href:url});else if(m&&/^file:\/\//i.test(url)){let path=url.replace(/^file:\/\//i,'');try{path=decodeURIComponent(path);}catch{/* keep the raw path */}out.push({type:'code',text:m[1],title:path});}/* a local file link cannot be opened from a browser page: show the name as code, the full path as a tooltip */else out.push(token);}
   at=index+token.length;
  }

@@ -235,6 +235,9 @@ test('Markdown: a link inside bold text is still a link/code chip, headings rend
  const chat=await load('views/chat.js');
  const tokens=chat.parseInline('**[strings.js](file:///tmp/p/strings.js)** and *[site](https://example.test)*');
  assert.equal(tokens[0].type,'strong');assert.match(tokens[0].text,/\[strings\.js\]/);
+ const note=chat.parseInline('uc\n\n_(Seçtiğiniz codex kullanılamadı: Ayarlar’dan kapatılmış; yanıt antigravity ile verildi.)_');
+ assert.ok(note.some((t:any)=>t.type==='em'&&/^\(Seçtiğiniz codex kullanılamadı/.test(t.text)),'the provider-fallback note is rendered as italic, not as literal underscores');
+ assert.deepEqual(chat.parseInline('snake_case_name and my_var_2 stay plain'),['snake_case_name and my_var_2 stay plain'],'underscores inside identifiers are not emphasis');
  const file=chat.parseInline('[strings.js](file:///tmp/p/strings.js)')[0];assert.equal(file.type,'code');assert.equal(file.text,'strings.js');assert.equal(file.title,'/tmp/p/strings.js');
  assert.ok(chat.parseInline('[x](javascript:alert(1))').every((t:any)=>typeof t==='string'),'unsafe URLs stay inert text');
 });
