@@ -952,7 +952,9 @@ export class Coordinator {
     if(!check.ok){const attempts=(payload.repairs||0)+1;if(attempts>this.policyOf(task).budget.retries){
       // Verification still fails after the bounded repair attempts: the task FAILS and the working state is kept exactly as it is (no rollback, no reset), reported for the user to review.
       const error=`Verification failed after ${attempts-1} repair attempt(s); the task is not successful. The task's changes were kept in the working tree (nothing was rolled back).`;
-      const failed={...payload,error};this.store.patch(task.id,'FAILED',failed);this.rememberOutcome(task,'FAILED',failed);return;}
+      // A structured outcome, like every other stop: without it the panel said "no reason recorded (maybe an old task)" for a task that failed minutes ago because its tests failed.
+      const outcome=buildOutcome(new StopError(error,{code:'verification_failed',retrySafe:true,reconcilable:null,userInputRequired:false,action:"The task's changes are preserved in the working tree (nothing was rolled back or committed). Read the failing check output, fix the cause (or the tests), then retry: the task resumes at verification."}),error,this.store.nodes(task.id).map(n=>({key:n.key,status:n.status})),Date.now());
+      const failed={...payload,error,outcome};this.store.patch(task.id,'FAILED',failed);this.rememberOutcome(task,'FAILED',failed);return;}
      const repairKey='repair-'+attempts;
      const repair:any={key:repairKey,id:task.id+':'+repairKey,goal:'Fix failing verification ('+(typed?.class??'unknown')+'). '+JSON.stringify(check.results.filter(r=>!r.skipped)),dependsOn:[],scopes:this.repairScopes(task,repairKey),priority:100,kind:'debug',complexity:3,readOnly:false,status:'READY',attempts:0};
       if(this.adaptive){const cls=classifyFailure({checkOutput:check.results.filter((r:any)=>!r.ok&&!r.skipped).map((r:any)=>r.output).join('\n')});const nb=nextBoost(cls,attempts,payload.boost||NO_BOOST);repair.boost=nb.boost;payload={...payload,boost:nb.boost};this.store.event(task.id,'failure_classified',{phase:'verification',class:cls,attempt:attempts,boost:nb.boost,why:nb.why});}

@@ -68,6 +68,7 @@ test('W3c an unresolved verification repair ends FAILED and never finalizes',asy
   onNode:(g,cwd)=>w(cwd,'src/app.ts',g.startsWith('Fix failing verification')?'still-broken\\n':'broken\\n')});
  const {id,done}=r.run();await done;for(let i=0;i<4&&['READY','RUNNING'].includes(r.store.get(id)!.status);i++)await r.coordinator.tick();
  assert.equal(r.store.get(id)!.status,'FAILED');assert.equal(r.payload(id).commit??null,null);assert.equal(r.events(id,'verification').length,2);assert.match(r.payload(id).error,/Verification failed after 1 repair attempt/);
+ assert.equal(r.payload(id).outcome?.code,'verification_failed','the failed task carries a structured reason (the panel showed "no reason recorded" before)');assert.equal(r.payload(id).outcome.retrySafe,true);assert.equal(r.payload(id).outcome.userInputRequired,false);
 });
 test('W4 "project" repair scope restores the legacy whole-project repair; a plan that already granted "*" keeps it',async t=>{
  const mk=(cfg:Record<string,unknown>,scopes:string[])=>arig(t,{config:cfg,nodes:[node('impl',{scopes})],checks:[nodeCheck("process.exit(1)")],onNode:(g,cwd)=>{w(cwd,'pkg/a.py');}});
