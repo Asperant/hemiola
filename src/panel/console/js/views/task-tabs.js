@@ -97,7 +97,7 @@ function files({t,m}){
   const diffBox=m.diff&&!m.diff.ok?(m.diff.status===409?h('div',{class:'muted',role:'status'},'Dosya farkı gösterilemiyor: '+m.diff.error):errBox(m.diff.error)):diff?h('div',{class:'stack'},
     h('div',{class:'row',style:{padding:'var(--s-3) var(--s-5)'}},h('span',{class:'muted'},diff.commit?`${diff.files.length} dosya · commit ${String(diff.commit).slice(0,12)}`:`${diff.files.length} dosya · anlık çalışma ağacı farkı`),diff.omittedFiles?h('span',{class:'faint'},`${diff.omittedFiles} gizli/özel dosya gösterilmedi`):null,
       diff.revertAvailable?btn('Güvenli geri al',{act:'revert-task',arg:`${t.id}:${diff.commit}:${diff.head}`,cls:'danger'}):null),
-    diff.note?h('div',{class:'muted'},diff.note):null,diff.revertReason?h('div',{class:'muted'},diff.revertReason):null,
+    diff.note?h('div',{class:'muted'},diff.note):null,diff.revertReason?h('div',{class:'tone-warn',role:'note','data-revert-reason':''},h('b',null,'Güvenli geri alma şu an kullanılamıyor. '),diff.revertReason):null,
     diff.patch?h('pre',{class:'raw diff-view',tabindex:'0','aria-label':diff.commit?'Commit farkı':'Çalışma ağacı farkı'},diff.patch):empty('Gösterilecek fark yok'),
     diff.truncated?h('div',{class:'faint'},'Diff güvenli görüntüleme sınırında kısaltıldı.'):null):null;
   return stack(section('Commit',commit,{id:'commit'}),

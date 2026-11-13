@@ -53,10 +53,14 @@ export function taskDiff(store:Store,id:string){
   const head=git(pin,task.cwd,['rev-parse','--verify','HEAD']).trim();
   let revertReason:string|null=null;
   if(task.status!=='COMPLETED')revertReason='Yalnızca tamamlanmış görev geri alınabilir.';
-  else if(head!==commit)revertReason='Bu görev commit’i artık deponun en son commit’i değil.';
-  else if(git(pin,task.cwd,['status','--porcelain=v1','-z','--untracked-files=all']))revertReason='Depoda commit edilmemiş değişiklikler var.';
+  else if(head!==commit)revertReason='Bu görev commit’i artık deponun en son commit’i değil (sonradan başka commit yapılmış). Araya giren değişiklikleri bozmamak için görevi otomatik geri alamıyoruz; commit’i Git ile elle geri alabilirsiniz.';
+  else if(git(pin,task.cwd,['status','--porcelain=v1','-z','--untracked-files=all'])){
+   const dirty=git(pin,task.cwd,['status','--porcelain=v1','-z','--untracked-files=all']).split('\0').filter(e=>e.length>3).map(e=>e.slice(3)).filter(safeReviewPath);
+   const shown=dirty.slice(0,5).map(x=>redact(x).slice(0,120)).join(', ');
+   revertReason=`Depoda commit edilmemiş değişiklikler var${shown?` (${shown}${dirty.length>5?` ve ${dirty.length-5} dosya daha`:''})`:''}. Geri alma commit’i sizin değişikliklerinizle karışmasın diye bu işlem kapalı; önce onları commit edin veya geri alın, sonra tekrar deneyin.`;
+  }
   else if(git(pin,task.cwd,['rev-list','--parents','-n','1',head]).trim().split(/\s+/).length!==2)revertReason='Birleştirme commit’i otomatik geri alınamaz.';
-  else if(store.tasks().some(other=>{if(other.id===id||!['RUNNING','RECOVERING'].includes(other.status))return false;const op=payloadOf(other.payload).gitPin as GitPin|undefined;return !!op&&isPinned(op)&&op.top===pin.top;}))revertReason='Bu depoda çalışan başka bir görev var.';
+  else if(store.tasks().some(other=>{if(other.id===id||!['RUNNING','RECOVERING'].includes(other.status))return false;const op=payloadOf(other.payload).gitPin as GitPin|undefined;return !!op&&isPinned(op)&&op.top===pin.top;}))revertReason='Bu depoda çalışan başka bir görev var; o bitince geri alabilirsiniz.';
   if(!paths.length)return {commit,head,files:[],patch:'',omittedFiles:omitted,truncated:all.length>100,revertAvailable:!revertReason,revertReason};
   const output=git(pin,task.cwd,['show','--no-ext-diff','--no-textconv','--no-renames','--no-color','--format=','--unified=3',commit,'--',...paths],768*1024);
   const cleaned=redact(output);return {commit,head,files:paths.map(path=>redact(path).slice(0,300)),patch:cleaned.slice(0,DIFF_LIMIT),omittedFiles:omitted,revertAvailable:!revertReason,revertReason,truncated:all.length>100||cleaned.length>DIFF_LIMIT};

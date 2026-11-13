@@ -47,6 +47,7 @@ test('blocked task diff shows only safe worktree paths and keeps user-dirty base
 test('dirty user files and stale heads refuse revert without changing user data',t=>{
  const f=fixture(t);writeFileSync(join(f.repo,'user.txt'),'keep me\n');const dirty=taskDiff(f.store,f.id);
  assert.equal(dirty.revertAvailable,false);assert.match(dirty.revertReason||'',/commit edilmemiş/);
+ assert.match(dirty.revertReason||'',/\(user\.txt\)/,'the reason names the files that block it');assert.match(dirty.revertReason||'',/önce onları commit edin veya geri alın/,'and says what to do');
  assert.throws(()=>revertTaskCommit(f.store,f.id,{expectCommit:f.commit,expectHead:f.commit}),/commit edilmemiş/);
  assert.equal(readFileSync(join(f.repo,'user.txt'),'utf8'),'keep me\n');assert.equal(f.run(['rev-parse','HEAD']),f.commit);
 });
