@@ -68,3 +68,17 @@ test('geri dönüş: adaptive modda yarıda bırakılan görev batch moduna geç
  let fin=false;const run=batch.tick().then(()=>{fin=true;});while(!fin){for(const g of r.running())try{r.finish(g);}catch{/* finished */}await sleep(4);}await run;
  assert.equal(r.store.get(id)!.status,'COMPLETED');const goals=r.started.map(s=>s.goal);assert.equal(new Set(goals).size,5,'every node ran exactly once across the mode switch');assert.equal(r.events(id,'batch_scheduled').length>=1,true,'the remaining nodes were scheduled by the batch scheduler');
 });
+
+test('a task waiting for quota under the old thresholds is due again when the worker starts (quota settings are applied by a restart); other waiting states are left alone',async t=>{
+ const r=arig(t,{nodes:[node('a')]});
+ const far=Date.now()+6*3600_000;
+ const waiting=r.store.submit('waits for quota',r.cwd);r.store.patch(waiting,'WAITING_FOR_QUOTA',{waitReason:'weekly stop limit 50%'},far);
+ const resources=r.store.submit('waits for resources',r.cwd);r.store.patch(resources,'WAITING_FOR_RESOURCES',{},far);
+ const paused=r.store.submit('paused',r.cwd);r.store.patch(paused,'PAUSED',{},0);
+ r.coordinator.recover();
+ assert.ok(r.store.get(waiting)!.next_at<=Date.now(),'the quota waiter is checked again now, not at its old check time');
+ assert.equal(r.store.get(waiting)!.status,'WAITING_FOR_QUOTA','still waiting until the check decides');
+ assert.equal(r.events(waiting,'quota_wait_reevaluated').length,1);
+ assert.equal(r.store.get(resources)!.next_at,far,'a resource wait is not a quota decision');
+ assert.equal(r.store.get(paused)!.status,'PAUSED');
+});

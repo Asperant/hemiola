@@ -11,6 +11,7 @@ const T:Record<string,Entry>={};
 const add=(c:Category,s:Severity,...types:string[])=>{for(const t of types)T[t]=[c,s];};
 // task lifecycle and control
 add('task','info','submitted','submitted_via_panel','READY','RUNNING','RECOVERING','PAUSED','COMPLETED','CANCELLED','task_metrics','control_requested','control_applied','control_signal_dispatched','control_message_ignored','task_retry_requested','task_recovery_requested','task_recovery_scope_applied','task_git_reverted','final_prepared','final_report_status','leader_changed','agent_selection','memory_update_ok');
+add('task','info','quota_wait_reevaluated');
 add('task','warning','BLOCKED','WAITING_FOR_QUOTA','WAITING_FOR_RESOURCES','task_blocked','task_retry_scheduled','control_warning','agent_needs_attention','memory_entry_rejected','memory_update_failed','final_deterministic_refused','task_outcome');
 add('task','error','FAILED');
 // scheduler / budget / nodes
