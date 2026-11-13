@@ -270,3 +270,14 @@ test('the first chat turn after a worker start does not fail with "quota" while 
  try{await wait(()=>['DONE','FAILED'].includes(f.chat.detail(f.conversation.id)?.turns[0]?.status as string));}finally{await runner.stop();}
  const turn=f.chat.detail(f.conversation.id)!.turns[0]!;assert.equal(turn.status,'DONE',String(turn.error_code)+' '+String(turn.error));assert.equal(invocations.length,1);
 });
+
+test('a chosen provider whose login is not open (or whose CLI is missing) is replaced WITH a note that says so and how to fix it',async t=>{
+ for(const [label,cap,expected] of [['logged out',{health:'unavailable'},/oturum açık değil veya geçersiz.*claude, codex, agy/],['not installed',{available:false},/kurulu değil veya bulunamıyor/]] as const){
+  const executor:Executor=async()=>({text:'answered by the other provider'});
+  const f=rig(t,{executor,cap:cap as any,extraCaps:[{provider:'claude',available:true,version:'test',fullAccess:true,health:'healthy',efforts:['low'],models:['sonnet']} as any]});
+  f.chat.updateConversation(f.conversation.id,{modelPref:{provider:'codex',model:'supported',effort:'low'}});await f.coordinator.refreshQuota();
+  const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+  try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');}finally{await runner.stop();}
+  const message=f.chat.detail(f.conversation.id)!.messages.at(-1)!;assert.match(message.content,/Seçtiğiniz codex kullanılamadı/,label);assert.match(message.content,expected,label);assert.equal(message.meta.modelOutcome,'explained_fallback',label);
+ }
+});
