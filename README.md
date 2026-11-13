@@ -15,7 +15,7 @@ Hemiola turns your existing **Claude Code**, **Codex** and **Antigravity (`agy`)
 **Jump to:** [Overview](#overview) · [How it works](#how-it-works) · [Architecture](#architecture) · [Screenshots & Demo](#screenshots--demo) · [Getting started](#getting-started) · [Limitations](#limitations)
 
 ```sh
-# Quick start (Linux, Node 24+, at least one logged-in provider CLI; full steps and one-time safety setup below)
+# Linux · Node 24+ · a logged-in provider CLI (safety setup: see Getting started)
 git clone https://github.com/Asperant/hemiola.git ~/hemiola && cd ~/hemiola
 npm ci --legacy-peer-deps && npm run build
 sh scripts/install-service.sh && sh scripts/install-panel.sh
