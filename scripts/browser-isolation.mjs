@@ -256,7 +256,7 @@ export async function runBrowserScope(command,args,{timeoutMs=600_000,stdio='inh
    await stopUntilEmpty(`final verification for ${unit}`);
   }
   console.log(`# browser cgroup observed: ${JSON.stringify(observed)}`);
-  if(resourceStop)throw new Error(`Browser scope ended for safety: ${resourceStop}.`);
+  if(resourceStop)throw Object.assign(new Error(`Browser scope ended for safety: ${resourceStop}.`),{browserResourceStop:true});
   return {...result,timedOut,interrupted:signal,groupGone:true,unit};
  }finally{
   clearTimeout(timer);process.removeListener('SIGINT',onInt);process.removeListener('SIGTERM',onTerm);

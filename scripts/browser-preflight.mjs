@@ -200,6 +200,6 @@ export function readBrowserCapacitySnapshot(){
 
 export function assertBrowserCapacity(snapshot){
  const decision=browserCapacityDecision(snapshot);
- if(!decision.safe)throw new Error(`Browser tests were not started: ${decision.reasons.join('; ')}.`);
+ if(!decision.safe)throw Object.assign(new Error(`Browser tests were not started: ${decision.reasons.join('; ')}.`),{browserResourceStop:true});
  return snapshot;
 }

@@ -5,6 +5,8 @@ import {browserScopeName,runBrowserScope,proveBrowserIsolation} from './browser-
 import {assertBrowserCapacity,BROWSER_LIMITS,readBrowserCapacity} from './browser-preflight.mjs';
 import {withWorkspaceTestLock} from './test-lock.mjs';
 
+/** sysexits EX_TEMPFAIL: the run could not complete now; try again later. */
+export const EXIT_RESOURCE_STOP=75;
 const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const suite=resolve(root,'dist/tests/console-browser.test.js');
 const guard=resolve(root,'scripts/browser-guard.mjs');
@@ -52,5 +54,10 @@ function logCapacity(phase,capacity){
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try{await runBrowserTests(process.argv.slice(2));}
- catch(error){console.error(error instanceof Error?error.message:String(error));process.exitCode=1;}
+ catch(error){
+  console.error(error instanceof Error?error.message:String(error));
+  // Host pressure (memory/swap/CPU/pids) stopping the suite is NOT a failed test: nothing was judged wrong. It gets its own exit code so scripts and people can tell "did not finish" from "failed".
+  if(error&&error.browserResourceStop===true){console.error(`# RESULT: INCOMPLETE (exit ${EXIT_RESOURCE_STOP}) - the browser suite was stopped or not started by the resource guard. This is not a test failure; tests that ran before the stop are reported above. Free memory/swap and run it again.`);process.exitCode=EXIT_RESOURCE_STOP;}
+  else{console.error('# RESULT: FAILED (exit 1) - a runner or test error, not resource pressure.');process.exitCode=1;}
+ }
 }

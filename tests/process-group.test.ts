@@ -208,3 +208,14 @@ test('process group cleans up on normal parent exit when a descendant remains',a
 test('spawn failure is reported without an unhandled child-process error',async()=>{
  await assert.rejects(runProcessGroup('/path/that/does/not/exist',[],{timeoutMs:1000,stdio:'ignore'}),/ENOENT/);
 });
+
+test('a browser suite stopped or refused by the resource guard is reported as INCOMPLETE (exit 75), never as a failed test (exit 1)',async()=>{
+ const {assertBrowserCapacity}=await import(script('browser-preflight.mjs'));
+ assert.throws(()=>assertBrowserCapacity({...healthyCapacity,availableMemoryBytes:1*gib}),(e:any)=>e.browserResourceStop===true&&/Browser tests were not started/.test(e.message),'host pressure before launch is a resource stop');
+ assert.throws(()=>assertBrowserCapacity({}),(e:any)=>e.browserResourceStop===true,'unmeasurable capacity is fail-closed and also a resource stop');
+ assert.doesNotThrow(()=>assertBrowserCapacity(healthyCapacity));
+ const isolation=readFileSync(resolve(process.cwd(),'scripts/browser-isolation.mjs'),'utf8'),runner=readFileSync(resolve(process.cwd(),'scripts/run-browser-tests.mjs'),'utf8');
+ assert.match(isolation,/Browser scope ended for safety[^;]*browserResourceStop:true/,'the in-run guard stop carries the same marker');
+ assert.match(runner,/EXIT_RESOURCE_STOP=75/);assert.match(runner,/error\.browserResourceStop===true[\s\S]*process\.exitCode=EXIT_RESOURCE_STOP/);
+ assert.match(runner,/RESULT: FAILED \(exit 1\)[\s\S]*process\.exitCode=1/,'any other runner or test error stays a failure');
+});
