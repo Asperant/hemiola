@@ -30,7 +30,6 @@ UMask=0077
 [Install]
 WantedBy=default.target
 UNIT
-cp "$HOME/.config/systemd/user/ai-orchestrator.service" "$APP_DIR/scripts/ai-orchestrator.service"
 for TOOL_BIN in cclimits clawo clawo-mcp; do
   if ! [ -e "$HOME/.local/bin/$TOOL_BIN" ]; then
     ln -s "$APP_DIR/node_modules/.bin/$TOOL_BIN" "$HOME/.local/bin/$TOOL_BIN"

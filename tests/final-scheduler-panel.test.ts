@@ -88,6 +88,24 @@ test('web config settings: scalar allowlist, schema validation, revision, CSRF, 
  const stale=await f.post('/api/settings/config',{key:'maxRetries',value:3,revision:0});assert.equal(stale.status,409);assert.equal(f.cfg().maxRetries,4);assert.equal(f.calls(),1);
 });
 
+test('first-run: a fresh installation has no config.json; the first saved setting creates it, the sandbox prerequisite is explained in plain Turkish, and a failed first save leaves no half-written file',async t=>{
+ const f=await setup(t);rmSync(f.configPath);assert.equal(existsSync(f.configPath),false);
+ // the dependency a new person runs into first: the agent sandbox needs verified process containment
+ const early=await f.post('/api/settings/config',{key:'sandboxMode',value:'enforce-agents',revision:0});const earlyBody=await early.json() as any;
+ assert.equal(early.status,400);assert.match(earlyBody.error,/Süreç kapatma güvenliği/);assert.match(earlyBody.error,/Zorunlu/);assert.doesNotMatch(earlyBody.error,/sandboxMode|processContainment|pidns/,'no config key names or English');
+ assert.equal(existsSync(f.configPath),false,'a refused change creates nothing');
+ // the first successful save works on a missing file (it used to end in a bare "Sunucu hatası")
+ const first=await f.post('/api/settings/config',{key:'processContainment',value:'pidns-required',revision:0});const firstBody=await first.json() as any;
+ assert.equal(first.status,200,JSON.stringify(firstBody));assert.equal(firstBody.applied,true);assert.equal(f.cfg().processContainment,'pidns-required');assert.equal(f.calls(),1);
+ const second=await f.post('/api/settings/config',{key:'sandboxMode',value:'enforce-agents',revision:1});assert.equal(second.status,200,JSON.stringify(await second.json()));assert.equal(f.cfg().sandboxMode,'enforce-agents');
+});
+// a worker that never confirms the new value: the file that did not exist before is removed again
+test('first-run rollback: when the worker does not confirm the very first saved setting, config.json is removed again instead of being left behind',async t=>{
+ const f=await setup(t,{verifyTimeoutMs:200,restart:()=>{/* the worker never loads the new value and its heartbeat stays old */}});rmSync(f.configPath);
+ const r=await f.post('/api/settings/config',{key:'processContainment',value:'pidns-required',revision:0});assert.equal(r.status,500);
+ assert.equal(existsSync(f.configPath),false,'the file that did not exist before the attempt does not exist after the failed attempt');
+});
+
 test('web settings persist quota, routing and optional phase controls into the worker configuration',async t=>{
  const f=await setup(t);let revision=0;
  for(const [key,value] of [['quotaStopPercent',14],['quotaRequireWeekly',false],['requireKnownQuota',false],['quotaEstimatePercent',1.25],['trustEstimatedCapabilities',true],['processStopGraceMs',8000],['adaptiveMaxPhases',6],['taskMaxProviderCalls',5],['taskMaxProviderCalls',0]] as const){
