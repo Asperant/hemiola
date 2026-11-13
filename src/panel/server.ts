@@ -147,8 +147,12 @@ function createPanelLocked(opts:PanelOptions,lease:PanelSingletonLease){
     const b=await body(req);if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>k!=='root')||typeof b.root!=='string'||b.root.length>4096||!isAbsolute(b.root))throw new ControlError('Proje klasörünün mutlak yolu gerekli.',400);
     let directory:string;try{directory=realpathSync(b.root);if(!statSync(directory).isDirectory())throw new Error();}catch{throw new ControlError('Bu klasör bulunamadı veya klasör değil.',400);}
     if(directory==='/')throw new ControlError('Kök dizin proje olarak eklenemez.',400);
-    const project=projectOf(directory);store.addWorkspace(project.root,project.isGit);store.event('settings','project_added',{root:project.root,isGit:project.isGit,source:'local-panel'});
-    return send(res,201,{root:project.root,name:project.root.split('/').filter(Boolean).at(-1)||project.root,isGit:project.isGit});
+    const project=projectOf(directory);const name=project.root.split('/').filter(Boolean).at(-1)||project.root;
+    // A project that is already registered (added before, or known from its tasks) is reported as such: no second record, no new "added" event, its tasks, chats and memory are untouched.
+    const known=store.workspaces().some(w=>w.root===project.root)||!!store.db.prepare('SELECT 1 FROM tasks WHERE cwd=? LIMIT 1').get(project.root);
+    if(known)return send(res,200,{root:project.root,name,isGit:project.isGit,alreadyRegistered:true});
+    store.addWorkspace(project.root,project.isGit);store.event('settings','project_added',{root:project.root,isGit:project.isGit,source:'local-panel'});
+    return send(res,201,{root:project.root,name,isGit:project.isGit,alreadyRegistered:false});
    }
   if(path==='/api/task-defaults'){
    const b=await body(req);const allowed=['revision','maxActiveAgents','allowedProviders','budget'];

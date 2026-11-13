@@ -185,6 +185,21 @@ test('task submissions preserve defaults and accept optional parent, origin and 
  assert.equal((await post(f.base,'/api/tasks',s,{prompt:'Bad parent',cwd:f.cwd,parentTask:'missing'})).status,400);
 });
 
+test('adding a project that is already registered says so, creates no second record or event, and leaves its context alone',async t=>{
+ const f=await setup(t);mkdirSync(join(f.cwd,'.git'));const s=await login(f.base);
+ const first=await post(f.base,'/api/projects',s,{root:f.cwd});assert.equal(first.status,201);assert.equal(((await first.json()) as any).alreadyRegistered,false);
+ const taskId=f.store.submit('Bu projede iş',f.cwd);
+ const events=()=>f.store.db.prepare("SELECT COUNT(*) n FROM events WHERE type='project_added'").get() as any;const before=events().n;
+ const again=await post(f.base,'/api/projects',s,{root:f.cwd});assert.equal(again.status,200);const body=await again.json() as any;assert.equal(body.alreadyRegistered,true);assert.equal(body.root,f.cwd);
+ assert.equal(events().n,before,'no new project_added event');assert.equal(f.store.workspaces().filter(w=>w.root===f.cwd).length,1,'one record');
+ assert.equal(f.store.get(taskId)!.status,'READY','its tasks are untouched');
+ // a subfolder resolves to the same project and is reported the same way
+ mkdirSync(join(f.cwd,'src'));const sub=await post(f.base,'/api/projects',s,{root:join(f.cwd,'src')});assert.equal(((await sub.json()) as any).alreadyRegistered,true);
+ // a project known only from its tasks (never added by hand) is also "already registered"
+ const other=join(f.cwd,'..','from-tasks-'+Date.now());mkdirSync(other);f.store.submit('Görevden bilinen proje',other);
+ const known=await post(f.base,'/api/projects',s,{root:other});assert.equal(((await known.json()) as any).alreadyRegistered,true);
+});
+
 test('panel registers a real local project directory and exposes its empty state before the first task',async t=>{
  const f=await setup(t);mkdirSync(join(f.cwd,'.git'));const s=await login(f.base);
  assert.equal((await post(f.base,'/api/projects',s,{root:'/'})).status,400,'filesystem root is not a project');
