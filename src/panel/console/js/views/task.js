@@ -5,7 +5,7 @@ import {section,statusBadge,badge,toneBadge,phases,tabs,errBox,skeleton,kv,meter
 import {icon} from '../ui/icons.js';
 import {taskActionList} from '../ui/actions.js';
 import {openNewTask} from '../ui/newtask.js';
-import {taskTitle,decisionFor,phaseStrip,nodeCounts,listProtection} from '../core/logic.js';
+import {taskTitle,clonePrefill,decisionFor,phaseStrip,nodeCounts,listProtection} from '../core/logic.js';
 import {providerName,limitingInfo,RETRY_REASON,EFFECTIVE,WAIT_REASON} from '../core/i18n.js';
 import {fmtClock,fmtDur,fmtNum,fmtCompact,baseName,shortId,fmtDateTime,midTrunc,executorsOf} from '../core/format.js';
 import {link,setQuery} from '../core/router.js';
@@ -41,7 +41,7 @@ export const taskDetail={
   },
   acts:{
     'dag-zoom'(arg,el){dagZoom(el.closest('.dag-wrap'),arg==='in'?1.2:1/1.2);},'dag-fit'(arg,el){dagFit(el.closest('.dag-wrap'));},'dag-actual'(arg,el){dagActual(el.closest('.dag-wrap'));},
-    clone(arg,el,ctx){const t=ctx.model.task.data;const used=t.budget&&t.budget.calls;openNewTask({prompt:t.prompt,cwd:t.cwd,calls:used&&used.limit?Math.max(10,used.limit*3):null});},
+    clone(arg,el,ctx){openNewTask(clonePrefill(ctx.model.task.data));},
     bind(name,value){setQuery({[name]:value||null});},
     dagview(arg){setQuery({view:arg==='table'?'table':null});},
     async 'revert-task'(arg,el,ctx){

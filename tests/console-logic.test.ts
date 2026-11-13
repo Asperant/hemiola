@@ -259,3 +259,14 @@ test('a task waiting for resources names the limiting resource with the real num
  assert.match(cpu.lines.join(' '),/Sınırlayan kaynak: işlemci.*%93.*%85/);
  const old=L.decisionFor({...base},null);assert.match(old.lines.join(' '),/CPU\/RAM yeni ajan başlatmaya yetmiyor/,'a task that waited before the numbers were recorded keeps the generic text');
 });
+
+test('copying a task carries the person\'s options (provider restriction, agents, breakdown, budget, priority) and nothing of the old run',async()=>{
+ const L=await load('core/logic.js');
+ const task={prompt:'Fix the bug',cwd:'/home/u/proj',priority:5,status:'CANCELLED',progress:60,commit:'abc',error:'boom',finalOutput:{provider:'codex'},budget:{calls:{limit:20,used:20}},
+  policy:{valid:true,raw:{agentSelectionMode:'manual',desiredAgents:2,maxActiveAgents:3,allowedProviders:['codex'],workBreakdownMode:'manual',preferredNodeFiles:4,maxNodeMinutes:15,maxNodes:9,budget:{calls:20,durationMs:3_600_000,tokens:900000}}}};
+ const c=L.clonePrefill(task);
+ assert.deepEqual(c,{prompt:'Fix the bug',cwd:'/home/u/proj',priority:5,allowedProviders:['codex'],agentMode:'manual',desiredAgents:2,maxActiveAgents:3,breakdown:'manual',preferredNodeFiles:4,maxNodeMinutes:15,maxNodes:9,calls:60,minutes:60,tokens:900000});
+ for(const k of ['status','progress','commit','error','finalOutput','id'])assert.ok(!(k in c),k+' of the old run is not carried');
+ assert.deepEqual(L.clonePrefill({prompt:'p',cwd:'/c',priority:0,policy:{valid:true,raw:{agentSelectionMode:'auto',workBreakdownMode:'auto',budget:{}}}}),{prompt:'p',cwd:'/c'},'a task with no options copies as a plain request');
+ assert.deepEqual(L.clonePrefill({prompt:'p',cwd:'/c',policy:null}),{prompt:'p',cwd:'/c'});
+});

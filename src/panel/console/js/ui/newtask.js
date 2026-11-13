@@ -23,7 +23,16 @@ export function openNewTask(pre={}){
   projectSelect.addEventListener('change',()=>{if(projectSelect.value)f.cwd.value=projectSelect.value;});
   f.prompt.value=pre.prompt||'';f.cwd.value=pre.cwd||'';if(pre.calls)f.calls.value=String(pre.calls);
   const providerInputs=new Map(provs.map(x=>[x.p,x.el]));
-  get('/api/task-defaults').then(r=>{const v=r.values||{},b=v.budget||{};if(!f.maxActive.value&&v.maxActiveAgents)f.maxActive.value=String(v.maxActiveAgents);if(!f.calls.value&&b.calls)f.calls.value=String(b.calls);if(!f.minutes.value&&b.durationMs)f.minutes.value=String(Math.ceil(b.durationMs/60000));if(!f.tokens.value&&b.tokens)f.tokens.value=String(b.tokens);if(Array.isArray(v.allowedProviders))for(const [p,input] of providerInputs)input.checked=v.allowedProviders.includes(p);}).catch(()=>toast('Görev varsayılanları yüklenemedi; bu görev için değerleri elle girebilirsiniz.',{tone:'bad'}));
+  // A copied task keeps the options the person chose for the original: a provider restriction must not be undone by the defaults loaded below.
+  const copied=Array.isArray(pre.allowedProviders)&&pre.allowedProviders.length;
+  if(copied)for(const [p,input] of providerInputs)input.checked=pre.allowedProviders.includes(p);
+  if(pre.priority!==undefined)f.priority.value=String(pre.priority);
+  if(pre.agentMode==='manual')f.mode='manual';if(pre.breakdown==='manual')f.breakdown='manual';
+  if(pre.desiredAgents)f.desired.value=String(pre.desiredAgents);if(pre.maxActiveAgents)f.maxActive.value=String(pre.maxActiveAgents);
+  if(pre.preferredNodeFiles)f.files.value=String(pre.preferredNodeFiles);if(pre.maxNodeMinutes)f.nodeMin.value=String(pre.maxNodeMinutes);if(pre.maxNodes)f.maxNodes.value=String(pre.maxNodes);
+  if(pre.minutes)f.minutes.value=String(pre.minutes);if(pre.tokens)f.tokens.value=String(pre.tokens);
+  const hasAdvanced=copied||pre.priority!==undefined||pre.agentMode||pre.breakdown||pre.desiredAgents||pre.maxActiveAgents||pre.minutes||pre.tokens||pre.preferredNodeFiles||pre.maxNodeMinutes||pre.maxNodes;
+  get('/api/task-defaults').then(r=>{const v=r.values||{},b=v.budget||{};if(!f.maxActive.value&&v.maxActiveAgents)f.maxActive.value=String(v.maxActiveAgents);if(!f.calls.value&&b.calls)f.calls.value=String(b.calls);if(!f.minutes.value&&b.durationMs)f.minutes.value=String(Math.ceil(b.durationMs/60000));if(!f.tokens.value&&b.tokens)f.tokens.value=String(b.tokens);if(!copied&&Array.isArray(v.allowedProviders))for(const [p,input] of providerInputs)input.checked=v.allowedProviders.includes(p);}).catch(()=>toast('Görev varsayılanları yüklenemedi; bu görev için değerleri elle girebilirsiniz.',{tone:'bad'}));
   const summary=h('div',{class:'stack',style:{gap:'6px'}},h('b',null,'Özet'),h('div',{class:'muted'},'Güvenlik duruşu yükleniyor…'));
   get('/api/security').then(s=>{const p=s.posture;summary.replaceChildren(h('b',null,'Özet'),
     h('div',null,'Ajan dosya koruması: ',h('b',null,SANDBOX_MODE[p.sandbox.mode]||p.sandbox.mode)),h('div',null,'Süreç denetimi: ',h('b',null,CONTAINMENT_MODE[p.containment.mode]||p.containment.mode)),
@@ -36,13 +45,14 @@ export function openNewTask(pre={}){
   const body=h('div',{class:'stack',style:{gap:'12px'}},
     h('label',{class:'field'},'Görev açıklaması',f.prompt),h('label',{class:'field'},'Mevcut proje',projectSelect),h('label',{class:'field'},'Yeni proje klasörünün yolu',f.cwd,h('span',{class:'hint'},'Başka bir klasör kullanıyorsanız tam yolunu girin. Sunucu klasörün var olduğunu doğrular.')),
     summary,
-    h('details',{class:'fold'},h('summary',null,'Gelişmiş: öncelik, ajanlar, sağlayıcılar, bütçe'),h('div',{class:'fb stack',style:{gap:'12px'}},
+    h('details',{class:'fold',...(hasAdvanced?{open:true}:{})},h('summary',null,'Gelişmiş: öncelik, ajanlar, sağlayıcılar, bütçe'),h('div',{class:'fb stack',style:{gap:'12px'}},
       h('label',{class:'field'},'Öncelik (0–100)',f.priority),
       h('div',{class:'stack',style:{gap:'6px'}},h('span',{class:'muted'},'Ajan sayısı'),seg('mode',[['auto','Otomatik'],['manual','Elle']]),manualAgents),
       h('div',{class:'stack',style:{gap:'6px'}},h('span',{class:'muted'},'İzinli sağlayıcılar (hepsi seçiliyse kısıt yok)'),h('div',{class:'row'},provs.map(x=>h('label',{class:'check'},x.el,PROVIDER_NAME[x.p])))),
       h('div',{class:'stack',style:{gap:'6px'}},h('span',{class:'muted'},'İş bölümü'),seg('breakdown',[['auto','Otomatik'],['manual','Elle']]),manualBreak),
       h('div',{class:'grid nt-grid3',style:{gap:'8px'}},h('label',{class:'field'},'Çağrı bütçesi (≥3)',f.calls),h('label',{class:'field'},'Süre bütçesi (dk)',f.minutes),h('label',{class:'field'},'Token bütçesi',f.tokens)),
       h('p',{class:'muted'},'En az 3 çağrı gerekir (plan + düğüm + sonuç raporu). Bütçe görev başladıktan sonra bu ekrandan artırılamaz.'))));
+  sync();
   const m=openModal({title:'Yeni görev',body,footer:[cancel,create],wide:true});
   create.addEventListener('click',async()=>{
     if(m.busy)return;m.setError(null);

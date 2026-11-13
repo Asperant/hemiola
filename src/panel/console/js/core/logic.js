@@ -135,3 +135,25 @@ export const quotaTone=r=>r.state==='unknown'?'unk':r.state==='stale'?'warn':r.r
 export function visibleAttention(items,dismissed){const shown=items.filter(i=>!dismissed.has(i.id));return {shown,hidden:items.length-shown.length};}
 /** Task controls and task creation work on every viewport (the form is a scrollable dialog); only scheduler writes, which restart the worker, keep their desktop gate. */
 export function actionsAllowed(width){return width<768?{pause:true,resume:true,cancel:true,retry:true,newTask:true,settings:false}:{pause:true,resume:true,cancel:true,retry:true,newTask:true,settings:width>=1280};}
+
+/**
+ * What "Yeni görev olarak kopyala" carries over: the request, the project and the options the person chose for the original (provider restriction, agent and work-breakdown settings, budget, priority).
+ * Nothing about how the old run went (status, progress, result, commit, errors) is carried. A budget that ran out is raised, as before.
+ */
+export function clonePrefill(task){
+  const stored=task&&task.policy&&task.policy.valid!==false?task.policy.raw:null,pol=stored&&typeof stored==='object'?stored:{},b=pol.budget||{},limit=task&&task.budget&&task.budget.calls&&task.budget.calls.limit;
+  const out={prompt:task.prompt,cwd:task.cwd};
+  if(Number.isFinite(task.priority)&&task.priority!==0)out.priority=task.priority;
+  if(Array.isArray(pol.allowedProviders)&&pol.allowedProviders.length)out.allowedProviders=pol.allowedProviders.slice();
+  if(pol.agentSelectionMode==='manual')out.agentMode='manual';
+  if(pol.desiredAgents)out.desiredAgents=pol.desiredAgents;
+  if(pol.maxActiveAgents)out.maxActiveAgents=pol.maxActiveAgents;
+  if(pol.workBreakdownMode==='manual')out.breakdown='manual';
+  if(pol.preferredNodeFiles)out.preferredNodeFiles=pol.preferredNodeFiles;
+  if(pol.maxNodeMinutes)out.maxNodeMinutes=pol.maxNodeMinutes;
+  if(pol.maxNodes)out.maxNodes=pol.maxNodes;
+  const calls=limit?Math.max(10,limit*3):b.calls;if(calls)out.calls=calls;
+  if(b.durationMs)out.minutes=Math.ceil(b.durationMs/60000);
+  if(b.tokens)out.tokens=b.tokens;
+  return out;
+}

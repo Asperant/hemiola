@@ -1151,3 +1151,24 @@ test('chat project picker, conversation row actions and responsive layout work w
  assert.equal(await touchPage.locator('.project-picker-option').count(),1,'a first-use mobile menu contains projesiz sohbet without a long project list');assert.equal(await touchPage.locator('[data-bind="project-filter"]').count(),0);assert.equal(await touchPage.locator('[data-act="add-chat-project"]').count(),1);assert.equal(await touchPage.locator('[data-act="view-all-projects"]').count(),1);
  const mobileOverflow=await touchPage.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth}));assert.equal(mobileOverflow.scroll,mobileOverflow.width,'the project menu does not cause horizontal overflow on mobile');assert.deepEqual(touchErrors,[],touchErrors.join('\\n'));assert.deepEqual(errors,[],errors.join('\\n'));
 });
+
+test('"Yeni görev olarak kopyala" keeps the provider restriction and the other options the person chose; a Codex-only task does not re-enable Claude and Antigravity',{skip:SKIP,timeout:120_000},async t=>{
+ const {page,f}=await open(t,{empty:true});
+ const original=f.store.submit('Codex ile yapılacak küçük iş',f.cwd,3,{allowedProviders:['codex'],maxActiveAgents:2,budget:{calls:8,durationMs:1_800_000}});
+ f.store.patch(original,'CANCELLED',{...JSON.parse(f.store.get(original)!.payload),error:'iptal',commit:'deadbeef'});
+ await go(page,f.base,'#/tasks/'+original);
+ await page.getByRole('button',{name:'Yeni görev olarak kopyala'}).click();
+ await page.waitForSelector('.modal textarea');
+ await page.waitForTimeout(800);// the task defaults arrive after the dialog opens and must not undo the copied restriction
+ assert.equal(await page.inputValue('.modal textarea'),'Codex ile yapılacak küçük iş');
+ const checked=await page.$$eval('.modal details.fold input[type=checkbox]',(els:any[])=>els.map(e=>[e.getAttribute('aria-label'),e.checked]));
+ assert.deepEqual(checked.filter((x:any)=>x[1]).map((x:any)=>x[0]),['Codex'],'only Codex is selected: '+JSON.stringify(checked));
+ assert.equal(await page.$eval('.modal details.fold',(e:any)=>e.open),true,'the copied options are visible');
+ assert.equal(await page.inputValue('.modal input[aria-label="Eşzamanlı ajan üst sınırı"]'),'2');
+ await page.click('.modal .btn.primary');
+ await page.waitForFunction(()=>/^#\/tasks\/[0-9a-f-]{36}/.test(location.hash),null,{timeout:10000});
+ const copy=(f.store.db.prepare("SELECT id,status,payload FROM tasks WHERE id<>? ORDER BY created_at DESC LIMIT 1").get(original) as any);
+ const payload=JSON.parse(copy.payload);
+ assert.deepEqual(payload.policy.allowedProviders,['codex'],'the new task is restricted to Codex');assert.equal(payload.policy.maxActiveAgents,2);
+ assert.equal(copy.status,'READY','the copy starts fresh');assert.equal(payload.commit,undefined);assert.equal(payload.error,undefined);
+});
