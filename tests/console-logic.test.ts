@@ -286,3 +286,11 @@ test('a pause request that could not apply because the task finished first is ex
  assert.match(d.lines.join(' '),/Duraklatma isteğiniz uygulanmadı: görev, istek işlenmeden önce zaten tamamlandı/);assert.match(d.lines.join(' '),/başka bir işlem yapmanız gerekmiyor/);
  const plain=L.decisionFor({status:'COMPLETED',validated:true,commit:'abcdef123456',nodes:[],pendingControl:null},null);assert.doesNotMatch(plain.lines.join(' '),/isteğiniz uygulanmadı/);
 });
+
+test('a task waiting for quota says whether the quota is exhausted or merely cannot be read right now',async()=>{
+ const L=await load('core/logic.js');const base={status:'WAITING_FOR_QUOTA',nodes:[],pendingControl:null,nextAt:Date.now()+60000};
+ const unreadable=L.decisionFor({...base,waitReason:'5h window: quota reader reported an error (quota_unavailable: HTTP 429 rate_limit_error)'},null).lines.join(' ');
+ assert.match(unreadable,/okunamıyor ya da güncel değil/);assert.match(unreadable,/kendiliğinden düzelir/);
+ const exhausted=L.decisionFor({...base,waitReason:'5h remaining 3% is at or below the 5% stop limit'},null).lines.join(' ');assert.match(exhausted,/durdurma eşiğinin altında/);assert.match(exhausted,/Ayarlar › Kota/);
+ assert.match(L.decisionFor({...base},null).lines.join(' '),/kota açılınca kendiliğinden sürer/);
+});
