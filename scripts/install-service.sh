@@ -14,7 +14,7 @@ chmod +x "$APP_DIR/dist/src/cli.js"
 ln -sfn "$APP_DIR/dist/src/cli.js" "$HOME/.local/bin/orchestrator"
 cat > "$HOME/.config/systemd/user/ai-orchestrator.service" <<UNIT
 [Unit]
-Description=Personal Claw AI Orchestrator
+Description=AI Orchestrator worker
 After=network-online.target
 Wants=network-online.target
 [Service]

@@ -1,6 +1,6 @@
 # Project map
 
-Personal Linux CLI/service orchestration using pinned Claw 7.12.0 sessions, Claude Code, Codex and Antigravity `agy` subscription logins. Node >=24, TypeScript ESM, SQLite WAL through better-sqlite3. No frontend or API-key billing fallback.
+Linux CLI/service orchestration using pinned Claw 7.14.0 sessions, Claude Code, Codex and Antigravity `agy` subscription logins. Node >=24, TypeScript ESM, SQLite WAL through better-sqlite3, a dependency-free browser console served by the panel (`src/panel/console`). No API-key billing fallback.
 
 ## Active flow
 
@@ -18,7 +18,7 @@ Personal Linux CLI/service orchestration using pinned Claw 7.12.0 sessions, Clau
 | Panel singleton | `src/panel/singleton-lock.ts`, `src/panel/server.ts`, `scripts/install-panel.sh` | Kernel `flock` on the opened data-directory inode prevents concurrent attachment sweeps; the lock is released on shutdown or process death |
 | Tools | `src/tools/tool-registry.ts`, `browser.ts` | Exact package/license/source receipts, bounded smoke tests, Playwright MCP browsing |
 | Updates | `src/updates/` | Weekly idle service checks, exact dependency upgrades in staging, online DB backups, validation and rollback |
-| Operations | `config/schema.ts`, `src/config.ts`, `scripts/ai-orchestrator.service` | Defaults, private runtime directories, systemd restart and linger |
+| Operations | `config/schema.ts`, `src/config.ts`, `scripts/install-service.sh`, `scripts/install-panel.sh` | Defaults, private runtime directories, systemd restart and linger |
 
 ## Runtime boundaries
 

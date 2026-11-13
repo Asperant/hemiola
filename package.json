@@ -1,6 +1,29 @@
 {
-  "name": "personal-ai-orchestrator",
+  "name": "ai-orchestrator",
   "version": "1.0.0",
+  "description": "Local-first AI coding orchestration with multi-provider routing, DAG execution, task recovery, and Git integration.",
+  "license": "MIT",
+  "author": "Asrın Dündar",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Asperant/ai-orchestrator.git"
+  },
+  "homepage": "https://github.com/Asperant/ai-orchestrator#readme",
+  "bugs": {
+    "url": "https://github.com/Asperant/ai-orchestrator/issues"
+  },
+  "keywords": [
+    "ai",
+    "llm",
+    "orchestration",
+    "coding-agent",
+    "claude-code",
+    "codex",
+    "multi-agent",
+    "dag",
+    "local-first",
+    "typescript"
+  ],
   "private": true,
   "type": "module",
   "bin": {

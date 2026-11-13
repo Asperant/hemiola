@@ -116,7 +116,7 @@ test('ledger authorization uses the same pattern semantics as scheduling claims'
  const ledger=new Ledger({});
  const report=ledger.settle({'.coverage':'1','.coverage.h.1':'2','src/examplepkg/a/__pycache__/m.pyc':'3','src/examplepkg/a/m.py':'4','src/other/__pycache__/m.pyc':'5','coverage.xml':'6'},[{key:'w',write:true,claims:[claim,cov],startedAt:0}],'w');
  assert.deepEqual(report.accepted.map(c=>c.path),['.coverage','.coverage.h.1','src/examplepkg/a/__pycache__/m.pyc']);
- assert.deepEqual(report.advisory.map(v=>v.path).sort(),['coverage.xml','src/other/__pycache__/m.pyc','src/examplepkg/a/m.py']);assert.deepEqual(report.violations,[]);
+ assert.deepEqual(report.advisory.map(v=>v.path).sort(),['coverage.xml','src/examplepkg/a/m.py','src/other/__pycache__/m.pyc']);assert.deepEqual(report.violations,[]);
 });
 test('disposable scratch is outside the project ledger while unclaimed project build output still violates scope',t=>{
  const root=tmp(t,'scope-scratch-');const claim=canonicalClaim(root,'src/compare.ts');const active=[{key:'comparison',write:true,claims:[claim],startedAt:0}];

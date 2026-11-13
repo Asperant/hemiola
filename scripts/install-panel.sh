@@ -7,7 +7,7 @@ NODE_BIN=$(command -v node)
 mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/ai-orchestrator-panel.service" <<UNIT
 [Unit]
-Description=Personal Claw AI Orchestrator web panel (127.0.0.1 only)
+Description=AI Orchestrator web panel (127.0.0.1 only)
 After=ai-orchestrator.service
 StartLimitIntervalSec=60s
 StartLimitBurst=5

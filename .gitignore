@@ -4,11 +4,9 @@ __pycache__/
 *.py[cod]
 *.sqlite3*
 .env*
-
 .playwright-mcp/
 
-# test output and evidence are never kept in the repository
+# test output and evidence stay out of the repository
 reports/
-vendor-audit/
-*.png
 *.jsonl
+tmp/
