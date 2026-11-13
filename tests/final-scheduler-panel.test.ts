@@ -302,7 +302,7 @@ test('a panel on a non-default data directory never restarts the production serv
 
 test('an invalid setting value is explained in plain Turkish, not as a raw validation dump',async t=>{
  const f=await setup(t);const r=await f.post('/api/settings/config',{key:'chatConcurrency',value:3,revision:0});const j=await r.json() as any;
- assert.equal(r.status,400);assert.match(j.error,/“chatConcurrency” en fazla 2 olabilir/);assert.doesNotMatch(j.error,/origin|too_big|\[\s*\{/);assert.match(j.error,/Hiçbir şey değiştirilmedi/);
+ assert.equal(r.status,400);assert.match(j.error,/“Sohbet eşzamanlılığı” en fazla 2 olabilir/);assert.doesNotMatch(j.error,/origin|too_big|\[\s*\{/);assert.match(j.error,/Hiçbir şey değiştirilmedi/);
 });
 
 test('task budget limits are quoted in the unit the form uses (minutes, not milliseconds)',async()=>{
