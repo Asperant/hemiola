@@ -248,3 +248,14 @@ test('attachment size limits are shown with the limit that is actually enforced'
  assert.equal(F.fmtByteLimit(2_000_000),'2 MB');assert.equal(F.fmtByteLimit(1_500_000),'1,5 MB');assert.equal(F.fmtByteLimit(10_000_000),'10 MB');
  assert.equal(F.fmtByteLimit(400),'1 KB');assert.equal(F.fmtByteLimit(0),'—');assert.equal(F.fmtByteLimit(NaN),'—');
 });
+
+test('a task waiting for resources names the limiting resource with the real numbers and what the person can do; the limits are never presented as lowered',async()=>{
+ const L=await load('core/logic.js');
+ const base={status:'WAITING_FOR_RESOURCES',nodes:[],pendingControl:null,nextAt:Date.now()+10000};
+ const ram=L.decisionFor({...base,resourceWait:{limiting:'memory',availableMb:2048,totalMb:15700,reserveMb:2048,agentMb:1024,neededMb:3072,cpuPercent:20,cpuCeilingPercent:85}},null);
+ const text=ram.lines.join(' ');
+ assert.match(text,/Sınırlayan kaynak: RAM/);assert.match(text,/2 GB/);assert.match(text,/en az 3 GB/);assert.match(text,/2 GB sistem rezervi \+ ajan başına 1 GB/);assert.match(text,/kendiliğinden sürer/);assert.match(text,/tarayıcı sekmeleri/);assert.match(text,/risk/);
+ const cpu=L.decisionFor({...base,resourceWait:{limiting:'cpu',availableMb:9000,totalMb:15700,reserveMb:2048,agentMb:1024,neededMb:3072,cpuPercent:93,cpuCeilingPercent:85}},null);
+ assert.match(cpu.lines.join(' '),/Sınırlayan kaynak: işlemci.*%93.*%85/);
+ const old=L.decisionFor({...base},null);assert.match(old.lines.join(' '),/CPU\/RAM yeni ajan başlatmaya yetmiyor/,'a task that waited before the numbers were recorded keeps the generic text');
+});

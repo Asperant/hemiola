@@ -207,6 +207,14 @@ export class Coordinator {
   this.store.mergePayload(task.id,{baseline:git.acknowledge(baseline,changed)});// reported once: the retry that follows the user's decision is not stopped again for the same change
   return found;
  }
+ /** What a task waiting for resources is actually short of, in numbers the person can act on. Measured at the moment the wait starts; the limits themselves are never lowered to make the wait shorter. */
+ private resourceWaitFacts(){
+  try{
+   const r=this.sampler(),reserve=this.config.minFreeMemoryMb,perAgent=this.config.agentMemoryMb,ceiling=this.config.maxCpuRatio;
+   const memoryShort=!(r.freeMemoryMb-reserve>=perAgent),cpuBusy=r.cpuRatio>=ceiling;
+   return {limiting:memoryShort?'memory':cpuBusy?'cpu':'other',availableMb:Math.round(r.freeMemoryMb),totalMb:Math.round(r.totalMemoryMb),reserveMb:reserve,agentMb:perAgent,neededMb:reserve+perAgent,cpuPercent:Math.round(r.cpuRatio*100),cpuCeilingPercent:Math.round(ceiling*100),at:Date.now()};
+  }catch{return null;}
+ }
  /** The project files as the task leaves them whenever a run stops; the next run tells the person's hand edits from the task's own leftovers by comparing against it (git-manager.ts adoptUserEdits). */
  private recordIdleState(task:Task){
   try{
@@ -548,7 +556,7 @@ export class Coordinator {
   }
   // The runner's last checkpoint contains only accepted file state.
   this.store.event(task.id,'parallelism_decision',{mode:'adaptive',slots:0,limiting:res.resource?'resources':'quota',reason:res.reason});
-  if(res.resource){this.store.patch(task.id,'WAITING_FOR_RESOURCES',{...payload,waitReason:res.reason},Date.now()+10000);return true;}
+  if(res.resource){this.store.patch(task.id,'WAITING_FOR_RESOURCES',{...payload,waitReason:res.reason,resourceWait:this.resourceWaitFacts()},Date.now()+10000);return true;}
   this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:res.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,res.uncertain,this.config.quotaWeeklyStopPercent));
   return true;
  }
@@ -921,7 +929,7 @@ export class Coordinator {
      if(plan.slots===0){
       this.store.checkpoint(task.id,{fingerprint:this.projectFingerprint(task.cwd),phase:'execution'});
       this.store.event(task.id,'parallelism_decision',{slots:0,limiting:plan.limiting,reason:plan.reason,resourceSlots:plan.resourceSlots,quotaSlots:plan.quotaSlots,measurements:plan.measurements});
-      if(plan.resourceSlots===0){this.store.patch(task.id,'WAITING_FOR_RESOURCES',{...payload,waitReason:plan.reason},Date.now()+10000);return;}
+      if(plan.resourceSlots===0){this.store.patch(task.id,'WAITING_FOR_RESOURCES',{...payload,waitReason:plan.reason,resourceWait:this.resourceWaitFacts()},Date.now()+10000);return;}
       const uncertain=plan.measurements.providers.some(p=>['unknown','stale','error'].includes(p.state));
       this.store.patch(task.id,'WAITING_FOR_QUOTA',{...payload,waitReason:plan.reason,waits:(payload.waits||0)+1},nextQuotaCheck(this.quota,payload.waits||0,Date.now(),this.config.quotaStopPercent,uncertain,this.config.quotaWeeklyStopPercent));return;
      }
