@@ -34,7 +34,7 @@ test('chat runner invokes only in the enforced read-only path and persists reply
  const f=rig(t,{executor});await f.coordinator.refreshQuota();const runner=new ChatRunner(f.store.db,f.coordinator,10);runner.recover();void runner.start();
  try{await wait(()=>f.chat.detail(f.conversation.id)?.turns[0]?.status==='DONE');}finally{await runner.stop();}
  assert.equal(invocations.length,1);assert.equal(invocations[0]!.readOnly,true);assert.equal(invocations[0]!.model,'supported');
- const detail=f.chat.detail(f.conversation.id)!;assert.equal(detail.messages.at(-1)?.content,'Read-only answer');assert.equal(detail.messages.at(-1)?.meta.provider,'codex');assert.equal(detail.messages.at(-1)?.meta.durationMs>0,true);
+ const detail=f.chat.detail(f.conversation.id)!;assert.equal(detail.messages.at(-1)?.content,'Read-only answer');assert.equal(detail.messages.at(-1)?.meta.provider,'codex');assert.equal(Number.isFinite(detail.messages.at(-1)?.meta.durationMs)&&detail.messages.at(-1)?.meta.durationMs>=0,true,'a stub that answers within the same millisecond reports 0 ms');
  assert.equal((f.store.db.prepare("SELECT COUNT(*) n FROM usage_events WHERE task_id=?").get(`chat:${f.conversation.id}`) as any).n,2);
  assert.equal((f.store.db.prepare('SELECT status FROM quota_reservations ORDER BY id DESC LIMIT 1').get() as any).status,'completed');
 });
@@ -260,4 +260,13 @@ test('when the chosen model is disabled the reply comes from another model WITH 
  const message=f.chat.detail(f.conversation.id)!.messages.at(-1)!;assert.equal(message.meta.modelOutcome,'explained_fallback');assert.equal(message.meta.automaticFallback,true);
  assert.match(message.content,/Seçtiğiniz codex/,'the person is told which model was chosen and why another answered');
  assert.equal(f.store.events(`chat:${f.conversation.id}`).some((e:any)=>e.type==='chat_model_mismatch'),false,'an explained fallback is not a mismatch');
+});
+
+test('the first chat turn after a worker start does not fail with "quota" while the first quota read has not happened yet',async t=>{
+ const invocations:Invocation[]=[];const executor:Executor=async input=>{invocations.push(input);return {text:'Right after the start'};};
+ const f=rig(t,{executor});
+ // NOTE: no `await f.coordinator.refreshQuota()` — exactly the state of a worker that has just started and has no quota picture yet
+ const runner=new ChatRunner(f.store.db,f.coordinator,10);void runner.start();
+ try{await wait(()=>['DONE','FAILED'].includes(f.chat.detail(f.conversation.id)?.turns[0]?.status as string));}finally{await runner.stop();}
+ const turn=f.chat.detail(f.conversation.id)!.turns[0]!;assert.equal(turn.status,'DONE',String(turn.error_code)+' '+String(turn.error));assert.equal(invocations.length,1);
 });

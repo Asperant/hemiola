@@ -249,6 +249,8 @@ export class Coordinator {
  async invokeChat(i:{conversationId:string;turnId:string;cwd:string;prompt:string;pref?:{provider:string;model:string;effort?:string|null}|null;sessionId?:string;sessionProvider?:string;scratchDir?:string;hasImages?:boolean;allowUnverifiedImageInput?:boolean;signal?:AbortSignal}):Promise<ChatReply>{
   if(this.stopping)throw new ChatDeferred('worker stopping');
   if(this.config.sandboxMode==='off')throw new ChatUnavailable('sandbox_required','Read-only chat requires an enforced sandbox.');
+  // Right after a (re)start the first poll has not finished: ranking against that empty/stale picture refused a perfectly healthy provider as "quota unavailable". Data inside its TTL is used as is, stale or unknown data is read first.
+  try{await this.refreshQuota();}catch{/* the ranking below reports whatever is still unknown */}
   if(i.signal?.aborted)throw new ProviderAborted(true,null,0,null);
   if(this.chatActive>=this.chatConcurrency)throw new ChatDeferred('chat capacity is full');
   const profile:TaskProfile={kind:'research',complexity:1,reasons:['read-only conversation'],source:'heuristic'};
