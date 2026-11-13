@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hemiola demo</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --fg:#1f2328; --muted:#59636e; --link:#0969da; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3; --muted:#9198a1; --link:#4493f8; } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:1.6rem; margin:0 0 4px; }
+  p { color:var(--muted); }
+  a { color:var(--link); }
+  video { width:100%; height:auto; border:1px solid var(--muted); border-radius:6px; background:#000; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hemiola demo</h1>
+  <p>A real 45 s run: project, chat request, plan and DAG, three providers, verification and Git commit. Waiting time is sped up and labelled in the video.</p>
+  <video src="media/demo.webm" poster="media/dag-execution.png" controls muted playsinline preload="metadata"></video>
+  <p><a href="https://github.com/Asperant/hemiola">Back to the repository</a></p>
+</main>
+</body>
+</html>

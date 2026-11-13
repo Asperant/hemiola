@@ -8,9 +8,9 @@ Hemiola turns your existing **Claude Code**, **Codex** and **Antigravity (`agy`)
 ![Node >= 24](https://img.shields.io/badge/node-%E2%89%A5%2024-339933)
 ![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
 
-[![Demo: a four-step plan executed by three providers, then verified and committed](docs/media/demo-preview.gif)](docs/media/demo.webm)
+[![Demo: a four-step plan executed by three providers, then verified and committed](docs/media/demo-preview.gif)](https://asperant.github.io/hemiola/)
 
-<sub>Real run, not a mock-up: a small Node project, one chat request, real providers. Waiting time is sped up and labelled in the video. [Open the full 45 s video (WebM)](docs/media/demo.webm).</sub>
+<sub>Real run, not a mock-up: a small Node project, one chat request, real providers. Waiting time is sped up and labelled in the video. [Watch the full 45 s video](https://asperant.github.io/hemiola/).</sub>
 
 > **Notes:** the web console is currently in **Turkish** only; the screenshots show the real UI. The name *hemiola* is the musical figure of three beats against two — three providers playing in one rhythm. For compatibility the CLI, the systemd units and the data directory keep the generic names `orchestrator` / `ai-orchestrator`, and the console header still reads "AI Orchestrator".
 
@@ -100,11 +100,7 @@ All images were captured from a real run of this code against a small demo proje
 
 </details>
 
-**Demo video** (45 s, real run with sped-up waiting):
-
-<video src="https://raw.githubusercontent.com/Asperant/hemiola/main/docs/media/demo.webm" controls muted preload="metadata" width="100%"></video>
-
-If the player does not load, download [demo.webm](docs/media/demo.webm) or get it from the [v1.0.0 release](https://github.com/Asperant/hemiola/releases/tag/v1.0.0).
+**Demo video** (45 s, real run with sped-up waiting): [watch it in the browser](https://asperant.github.io/hemiola/) · [download demo.webm](docs/media/demo.webm)
 
 ## Tech Stack
 
