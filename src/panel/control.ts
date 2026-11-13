@@ -21,7 +21,7 @@ export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;prior
  const priority=Number.isInteger(input.priority)?Math.max(0,Math.min(100,input.priority as number)):0;
  let policy;const settingsSnapshot=store.settingsSnapshot();const savedDefaults=settingsSnapshot.taskDefaults;
  if(Object.keys(savedDefaults).length){
-  const supplied=parseTaskPolicy(input.policy);if(!supplied.ok)throw new ControlError('Geçersiz görev politikası: '+supplied.errors.join('; '),400);
+  const supplied=parseTaskPolicy(input.policy);if(!supplied.ok)throw new ControlError('Geçersiz görev ayarı: '+supplied.messages.join('; '),400);
   const requested={...supplied.policy};const mergedBudget={...supplied.policy.budget};
   if(typeof savedDefaults.maxActiveAgents==='number'){
    const limit=Math.min(savedDefaults.maxActiveAgents,requested.maxActiveAgents??savedDefaults.maxActiveAgents);requested.maxActiveAgents=limit;
@@ -39,7 +39,7 @@ export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;prior
   requested.budget=mergedBudget;
   const merged=parseTaskPolicy(requested);
   if(!merged.ok)throw new ControlError('Görev varsayılanları geçersiz: '+(merged.messages??merged.errors).join('; '),409);policy=merged.policy;
- }else if(input.policy!==undefined&&input.policy!==null){const r=parseTaskPolicy(input.policy);if(!r.ok)throw new ControlError('Geçersiz görev politikası: '+r.errors.join('; '),400);policy=r.policy;}
+ }else if(input.policy!==undefined&&input.policy!==null){const r=parseTaskPolicy(input.policy);if(!r.ok)throw new ControlError('Geçersiz görev ayarı: '+r.messages.join('; '),400);policy=r.policy;}
  let parentTask:string|null=null;if(input.parentTask!==undefined&&input.parentTask!==null){if(typeof input.parentTask!=='string'||!store.get(input.parentTask))throw new ControlError('Önceki görev bulunamadı.',400);parentTask=input.parentTask;}
  const origin=input.origin===undefined?'panel':input.origin;if(typeof origin!=='string'||!['panel','cli','chat'].includes(origin))throw new ControlError('Görev kaynağı geçersiz.',400);
  const nextAt=input.nextAt===undefined?0:input.nextAt;if(typeof nextAt!=='number'||!Number.isSafeInteger(nextAt)||nextAt<0)throw new ControlError('Görev başlangıç zamanı geçersiz.',400);

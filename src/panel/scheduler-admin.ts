@@ -1,3 +1,4 @@
+import {SETTING_LABELS} from './setting-labels.js';
 import {readFileSync,writeFileSync,renameSync,openSync,fsyncSync,closeSync,existsSync,mkdirSync,readdirSync,unlinkSync,appendFileSync,chmodSync,accessSync,constants,realpathSync,statSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -41,12 +42,15 @@ export const PANEL_EDITABLE_KEYS=new Set([
 /** Turns a schema failure into one plain Turkish sentence per field; the raw validation dump is for developers, not for the person editing a setting. */
 export function describeSchemaIssues(error:any):string{
  const issues:any[]=Array.isArray(error?.issues)?error.issues:[];if(!issues.length)return 'değer kabul edilmedi.';
- const one=(i:any)=>{const key=String(i.path?.[0]??'ayar');switch(i.code){
-  case 'too_big':return `“${key}” en fazla ${i.maximum} olabilir.`;
-  case 'too_small':return `“${key}” en az ${i.minimum} olmalıdır.`;
-  case 'invalid_type':return `“${key}” için beklenen değer türü: ${i.expected==='number'?'sayı':i.expected==='string'?'metin':i.expected==='boolean'?'açık/kapalı':String(i.expected)}.`;
-  case 'invalid_value':return `“${key}” izin verilen seçeneklerden biri olmalıdır.`;
-  default:return `“${key}” geçersiz.`;}};
+ // Limits are quoted in the unit the person sees in the form (seconds, MB, %), never as the stored milliseconds, and the field by its screen name, never by its config key.
+ const one=(i:any)=>{const raw=String(i.path?.[0]??'');const [name,fmt]=SETTING_LABELS[raw]??[raw?'Bu ayar':'Ayar',''];
+  const unit=(v:unknown)=>typeof v!=='number'?String(v):fmt==='pct'?`%${v}`:fmt==='mb'?`${v.toLocaleString('tr-TR')} MB`:fmt==='ms'?`${(v/1000).toLocaleString('tr-TR')} saniye`:fmt==='bytes'?(v>=1_000_000?`${v/1_000_000} MB`:`${Math.round(v/1000)} KB`):v.toLocaleString('tr-TR');
+  switch(i.code){
+  case 'too_big':return `“${name}” en fazla ${unit(i.maximum)} olabilir.`;
+  case 'too_small':return `“${name}” en az ${unit(i.minimum)} olmalıdır.`;
+  case 'invalid_type':return `“${name}” için ${i.expected==='number'||i.expected==='int'?'geçerli bir sayı':i.expected==='string'?'metin':i.expected==='boolean'?'açık/kapalı seçimi':'geçerli bir değer'} gerekir.`;
+  case 'invalid_value':return `“${name}” izin verilen seçeneklerden biri olmalıdır.`;
+  default:return `“${name}” için girilen değer geçerli değil.`;}};
  return [...new Set(issues.slice(0,3).map(one))].join(' ');
 }
 export const SCHEDULER_EDITABLE_KEYS=new Set(['schedulerMode','adaptiveMaxAgents']);
