@@ -123,3 +123,6 @@
 }
 .chat-older{display:flex;align-items:center;gap:var(--s-3);flex-wrap:wrap;justify-content:center;padding:var(--s-3) 0}
 .chat-markdown .chat-md-h{margin:var(--s-4) 0 var(--s-2);font-size:var(--fs-md);font-weight:700}
+
+.chat-archived-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 14px;background:var(--warn-bg);border-bottom:1px solid var(--border);font-size:var(--fs-sm)}
+@media (max-width:640px){.chat-archived-banner .btn{min-height:44px}}

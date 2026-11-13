@@ -30,5 +30,10 @@ function refreshAttachmentUi(form,selectedModel,models){
  const hasImage=form._chatAttachments.some(a=>a.kind==='image'),unsupported=hasImage&&!!selectedModel&&selectedModel.provider!=='claude',warning=form.querySelector('[data-chat-image-warning]');warning.hidden=!unsupported||form._imageContinue;warning.replaceChildren(unsupported?h('span',null,'Seçili model için görsel girişi doğrulanmadı. Claude ile yanıtla veya bu modelle yine de gönder. '):null,unsupported?h('button',{type:'button',class:'btn sm','data-act':'switch-chat-model'},'Claude ile yanıtla'):null,unsupported?h('button',{type:'button',class:'btn sm','data-act':'continue-chat-image'},'Yine de gönder'):null);
  const send=form.querySelector('[data-act="send-chat"]');send.disabled=!!form.querySelector('textarea').disabled||!!form._uploading||unsupported&&!form._imageContinue;
 }
-export function removeChatAttachment(form,index){if(!Number.isInteger(index)||index<0||index>=form._chatAttachments.length)return;form._chatAttachments.splice(index,1);form._imageContinue=false;if(!form._chatAttachments.length){const status=form.querySelector('[data-chat-upload-status]');if(status&&!status.dataset.error)status.textContent='';}refreshAttachmentUi(form,form._chatSelectedModel,form._chatModels);}
+export function removeChatAttachment(form,index){
+  if(!Number.isInteger(index)||index<0||index>=form._chatAttachments.length)return;form._chatAttachments.splice(index,1);form._imageContinue=false;
+  // The status line must describe what is attached NOW: the "Dosyalar eklendi." of an earlier upload, or an old error, says nothing about the files that are left.
+  const status=form.querySelector('[data-chat-upload-status]');if(status){delete status.dataset.error;status.textContent=form._chatAttachments.some(a=>a.secretFlag)?'Olası gizli bilgi içeren ek işaretlendi; ekin içeriği asistana veya göreve gönderilmeyecek.':'';}
+  refreshAttachmentUi(form,form._chatSelectedModel,form._chatModels);
+}
 export function updateChatComposerModel(form,model){if(!form)return;const current=form._chatSelectedModel;if(current?.provider!==model?.provider||current?.model!==model?.model||current?.effort!==model?.effort)form._imageContinue=false;form._chatSelectedModel=model;refreshAttachmentUi(form,model,form._chatModels);}

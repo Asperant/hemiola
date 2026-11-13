@@ -76,3 +76,14 @@ test('message pagination and FTS only expose searchable conversation text',t=>{
  assert.equal(chat.search('" OR *').length,0,'FTS operators in user input are treated as data');
  assert.equal(chat.search('number 60').length,1);
 });
+
+test('writing in an archived conversation brings it back to the active list in the same transaction and says so; writing in an active one reports nothing',t=>{
+ const {store}=fixture(t);const chat=new ChatStore(store.db);
+ const c=chat.createConversation({title:'Eski sohbet'});chat.updateConversation(c.id,{archived:true},10);
+ assert.equal(chat.conversation(c.id)!.archived,1);
+ const sent=chat.sendMessage(c.id,'Yeniden merhaba',20,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1') as any;
+ assert.equal(sent.unarchived,true);assert.equal(chat.conversation(c.id)!.archived,0);
+ assert.equal(chat.list({archived:true,limit:10}).some((x:any)=>x.id===c.id),false);assert.equal(chat.list({archived:false,limit:10}).some((x:any)=>x.id===c.id),true);
+ const again=chat.sendMessage(c.id,'Bir mesaj daha',30,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2') as any;assert.equal(again.unarchived,undefined);
+ const dup=chat.sendMessage(c.id,'Yeniden merhaba',20,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1') as any;assert.equal(dup.duplicate,true,'a repeated request id does not archive/unarchive again');
+});

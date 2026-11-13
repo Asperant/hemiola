@@ -1192,3 +1192,42 @@ test('reloading the page while a reply is being produced keeps the "Yanıtlıyor
  // a reload after the reply must not bring an indicator back
  await page.reload();await page.waitForSelector('.chat-message');assert.equal(await page.$('.chat-typing'),null);assert.match(await page.innerText('.chat-thread'),/İşte yanıt\./);
 });
+
+test('the attachment status line always describes the files that are attached now (several files, an old error, a new chat that already exists because of an upload)',{skip:SKIP,timeout:120_000},async t=>{
+ const {page,f}=await open(t,{empty:true});const chat=chatFixtureSetup(f);
+ await go(page,f.base,'#/chat');await page.waitForSelector('[data-chat-files]',{state:'attached'});
+ const status=()=>page.locator('[data-chat-upload-status]').textContent();
+ await page.locator('[data-chat-files]').setInputFiles([{name:'a.txt',mimeType:'text/plain',buffer:Buffer.from('a\n')},{name:'b.txt',mimeType:'text/plain',buffer:Buffer.from('b\n')}]);
+ await page.waitForFunction(()=>document.querySelectorAll('.chat-attachment-chip').length===2&&/Dosyalar eklendi/.test(document.querySelector('[data-chat-upload-status]')?.textContent||''),null,{timeout:10000});
+ // removing ONE of two: the success message of the upload no longer describes the state
+ await page.click('.chat-attachment-chip button[data-act="remove-chat-attachment"]');await page.waitForFunction(()=>document.querySelectorAll('.chat-attachment-chip').length===1,null,{timeout:10000});
+ assert.equal(await status(),'','the stale "Dosyalar eklendi." is gone while one file is still attached');
+ // an error from a refused file does not outlive the removal of a file either
+ await page.locator('[data-chat-files]').setInputFiles({name:'empty.txt',mimeType:'text/plain',buffer:Buffer.alloc(0)});
+ await page.waitForFunction(()=>(document.querySelector('[data-chat-upload-status]') as HTMLElement|null)?.dataset.error==='1',null,{timeout:10000});assert.match(await status()||'',/boş/i);
+ await page.click('.chat-attachment-chip button[data-act="remove-chat-attachment"]');await page.waitForFunction(()=>!document.querySelector('.chat-attachment-chip'),null,{timeout:10000});
+ assert.equal(await status(),'');assert.equal(await page.locator('[data-chat-upload-status]').getAttribute('data-error'),null);
+ // add again, send: a conversation was created by the upload; the message goes into it exactly once and the line is clear afterwards
+ await page.locator('[data-chat-files]').setInputFiles({name:'c.txt',mimeType:'text/plain',buffer:Buffer.from('c\n')});await page.waitForFunction(()=>document.querySelectorAll('.chat-attachment-chip').length===1&&/Dosyalar eklendi/.test(document.querySelector('[data-chat-upload-status]')?.textContent||''),null,{timeout:10000});
+ await page.fill('.chat-input','Ekli dosyayı oku');await page.click('button[data-act="send-chat"]');
+ await page.waitForFunction(()=>/^#\/chat\/[0-9a-f-]{36}/.test(location.hash),null,{timeout:10000});await page.waitForSelector('.chat-message.user');
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM conversations').get() as any).n,1,'one conversation, not one per upload');
+ assert.equal((f.store.db.prepare("SELECT COUNT(*) n FROM chat_turns").get() as any).n,1);
+ assert.match(await page.locator('.chat-message.user').last().innerText(),/c\.txt/);assert.equal(await status(),'');
+});
+
+test('an archived chat says so, offers "Arşivden çıkar" up front, and writing in it brings it back to the active list (one stated rule)',{skip:SKIP,timeout:120_000},async t=>{
+ const {page,f}=await open(t,{empty:true});const chat=chatFixtureSetup(f);
+ const c=chat.createConversation({title:'Arşivdeki sohbet',projectRoot:f.cwd});chat.updateConversation(c.id,{archived:true},Date.now());
+ await go(page,f.base,'#/chat/'+c.id+'?archived=1');await page.waitForSelector('.chat-archived-banner');
+ assert.match(await page.innerText('.chat-archived-banner'),/Bu sohbet arşivde\. Mesaj gönderirseniz sohbet arşivden çıkar\./);
+ // 1) the banner's button brings it back without writing and stays in the conversation
+ await page.click('.chat-archived-banner button');await page.waitForFunction((id:string)=>location.hash==='#/chat/'+id,c.id,{timeout:10000});
+ assert.equal(chat.conversation(c.id)!.archived,0);await page.waitForFunction(()=>!document.querySelector('.chat-archived-banner')&&!!document.querySelector('.chat-input'),null,{timeout:10000,polling:200});
+ // 2) archive again, write: it leaves the archive and says so
+ chat.updateConversation(c.id,{archived:true},Date.now()+10);await go(page,f.base,'#/chat/'+c.id+'?archived=1');await page.waitForSelector('.chat-archived-banner');
+ await page.fill('.chat-input','Yeniden merhaba');await page.click('button[data-act="send-chat"]');
+ await page.waitForFunction(()=>/arşivden çıkarıldı/.test(document.body.innerText),null,{timeout:10000,polling:200});
+ assert.equal(chat.conversation(c.id)!.archived,0);
+ await page.waitForFunction(()=>!document.querySelector('.chat-archived-banner'),null,{timeout:10000});
+});

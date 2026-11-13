@@ -115,7 +115,7 @@ export default {
    const detail=ctx.route.id===conv.id&&ctx.model?.detail?.ok?ctx.model.detail.data:await get('/api/conversations/'+escPath(conv.id)).catch(()=>null);
    if(detail)detailsDialog(conv,detail);
   },
-  async 'archive-chat'(arg,el,ctx){const conv=conversationForAction(ctx,el);if(!conv)return;const archived=arg==='1';el.disabled=true;try{await post('/api/conversations/'+escPath(conv.id),{archived,revision:conv.updated_at});toast(archived?'Sohbet arşivlendi.':'Sohbet arşivden çıkarıldı.');if(ctx.route.id===conv.id)location.hash='#/chat';else ctx.refresh();}catch(e){toast(e.status===409?'Sohbet başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Sohbet güncellenemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
+  async 'archive-chat'(arg,el,ctx){const conv=conversationForAction(ctx,el);if(!conv)return;const archived=arg==='1';el.disabled=true;try{await post('/api/conversations/'+escPath(conv.id),{archived,revision:conv.updated_at});toast(archived?'Sohbet arşivlendi.':'Sohbet arşivden çıkarıldı.');if(ctx.route.id===conv.id)location.hash=archived?'#/chat':'#/chat/'+encodeURIComponent(conv.id);else ctx.refresh();}catch(e){toast(e.status===409?'Sohbet başka bir ekranda değişti. Yenileyip tekrar deneyin.':e.message||'Sohbet güncellenemedi.',{tone:'bad'});el.disabled=false;ctx.refresh();}},
   'delete-chat'(arg,el,ctx){
    const conv=conversationForAction(ctx,el);if(!conv)return;
    confirmDialog({title:'Sohbeti sil',summary:`“${conv.title||'Yeni sohbet'}” kalıcı olarak silinsin mi?`,confirmLabel:'Sohbeti sil',danger:true,
@@ -141,7 +141,8 @@ export default {
     const hasImage=(form._chatAttachments||[]).some(a=>a.kind==='image'),model=form._chatSelectedModel;
     // The model the person sees selected travels with the message: the server refuses it when the saved choice differs instead of picking one.
     const expectedModel=ctx.route.id?(model?{provider:model.provider,model:model.model,effort:model.effort??null}:null):(()=>{const picked=parseModel(form.querySelector('[data-bind="new-model"]')?.value||'auto');return picked?{provider:picked.provider,model:picked.model,effort:picked.effort??null}:null;})();
-    await post('/api/conversations/'+escPath(id)+'/messages',{content,expectedModel,attachmentIds:(form._chatAttachments||[]).map(a=>a.id),...(form._imageContinue===true&&hasImage&&model?{unverifiedImageModel:{provider:model.provider,model:model.model,effort:model.effort??null}}:{})});
+    const sent=await post('/api/conversations/'+escPath(id)+'/messages',{content,expectedModel,attachmentIds:(form._chatAttachments||[]).map(a=>a.id),...(form._imageContinue===true&&hasImage&&model?{unverifiedImageModel:{provider:model.provider,model:model.model,effort:model.effort??null}}:{})});
+    if(sent&&sent.unarchived)toast('Sohbet arşivden çıkarıldı.');
     if(input)input.value='';saveDraft(ctx.route.id||'new','');form._chatAttachments=[];form._imageContinue=false;form._conversationId=null;if(status&&!status.dataset.error)status.textContent='';
     if(!ctx.route.id)location.hash='#/chat/'+encodeURIComponent(id);else ctx.refresh();
    }catch(e){
@@ -370,6 +371,7 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
    h('div',{class:'grow min-w-0'},h('h1',{class:'trunc'},conv.title||'Yeni sohbet'),h('div',{class:'chat-project faint trunc',title:conv.project_root||''},conv.project_root?projectName(conv.project_root):'Projesiz sohbet')),
    conversationMenu(conv)),
   notice(m),
+  conv.archived?h('div',{class:'chat-archived-banner',role:'status'},h('span',null,'Bu sohbet arşivde. Mesaj gönderirseniz sohbet arşivden çıkar.'),h('button',{class:'btn sm',type:'button','data-act':'archive-chat','data-chat-id':conv.id,'data-arg':'0'},'Arşivden çıkar')):null,
   h('div',{class:'chat-messages',role:'log','aria-label':'Sohbet mesajları','aria-live':'polite'},h('div',{class:'chat-flow'},nextBefore?h('div',{class:'chat-older',role:'note'},h('span',{class:'faint'},'Bu sohbetin daha eski mesajları var. '),btn('Önceki mesajları göster',{act:'load-older-messages',arg:String(nextBefore),cls:'sm'})):null,messagesView,status,actions)),
   composer({disabled:!ctx.route.id,conversationId:ctx.route.id,projectRoot:conv.project_root,selectedModel,models:available,maxAttachmentBytes,activeTurn:active||null,
    controls:[modelSelect(available,intended?intended.model:conv.model_pref?parseModelPref(conv.model_pref):null,'thread-model',conv.updated_at,!!intended)]}));

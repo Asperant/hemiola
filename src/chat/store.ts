@@ -57,8 +57,9 @@ export class ChatStore{
    this.db.prepare("INSERT INTO chat_turns(id,conversation_id,user_message_id,status,created_at) VALUES(?,?,?,'READY',?)").run(id,conversationId,Number(message.lastInsertRowid),now);
    if(attachmentIds.length){const rows=this.db.prepare(`SELECT id FROM attachments WHERE conversation_id=? AND message_id IS NULL AND delete_pending=0 AND id IN (${attachmentIds.map(()=>'?').join(',')})`).all(conversationId,...attachmentIds) as {id:string}[];if(rows.length!==attachmentIds.length)throw new Error('attachment_binding_conflict');this.db.prepare(`UPDATE attachments SET message_id=? WHERE conversation_id=? AND message_id IS NULL AND delete_pending=0 AND id IN (${attachmentIds.map(()=>'?').join(',')})`).run(Number(message.lastInsertRowid),conversationId,...attachmentIds);}
    const title=firstUserMessage&&conversation.title_customized===0&&conversation.title==='Yeni sohbet'?autoTitle(content):null;
-   this.db.prepare('UPDATE conversations SET title=COALESCE(?,title),updated_at=MAX(?,updated_at+1) WHERE id=?').run(title||null,now,conversationId);
-   return {turnId:id,messageId:Number(message.lastInsertRowid),status:'READY',duplicate:false};
+   // Writing in an archived chat brings it back to the active list: one rule, stated on screen ("Arşivden çıkar" is also available without writing).
+   this.db.prepare('UPDATE conversations SET title=COALESCE(?,title),archived=0,updated_at=MAX(?,updated_at+1) WHERE id=?').run(title||null,now,conversationId);
+   return {turnId:id,messageId:Number(message.lastInsertRowid),status:'READY',duplicate:false,...(conversation.archived?{unarchived:true}:{})};
   }).immediate();
  }
  claimNext(instance:string,now=Date.now(),graceMs=0){
