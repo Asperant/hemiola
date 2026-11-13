@@ -51,43 +51,24 @@ Hemiola turns your existing **Claude Code**, **Codex** and **Antigravity (`agy`)
 ## Architecture
 
 ```mermaid
-flowchart LR
-  subgraph Browser
-    UI["Web console<br/>src/panel/console"]
-  end
-  CLI["CLI<br/>orchestrator"]
+flowchart TB
+  UI["Web console<br/>(src/panel/console)"] <--> API["Panel server, 127.0.0.1<br/>REST + SSE (src/panel/server.ts)"]
+  CLI["CLI: orchestrator"] --> DB
+  API <--> DB[("SQLite (WAL)<br/>tasks · events · checkpoints<br/>chat · quota · usage")]
+  DB <--> W
 
-  subgraph Panel["Panel server (127.0.0.1)"]
-    API["REST + SSE API<br/>src/panel/server.ts"]
-  end
-
-  DB[("SQLite (WAL)<br/>tasks · events · checkpoints<br/>chat · quota · usage")]
-
-  subgraph Worker["Worker service (src/service.ts)"]
-    COORD["Coordinator"]
-    PLAN["Planner +<br/>plan validation"]
-    SCHED["Scheduler /<br/>adaptive pool"]
-    ROUTE["Router + selection<br/>quota guard · resource monitor"]
-    VERIFY["Verifier"]
-    GIT["GitManager<br/>separate-index commit"]
+  subgraph W["Worker service (src/service.ts)"]
+    direction TB
+    COORD["Coordinator"] --> PLAN["Planner + plan validation"]
+    PLAN --> SCHED["Scheduler / adaptive pool"]
+    SCHED --> ROUTE["Router + selection<br/>quota guard · resource monitor"]
+    COORD --> VERIFY["Verifier"] --> GIT["GitManager<br/>separate-index commit"]
     CHAT["Chat runner"]
     QUOTA["Quota poller"]
   end
 
-  subgraph Sandbox["Bubblewrap sandbox"]
-    PW["Provider worker<br/>src/claw/provider-worker.ts"]
-  end
-
-  PROV["Claude Code · Codex · agy<br/>(your own CLI logins)"]
-
-  UI <--> API
-  CLI --> DB
-  API <--> DB
-  DB <--> COORD
-  COORD --> PLAN --> SCHED --> ROUTE --> PW --> PROV
-  COORD --> VERIFY --> GIT
-  DB <--> CHAT
-  QUOTA --> DB
+  ROUTE --> PW["Provider worker in a Bubblewrap sandbox<br/>(src/claw/provider-worker.ts)"]
+  PW --> PROV["Claude Code · Codex · agy<br/>(your own CLI logins)"]
 ```
 
 The panel and the worker are separate systemd user services that communicate only through the database. The panel is a thin, authenticated HTTP layer (session cookie, Origin/Host and CSRF checks); it has no shell endpoint and no second task manager. A code map is in [docs/project-map.md](docs/project-map.md).
