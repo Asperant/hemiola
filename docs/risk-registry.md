@@ -29,7 +29,7 @@ Statuses describe remaining exposure, not feature completeness. Revisit affected
 | Clearing the global provider-call cap in Settings sends `null`, which is not its unlimited value; settings/data integrity | Medium impact; only the Settings clear-field path is affected | Serialize a blank `taskMaxProviderCalls` as `0` (its schema-defined unlimited value), label the field `0 = sınır yok`, and cover `5 → blank/0 → reload → 5` in Chromium. API and isolated service tests cover persisted values and process restart/restore. | `src/panel/console/js/views/settings.js`, `tests/console-browser.test.ts`, `tests/final-scheduler-panel.test.ts`, `tests/service-settings-restart.isolated.test.ts`; **fixed and covered by fixture tests** |
 | Retained update backups/browser artifacts increase disk usage; operations/privacy | Medium impact; grows with usage | Previous installations intentionally retained for rollback; no automatic retention policy. Monitor state/backups and sibling previous installs; prune only after confirming rollback is no longer needed. | `src/updates/`, `src/tools/browser.ts`; **open** |
 
-Project-specific details stay here under Project Memory Sync Rules. Reusable quota-evidence and crash-reconciliation lessons may be summarized in project memory; this review does not modify the vault.
+Project-specific details stay here under Project Memory Sync Rules.
 
 ## Chat C8 integration coverage
 

@@ -26,13 +26,13 @@ Source is the cloned repository; state defaults to `~/.local/share/ai-orchestrat
 
 ## Inspect before changing
 
-Provider permission/session changes require real CLI/source verification and a harmless cwd test. Persistence changes require checkpoint/recovery and WAL-backup tests. Git changes require dirty index/working-tree tests. Full-access scope rules are cooperative, not an OS security boundary. Preserve user changes and existing authentication; never publish, push or open a PR automatically.
+Provider permission/session changes require real CLI/source verification and a harmless cwd test. Persistence changes require checkpoint/recovery and WAL-backup tests. Git changes require dirty index/working-tree tests. Full-access scope rules are cooperative, not an OS security boundary. Preserve user changes and existing authentication; the orchestrator never pushes or opens a PR on its own.
 
 ## Evidence and project memory
 
 Real SIGKILL/systemd restart recovery was exercised; a physical reboot was never performed.
 
-Project-specific architecture, risks and scenarios belong in these `docs/` files. A reusable lesson worth proposing to project memory is to keep fault-injection evidence separate from real provider evidence and distinguish unknown quota from exhaustion. No project memory files were modified.
+Project-specific architecture, risks and scenarios belong in these `docs/` files. Keep fault-injection evidence separate from real provider evidence, and distinguish unknown quota from exhaustion.
 
 Panel- and CLI-created tasks retain the settings revision and task-default values applied at submission in `payload.settingsSnapshot`; `Store.submit` applies task defaults to every caller. Model, provider, role-model and quality/money preferences remain live at each new routing decision so disabled choices are excluded from fallback; soft preferences cannot bypass capability, quota, config pins or operator controls. Already-started provider calls are allowed to finish. Local provider preferences can further restrict configured providers, never re-enable a provider disabled by system config. Settings writes use a persisted optimistic revision and append their audit event in the same SQLite transaction.
 
