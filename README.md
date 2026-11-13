@@ -8,11 +8,21 @@ Hemiola turns your existing **Claude Code**, **Codex** and **Antigravity (`agy`)
 ![Node >= 24](https://img.shields.io/badge/node-%E2%89%A5%2024-339933)
 ![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
 
-[![Demo: a four-step plan executed by three providers, then verified and committed](docs/media/demo-preview.gif)](https://asperant.github.io/hemiola/)
+[![Demo: a four-step plan executed by Codex and Antigravity, then verified and committed](docs/media/demo-preview.gif)](https://asperant.github.io/hemiola/)
 
-<sub>Real run, not a mock-up: a small Node project, one chat request, real providers. Waiting time is sped up and labelled in the video. [Watch the full 45 s video](https://asperant.github.io/hemiola/).</sub>
+<sub>Real run, not a mock-up: one chat request on a small Node project, planned as a four-step DAG and executed by two providers (Codex and Antigravity, three models), then verified and committed. Waiting time is sped up and labelled. [Watch the full 45 s video](https://asperant.github.io/hemiola/).</sub>
 
-> **Notes:** the web console is currently in **Turkish** only; the screenshots show the real UI. The name *hemiola* is the musical figure of three beats against two — three providers playing in one rhythm. For compatibility the CLI, the systemd units and the data directory keep the generic names `orchestrator` / `ai-orchestrator`, and the console header still reads "AI Orchestrator".
+**Jump to:** [Overview](#overview) · [How it works](#how-it-works) · [Architecture](#architecture) · [Screenshots & Demo](#screenshots--demo) · [Getting started](#getting-started) · [Limitations](#limitations)
+
+```sh
+# Quick start (Linux, Node 24+, at least one logged-in provider CLI; full steps and one-time safety setup below)
+git clone https://github.com/Asperant/hemiola.git ~/hemiola && cd ~/hemiola
+npm ci --legacy-peer-deps && npm run build
+sh scripts/install-service.sh && sh scripts/install-panel.sh
+~/.local/bin/orchestrator panel     # prints the console login link
+```
+
+> **Notes:** the web console is currently in **Turkish** only; the screenshots show the real UI. The name *hemiola* is the musical figure of three beats against two — three providers playing in one rhythm. For compatibility the CLI, the systemd units and the data directory keep the generic names `orchestrator` / `ai-orchestrator`.
 
 ## Overview
 
@@ -75,9 +85,9 @@ The panel and the worker are separate systemd user services that communicate onl
 
 ## Screenshots & Demo
 
-All images were captured from a real run of this code against a small demo project, with real providers.
+All images were captured from a real run of this code against a small demo project (one chat request, real providers).
 
-**Task execution: plan and dependency graph.** Three independent modules were written in parallel by three different providers; a fourth step that depends on them ran afterwards.
+**Task execution: plan and dependency graph.** Three independent modules were written in parallel by Codex and Antigravity; a fourth step that depends on them ran afterwards on a different Codex model.
 
 ![Plan and DAG of a completed task](docs/media/dag-execution.png)
 
@@ -89,9 +99,9 @@ All images were captured from a real run of this code against a small demo proje
 
 ![Changed files and commit diff](docs/media/git-diff.png)
 
-**System.** Provider quotas, queue and resource usage.
+**Runs.** Every provider call of the task: provider and model chosen by the router, duration, tokens and sandbox protection.
 
-![System status page](docs/media/system.png)
+![Provider calls of the task](docs/media/runs.png)
 
 <details>
 <summary>Settings page</summary>
