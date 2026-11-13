@@ -37,7 +37,10 @@ function milestone(row: LinkedTask, payload: any) {
 export function projectChatTasks(store: Store, now = Date.now()): number {
   const rows = store.db.prepare(`WITH linked AS (
       SELECT a.id action_id,a.conversation_id,t.id task_id,t.status,t.payload,t.cwd,
-        COALESCE((SELECT MAX(e.id) FROM events e WHERE e.task_id=t.id AND e.type=t.status),t.updated_at) transition_id
+        -- A running task re-enters RUNNING at every phase (planning, each node batch, verification): that is ONE "started" milestone, not one per phase.
+        -- It becomes a new milestone only after the task actually stopped in between (paused, blocked, failed, cancelled).
+        CASE WHEN t.status IN ('RUNNING','RECOVERING') THEN COALESCE((SELECT MAX(e.id) FROM events e WHERE e.task_id=t.id AND e.type IN ('PAUSED','BLOCKED','FAILED','CANCELLED')),0)
+        ELSE COALESCE((SELECT MAX(e.id) FROM events e WHERE e.task_id=t.id AND e.type=t.status),t.updated_at) END transition_id
       FROM chat_actions a JOIN tasks t ON t.id=a.task_id
       WHERE a.task_id IS NOT NULL AND a.kind='start_task'
     )

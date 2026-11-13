@@ -88,3 +88,17 @@ test('projector continues past the first 500 already-linked tasks to project tas
  const row=f.store.db.prepare("SELECT COUNT(*) n FROM messages WHERE task_id=? AND kind='task_card'").get(last) as {n:number};
  assert.equal(row.n,1,'the 501st task is not starved by the stable first 500');
 });
+
+test('a task that re-enters RUNNING at every phase posts one "started" message; after a pause it posts a second one', (t) => {
+  const f = setup(t), taskId = linkedTask(f.store, f.conversation.id, 'RUNNING', {});
+  const started = () => f.chat.detail(f.conversation.id)!.messages.filter((m: any) => m.task_id === taskId && m.content === 'Görev çalışmaya başladı.').length;
+  assert.equal(projectChatTasks(f.store, 20), 1);
+  // planning -> execution -> verification: the worker patches RUNNING again each time
+  for (let phase = 0; phase < 3; phase++) { f.store.event(taskId, 'RUNNING', { phase }); projectChatTasks(f.store, 30 + phase); }
+  assert.equal(started(), 1, 'phase changes are not new milestones');
+  f.store.db.prepare('UPDATE tasks SET status=? WHERE id=?').run('PAUSED', taskId); f.store.event(taskId, 'PAUSED', {}); projectChatTasks(f.store, 40);
+  f.store.db.prepare('UPDATE tasks SET status=? WHERE id=?').run('RUNNING', taskId); f.store.event(taskId, 'RUNNING', {}); projectChatTasks(f.store, 50);
+  assert.equal(started(), 2, 'resuming after a pause is announced again');
+  f.store.event(taskId, 'RUNNING', {}); projectChatTasks(f.store, 60);
+  assert.equal(started(), 2);
+});
