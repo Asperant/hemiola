@@ -11,7 +11,7 @@ export type StopCode=
  // planning
  |'plan_invalid'|'plan_constraints_unmet'|'planning_budget_exhausted'
  // budgets and recovery
- |'budget_exhausted'|'security_refused'|'user_data_protected'|'containment_unverified'
+ |'budget_exhausted'|'security_refused'|'user_data_protected'|'containment_unverified'|'git_repository_broken'
  // verification
  |'verification_failed'|'verification_unavailable'|'verification_timeout'
  // execution

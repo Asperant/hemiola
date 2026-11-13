@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {arig,node,until,sleep} from './adaptive-helpers.js';
@@ -162,4 +162,28 @@ test('a file the person edits by hand between a failed run and its retry stays o
  gitOut('revert','--no-edit',commit);
  assert.equal(readFileSync(join(r.cwd,'package.json'),'utf8'),mine,'a safe revert of the task leaves the person\'s edit alone');
  assert.equal(existsSync(join(r.cwd,'src/feature.js')),false);
+});
+
+// ---------------------------------------------------------------- broken Git repository vs. a folder without Git
+test('a broken .git stops the task before any provider call with a plain Turkish reason; a folder without any .git still runs commit-less',async t=>{
+ const r=arig(t,{nodes:[node('a',{scopes:['a.txt']})],onNode:(g,cwd)=>w(cwd,'a.txt')});
+ // 1. broken: a .git directory Git cannot use
+ const broken=join(r.dir,'broken');mkdirSync(join(broken,'.git'),{recursive:true});writeFileSync(join(broken,'.git','HEAD'),'garbage');writeFileSync(join(broken,'x.js'),'1');
+ const bad=r.run('Add a function to x.js',broken);await bad.done;
+ assert.equal(r.store.get(bad.id)!.status,'BLOCKED');const p=r.payload(bad.id);
+ assert.equal(p.outcome.code,'git_repository_broken');assert.match(p.error,/Git deposu bozuk/);assert.match(p.error,/git status/);assert.match(p.error,/dosyalara dokunulmadı/);
+ assert.equal(r.calls.length,0,'no provider call was made');assert.equal(readFileSync(join(broken,'x.js'),'utf8'),'1','nothing in the project was touched');
+ assert.equal(p.gitPin,undefined,'no pin was recorded, so a retry after the repair looks again');
+ // 2. no Git at all: supported, completes without a commit
+ const plain=join(r.dir,'plain');mkdirSync(plain);writeFileSync(join(plain,'x.js'),'1');
+ const ok=r.run('Add a file',plain);await ok.done;for(let i=0;i<6&&['READY','RUNNING'].includes(r.store.get(ok.id)!.status);i++)await r.coordinator.tick();
+ assert.equal(r.store.get(ok.id)!.status,'COMPLETED',r.payload(ok.id).error);assert.ok(!r.payload(ok.id).commit,'no repository, no commit');
+ // 3. the panel/CLI/chat entry refuses a broken repository up front and accepts the other two
+ const {createTask,ControlError}=await import('../src/panel/control.js');
+ assert.throws(()=>createTask(r.store,{prompt:'Add a function',cwd:broken}),(e:any)=>e instanceof ControlError&&e.status===409&&e.code==='git_repository_broken'&&/git status/.test(e.message));
+ assert.equal(r.store.tasks().filter(x=>x.cwd===broken).length,1,'the refused request queued nothing beyond the direct submit above');
+ assert.ok(createTask(r.store,{prompt:'Add a function',cwd:plain}).id,'a folder without Git is accepted');
+ // 4. a subfolder of a broken repository is broken too; repairing it (removing the bad .git) makes the same task runnable
+ const sub=join(broken,'src');mkdirSync(sub);assert.throws(()=>createTask(r.store,{prompt:'Add a function',cwd:sub}),/Git deposu bozuk/);
+ rmSync(join(broken,'.git'),{recursive:true});assert.ok(createTask(r.store,{prompt:'Add a function',cwd:broken}).id,'after the repair the project is accepted');
 });

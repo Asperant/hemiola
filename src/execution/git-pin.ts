@@ -9,8 +9,9 @@
 //   * the control files of the pinned repository (config, hooks, attributes) must still match the pin, otherwise trusted Git refuses to run.
 // The pinned decision does not depend on the current state of the directory, so it has no check-then-use race against a live agent.
 import {execFileSync,type ExecFileSyncOptions} from 'node:child_process';
-import {realpathSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {existsSync,realpathSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {dirname,resolve} from 'node:path';
 import {GIT_HARDENING,controlFingerprint,gitEnv} from './git-safe.js';
 
 export type GitPin={none:true;at:number}|{none?:false;top:string;gitDir:string;commonDir:string;control:string;at:number};
@@ -39,3 +40,20 @@ export function trustedGit(pin:GitPin,cwd:string,args:string[],opts:ExecFileSync
  assertTrusted(pin);
  return String(execFileSync('git',[...GIT_HARDENING,...pinnedArgs(pin),...args],{cwd,env:gitEnv(),encoding:'utf8',...opts}));
 }
+
+/**
+ * A folder that HAS a `.git` entry (the folder itself or one above it) which Git cannot use is a broken repository: different from a folder that simply is not under Git (no `.git` anywhere), which stays a supported, commit-less project.
+ * Returns where the unusable `.git` is, or null (usable repository, or no repository at all). Read-only; runs only `rev-parse`.
+ */
+export function brokenGitRepository(cwd:string):{gitPath:string}|null{
+ if(!isPinned(capturePin(cwd))){
+  const stop=new Set(['/',homedir()]);
+  for(let dir=resolve(cwd);;dir=dirname(dir)){
+   if(stop.has(dir))return null;
+   const gitPath=resolve(dir,'.git');if(existsSync(gitPath))return {gitPath};
+   if(dirname(dir)===dir)return null;
+  }
+ }
+ return null;
+}
+export const brokenGitMessage=(gitPath:string)=>`Bu projedeki Git deposu bozuk görünüyor (${gitPath}). Görev başlatılmadı; dosyalara dokunulmadı. Proje klasöründe “git status” çalıştırıp hatayı görün: depoyu onarın (ör. bozuk .git klasörünü yedekleyip “git init” ile yeniden başlatın ya da depoyu yeniden klonlayın) veya projeyi Git kullanmayacaksanız .git klasörünü kaldırın; sonra görevi yeniden başlatın.`;

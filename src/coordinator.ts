@@ -10,7 +10,7 @@ import {Store,type Task} from './queue/task-store.js';
 import {FileLocks} from './execution/file-locks.js';
 import {GitManager,type Baseline} from './execution/git-manager.js';
 import {GIT_NO_EXEC_DIFF} from './execution/git-safe.js';
-import {capturePin,trustedGit,isPinned,GitUntrusted,type GitPin} from './execution/git-pin.js';
+import {capturePin,trustedGit,isPinned,GitUntrusted,brokenGitRepository,brokenGitMessage,type GitPin} from './execution/git-pin.js';
 import {fingerprint,fingerprintOf,manifest,lastManifestReport,type FingerprintLimits} from './execution/checkpoints.js';
 import {verify,projectChecks,checkKey} from './execution/verifier.js';
 import type {VerifySettings} from './execution/verify-sandbox.js';
@@ -904,6 +904,8 @@ export class Coordinator {
    this.requeueInterrupted(task);
    if(payload.baseline)baseline=payload.baseline;
    // Trusted Git is bound to the repository that existed when the task started (git-pin.ts); a repository an agent creates later is never consulted.
+   // A broken repository (a .git Git cannot use) stops the task before any provider call; a folder without any .git is a supported commit-less project.
+   if(!payload.gitPin){const broken=brokenGitRepository(task.cwd);if(broken)throw new StopError(brokenGitMessage(broken.gitPath),{code:'git_repository_broken',retrySafe:true,reconcilable:null,userInputRequired:true,action:'Repair or remove the broken .git of the project, then retry.',details:{gitPath:broken.gitPath}});}
    const gitPin:GitPin=payload.gitPin??capturePin(task.cwd);if(!payload.gitPin)payload={...payload,gitPin};
    if(isPinned(gitPin)){try{git=new GitManager(gitPin.top,join(this.data,'checkpoints',task.id),gitPin);this.gits.set(task.id,git);}catch{}}
    if(!payload.phase){if(git)baseline=git.snapshot();payload={...payload,phase:'planning',baseline,fingerprint:currentFingerprint};}

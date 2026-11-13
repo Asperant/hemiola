@@ -3,6 +3,7 @@ import {existsSync,realpathSync,statSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import type {Store} from '../queue/task-store.js';
 import type {Config} from '../../config/schema.js';
+import {brokenGitRepository,brokenGitMessage} from '../execution/git-pin.js';
 import {retryAdvice} from './retry-advice.js';
 import {callsUsed} from './task-extras.js';
 
@@ -18,6 +19,8 @@ export function createTask(store:Store,input:{prompt?:unknown;cwd?:unknown;prior
  if(typeof input.cwd!=='string'||!isAbsolute(input.cwd))throw new ControlError('Proje dizini mutlak bir yol olmalıdır.',400);
  let cwd:string;try{cwd=realpathSync(input.cwd);if(!statSync(cwd).isDirectory())throw new Error();}catch{throw new ControlError('Proje dizini bulunamadı veya klasör değil.',400);}
  if(cwd==='/'||!existsSync(cwd))throw new ControlError('Kök dizin proje olarak kullanılamaz.',400);
+ // a broken repository stops the task here, before anything is queued (a folder without any .git is a supported commit-less project)
+ {const broken=brokenGitRepository(cwd);if(broken)throw new ControlError(brokenGitMessage(broken.gitPath),409,'git_repository_broken');}
  const priority=Number.isInteger(input.priority)?Math.max(0,Math.min(100,input.priority as number)):0;
  let policy;const settingsSnapshot=store.settingsSnapshot();const savedDefaults=settingsSnapshot.taskDefaults;
  if(Object.keys(savedDefaults).length){
