@@ -238,15 +238,18 @@ function closeProjectPicker(root,restoreFocus=false){
  root.dataset.open='false';const menu=root.querySelector('.project-picker-menu'),trigger=root.querySelector('.project-picker-trigger');
  if(menu)menu.hidden=true;if(trigger){trigger.setAttribute('aria-expanded','false');if(restoreFocus)trigger.focus();}
 }
+const SHOW_ALL_PROJECTS_UP_TO=8;
 function projectSelect(items,name,value){
  const selected=items.find(p=>p.root===value),label=selected?.name||'Projesiz sohbet',last=lastChoice(),byRoot=new Map(items.map(p=>[p.root,p]));
- const recent=[...new Set([value,last.project,...last.recentProjects])].filter(root=>root&&byRoot.has(root)).slice(0,3).map(root=>byRoot.get(root));
+ // A few projects: all of them are offered (a person who has just added their first project must find it here). Many: the three most recent, the rest through "Tüm projeleri görüntüle".
+ const recentRoots=[...new Set([value,last.project,...last.recentProjects])].filter(root=>root&&byRoot.has(root));
+ const recent=(items.length<=SHOW_ALL_PROJECTS_UP_TO?[...new Set([...recentRoots,...items.map(p=>p.root).filter(Boolean)])]:recentRoots.slice(0,3)).map(root=>byRoot.get(root)).filter(Boolean);
  const projectOption=p=>{const chosen=(p.root||'')===(value||'');return h('button',{type:'button',class:['project-picker-option',chosen&&'selected'],role:'menuitemradio','aria-checked':String(chosen),'data-project-root':p.root||'','data-arg':p.root||'','data-act':'select-project',title:p.root||'Projesiz sohbet'},h('span',{class:'project-option-name'},p.name),chosen?h('span',{class:'project-option-current'},'Seçili'):null);};
  const select=h('select',{hidden:true,class:'project-select','data-bind':name,'data-user-state':'','data-keep-attrs':'disabled title','aria-label':'Proje'},h('option',{value:'',selected:!value},'Projesiz sohbet'),items.map(p=>h('option',{value:p.root,selected:value===p.root,title:p.root},p.name)));
  return h('div',{class:'project-picker','data-project-picker':'','data-open':'false'},select,
   h('button',{class:'input project-picker-trigger','data-act':'open-project-picker',type:'button','aria-haspopup':'menu','aria-controls':'chat-project-menu','aria-expanded':'false','aria-label':`Proje seç: ${label}`,'data-keep-attrs':'aria-expanded disabled title',title:selected?.root||'Asistanın üzerinde çalışacağı proje klasörü'},h('span',{class:'project-picker-current'},label),icon('chevron')),
   h('div',{class:'project-picker-menu','id':'chat-project-menu','role':'menu','aria-label':'Sohbet projesi','data-keep-attrs':'hidden',hidden:true},
-   projectOption({root:'',name:'Projesiz sohbet'}),recent.length?h('div',{class:'project-picker-label'},'Son kullanılanlar'):null,recent.map(projectOption),
+   projectOption({root:'',name:'Projesiz sohbet'}),recent.length?h('div',{class:'project-picker-label'},items.length<=SHOW_ALL_PROJECTS_UP_TO?'Projeler':'Son kullanılanlar'):null,recent.map(projectOption),
    h('div',{class:'project-picker-divider','role':'separator'}),
    h('button',{class:'project-picker-action','type':'button','role':'menuitem','data-act':'add-chat-project'},icon('plus'),'+ Proje ekle'),
    h('button',{class:'project-picker-action','type':'button','role':'menuitem','data-act':'view-all-projects'},'Tüm projeleri görüntüle')));
@@ -254,7 +257,7 @@ function projectSelect(items,name,value){
 /** Chat notices are shown once, in one calm line, instead of repeating technical status. */
 function notice(m){
  const health=m.worker?.ok?m.worker.data.health?.state:null;const mode=m.security?.ok?m.security.data.posture?.sandbox?.mode:null;
- if(m.security?.ok&&mode==='off')return h('p',{class:'chat-warning',role:'status'},'Korumalı alan kapalı; güvenlik nedeniyle sohbet yanıtları başlatılmaz. Ayarlar › Gelişmiş › Güvenlik bölümünden kontrol edin.');
+ if(m.security?.ok&&mode==='off')return h('p',{class:'chat-warning',role:'status'},'Korumalı alan kapalı; güvenlik nedeniyle sohbet yanıtları başlatılmaz. Ayarlar › Gelişmiş › Güvenlik bölümünde önce “Süreç kapatma güvenliği”ni “Zorunlu”, sonra “Ajan dosya koruması”nı “Tüm ajanlar” yapın. Ayrıca her sağlayıcı için “Kabul edilen sağlayıcı riski” gerekir (yalnızca yapılandırma dosyasından eklenir; README › İlk kurulum).');
  if(m.worker?.ok&&health&&health!=='healthy'&&health!=='busy')return h('p',{class:'chat-warning',role:'status'},'Arka plan servisi çalışmıyor. Mesajlarınız kaydedilir; servis açılınca yanıtlanır.');
  return null;
 }
@@ -358,7 +361,7 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
  // One live card per task: the proposal message and every later milestone message point at the same task, so only the LAST one carries the card.
  const cardOwner=new Map();for(const msg of messages){const a=actionById.get(msg.action_id);const tid=msg.task_id||a?.task_id||(a?.kind==='suggest_revert'?a.payload?.action?.task:null);if(tid)cardOwner.set(tid,msg.id);}
  const messagesView=messages.length?messages.map((msg,i)=>renderMessage(msg,turns,ctx,actionById.get(msg.action_id),m.taskCards||{},conv,cardOwner,msg.role==='assistant'?([...messages.slice(0,i)].reverse().find(x=>x.role==='user')?.content||null):null)):h('div',{class:'chat-empty'},h('b',null,'Bu sohbet yeni.'),h('span',null,'İlk mesajınızı aşağıya yazın.'));
- const status=active?h('div',{class:'chat-typing','aria-live':'polite'},h('span',{class:'chat-pulse','aria-hidden':'true'}),'Yanıtlıyor…',active.status==='READY'?' · Sırada':''):latest?.status==='INTERRUPTED'?h('p',{class:'chat-warning',role:'status'},'Servis kapanırken yanıt kesildi. İsterseniz yeniden deneyin.'):latest?.status==='FAILED'?h('p',{class:'chat-warning',role:'status'},failureText(latest.error_code)):null;
+ const status=active?h('div',{class:'chat-typing','aria-live':'polite'},h('span',{class:'chat-pulse','aria-hidden':'true'}),'Yanıtlıyor…',active.status==='READY'?' · Sırada':''):latest?.status==='INTERRUPTED'?h('p',{class:'chat-warning',role:'status'},'Servis kapanırken yanıt kesildi. İsterseniz yeniden deneyin.'):latest?.status==='FAILED'?h('p',{class:'chat-warning',role:'status'},failureText(latest.error_code,latest.error)):null;
  const canRetry=latest&&['FAILED','INTERRUPTED'].includes(latest.status);
  const otherModelAvailable=canRetry&&available.some(x=>x.provider!==latest.provider||x.model!==latest.model);
  const actions=canRetry?h('div',{class:'chat-retry-actions'},h('button',{class:'btn sm',type:'button','data-act':'retry-chat','data-arg':latest.id,'data-status':latest.status},'Yeniden dene'),otherModelAvailable?h('button',{class:'btn sm','data-act':'retry-chat','data-arg':latest.id,'data-other-model':'true','data-status':latest.status,'data-provider':latest.provider,'data-model':latest.model},'Başka modelle'):null):null;
@@ -376,7 +379,10 @@ function renderThread({m,detail,available,ctx,route,maxAttachmentBytes}){
   composer({disabled:!ctx.route.id,conversationId:ctx.route.id,projectRoot:conv.project_root,selectedModel,models:available,maxAttachmentBytes,activeTurn:active||null,
    controls:[modelSelect(available,intended?intended.model:conv.model_pref?parseModelPref(conv.model_pref):null,'thread-model',conv.updated_at,!!intended)]}));
 }
-function failureText(code){return ({sandbox_required:'Korumalı alan kapalı olduğu için yanıt güvenli biçimde başlatılmadı.',security_refused:'Güvenlik denetimi sağlayıcı çağrısını başlatmadı.',attachment_integrity:'Bir ek doğrulanamadı. Eki kaldırıp yeniden yükleyin.',quota:'Kota şu anda uygun değil.',auth_required:'Sağlayıcı oturumu veya aboneliği gerekiyor.',worker_shutdown:'Servis kapandı; bu yanıt yeniden başlatılmadı.'})[code]||'Yanıt tamamlanamadı. Mesajınız ve sohbet geçmişiniz korundu.';}
+const RISK_HINT='Çağrı başlatılmadı. İlk kurulumda en sık neden, bu sağlayıcının kalan riskinin henüz kabul edilmemiş olmasıdır. Bu bilinçli bir sahip kararıdır ve yalnızca yapılandırma dosyasına yazılır: ~/.config/ai-orchestrator/config.json içine "acceptedProviderRisk": ["claude","codex","antigravity"] (yalnızca kullanacaklarınız) ekleyip servisi yeniden başlatın; ayrıntı: README › İlk kurulum, docs/provider-sandbox.md.';
+function failureText(code,error){
+ if(code==='security_refused'&&/confined provider policy is not available/i.test(String(error||'')))return 'Güvenlik denetimi sağlayıcı çağrısını başlatmadı. '+RISK_HINT;
+ return ({sandbox_required:'Korumalı alan kapalı olduğu için yanıt güvenli biçimde başlatılmadı. Ayarlar › Gelişmiş › Güvenlik: önce “Süreç kapatma güvenliği”ni “Zorunlu”, sonra “Ajan dosya koruması”nı “Tüm ajanlar” yapın.',security_refused:'Güvenlik denetimi sağlayıcı çağrısını başlatmadı; ayrıntı için Sistem › Güvenlik ve Olaylar sayfalarına bakın.',attachment_integrity:'Bir ek doğrulanamadı. Eki kaldırıp yeniden yükleyin.',quota:'Sağlayıcı kotası şu anda uygun değil (dolu ya da okunamıyor). Sistem › Sağlayıcılar sayfasında kota durumuna bakın; başka bir model seçip yeniden deneyebilir veya kota yenilenince “Yeniden dene”ye basabilirsiniz.',auth_required:'Sağlayıcı oturumu veya aboneliği gerekiyor. Sağlayıcının kendi komut satırı aracında (claude, codex veya agy) oturum açın, sonra “Yeniden dene”ye basın.',no_provider:'Şu an yanıt verebilecek açık bir sağlayıcı/model yok. Ayarlar › Sağlayıcılar sayfasında en az birinin açık ve kurulu olduğundan emin olun.',worker_shutdown:'Servis kapandı; bu yanıt yeniden başlatılmadı. “Yeniden dene”ye basabilirsiniz.'})[code]||'Yanıt tamamlanamadı. Mesajınız ve sohbet geçmişiniz korundu; “Yeniden dene”ye basabilirsiniz.';}
 
 const taskHints=new Map();
 const olderByConv=new Map();
@@ -402,7 +408,7 @@ function renderMessage(msg,turns,ctx,action,taskCards={},conv=null,cardOwner=nul
   card?renderTaskCard(taskId,card,action,conv):null,
   assistant&&meta.taskHint&&conv?.project_root&&previousUser?(taskHints.set(String(msg.id),{cwd:conv.project_root,prompt:previousUser}),h('div',{class:'chat-task-hint',role:'note'},h('p',{class:'muted'},'Bu istek henüz bir görev olarak başlatılmadı.'),btn('Görev olarak başlat',{act:'start-task-from-chat',arg:String(msg.id),cls:'sm primary'}))):null,
   assistant&&meta.provider?h('div',{class:'chat-meta'},`${providerName(meta.provider)}${meta.model?' · '+meta.model:''}${meta.durationMs?' · '+fmtDur(meta.durationMs):''}`):null,
-  turn&&['FAILED','INTERRUPTED'].includes(turn.status)?h('div',{class:'chat-turn-error',role:'status'},failureText(turn.error_code)):null);
+  turn&&['FAILED','INTERRUPTED'].includes(turn.status)?h('div',{class:'chat-turn-error',role:'status'},failureText(turn.error_code,turn.error)):null);
 }
 
 /** The decision card: what will happen, in plain language first; the editable technical fields stay one click away. */

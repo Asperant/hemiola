@@ -1258,3 +1258,14 @@ test('confirming a capacity or quota setting shows the old and the new value in 
  assert.doesNotMatch(dialog,/quotaStopPercent/,'no config key names');
  await page.locator('.modal footer .btn:not(.primary)').first().click();
 });
+
+test('first run: a project added moments ago (never used in a chat) is offered in the chat project picker when there are only a few projects',{skip:SKIP,timeout:120_000},async t=>{
+ const {page,f}=await open(t,{empty:true});
+ const names=['alfa','beta'];for(const n of names){const root=join(f.dir,'proj-'+n);mkdirSync(root,{recursive:true});f.store.addWorkspace(root,false);}
+ await go(page,f.base,'#/chat');await page.waitForSelector('.project-picker-trigger');await page.locator('.project-picker-trigger').click();
+ const roots=await page.$$eval('.project-picker-option',(os:any[])=>os.map(o=>o.dataset.projectRoot));
+ assert.ok(roots.some((r:string)=>r.endsWith('proj-alfa'))&&roots.some((r:string)=>r.endsWith('proj-beta')),'both projects are selectable without a detour: '+roots.join(','));
+ assert.equal(await page.locator('.project-picker-label').innerText(),'Projeler');
+ await page.locator('.project-picker-option',{hasText:'proj-beta'}).click();
+ await page.waitForFunction((root:string)=>JSON.parse(localStorage.getItem('console.chat.last.v1')||'{}').project===root,join(f.dir,'proj-beta'),{timeout:5000});
+});
