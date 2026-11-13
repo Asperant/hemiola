@@ -8,7 +8,9 @@ import {withWorkspaceTestLock} from './test-lock.mjs';
 /** sysexits EX_TEMPFAIL: the run could not complete now; try again later. */
 export const EXIT_RESOURCE_STOP=75;
 const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
-const suite=resolve(root,'dist/tests/console-browser.test.js');
+// BROWSER_SUITE=console-firefox runs the Firefox suite under the same cgroup/pressure guards; the default is the Chromium suite.
+const suiteName=/^[a-z0-9-]+$/.test(process.env.BROWSER_SUITE||'')?process.env.BROWSER_SUITE:'console-browser';
+const suite=resolve(root,`dist/tests/${suiteName}.test.js`);
 const guard=resolve(root,'scripts/browser-guard.mjs');
 export async function runBrowserTests(extraArgs=[]){
  const scopeUnits=[browserScopeName(),browserScopeName()];
