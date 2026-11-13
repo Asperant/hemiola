@@ -1,8 +1,8 @@
-# AI Orchestrator
+# Hemiola
 
 **Local-first AI coding orchestration with multi-provider routing, DAG execution, task recovery, and Git integration.**
 
-AI Orchestrator turns your existing **Claude Code**, **Codex** and **Antigravity (`agy`)** subscription logins into one local task queue. You describe a change in chat; the orchestrator plans it as a dependency graph, routes each step to a suitable provider and model, runs the steps in a sandbox, verifies the result with your project's own tests, and commits only what the task changed. Everything runs on your machine; SQLite is the single source of truth.
+Hemiola turns your existing **Claude Code**, **Codex** and **Antigravity (`agy`)** subscription logins into one local task queue. You describe a change in chat; the orchestrator plans it as a dependency graph, routes each step to a suitable provider and model, runs the steps in a sandbox, verifies the result with your project's own tests, and commits only what the task changed. Everything runs on your machine; SQLite is the single source of truth.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Node >= 24](https://img.shields.io/badge/node-%E2%89%A5%2024-339933)
@@ -12,7 +12,7 @@ AI Orchestrator turns your existing **Claude Code**, **Codex** and **Antigravity
 
 <sub>Real run, not a mock-up: a small Node project, one chat request, real providers. Waiting time is sped up and labelled in the video. [Open the full 45 s video (WebM)](docs/media/demo.webm).</sub>
 
-> **Note:** the web console is currently in **Turkish** only. The screenshots show the real UI.
+> **Notes:** the web console is currently in **Turkish** only; the screenshots show the real UI. The name *hemiola* is the musical figure of three beats against two — three providers playing in one rhythm. For compatibility the CLI, the systemd units and the data directory keep the generic names `orchestrator` / `ai-orchestrator`, and the console header still reads "AI Orchestrator".
 
 ## Overview
 
@@ -131,7 +131,7 @@ TypeScript (ESM, strict) on Node.js 24 · SQLite via `better-sqlite3` · [Claw O
 
 1. **Install and build**
    ```sh
-   git clone https://github.com/Asperant/ai-orchestrator.git ~/ai-orchestrator && cd ~/ai-orchestrator
+   git clone https://github.com/Asperant/hemiola.git ~/hemiola && cd ~/hemiola
    npm ci --legacy-peer-deps      # "allow-scripts" warnings are harmless
    npm run build
    ```

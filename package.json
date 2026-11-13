@@ -1,16 +1,16 @@
 {
-  "name": "ai-orchestrator",
+  "name": "hemiola",
   "version": "1.0.0",
   "description": "Local-first AI coding orchestration with multi-provider routing, DAG execution, task recovery, and Git integration.",
   "license": "MIT",
   "author": "Asrın Dündar",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Asperant/ai-orchestrator.git"
+    "url": "git+https://github.com/Asperant/hemiola.git"
   },
-  "homepage": "https://github.com/Asperant/ai-orchestrator#readme",
+  "homepage": "https://github.com/Asperant/hemiola#readme",
   "bugs": {
-    "url": "https://github.com/Asperant/ai-orchestrator/issues"
+    "url": "https://github.com/Asperant/hemiola/issues"
   },
   "keywords": [
     "ai",
