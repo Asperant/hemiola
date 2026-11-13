@@ -22,6 +22,12 @@ const yn=v=>v===true?'evet':v===false?'hayır':'bilinmiyor';
 const ynTone=(v,good)=>v===null||v===undefined?'unk':(v===good?'ok':'bad');
 /** The decision band: what state is the task in, why, and what happens next. */
 export function decisionFor(task,live,now=Date.now()){
+  const d=decisionForBase(task,live,now);const c=task&&task.controlSuperseded;
+  // The person pressed pause/cancel but the task ended on its own first: say so instead of leaving them to wonder.
+  if(c&&d&&Array.isArray(d.lines)&&['COMPLETED','FAILED','BLOCKED','CANCELLED'].includes(task.status))d.lines=[...d.lines,`${c.action==='cancel'?'İptal':'Duraklatma'} isteğiniz uygulanmadı: görev, istek işlenmeden önce zaten ${task.status==='COMPLETED'?'tamamlandı':task.status==='CANCELLED'?'iptal edildi':'sona erdi'}. Görev ${task.status==='COMPLETED'?'olduğu gibi tamamlanmış durumda':'son durumunda'}; başka bir işlem yapmanız gerekmiyor.`];
+  return d;
+}
+function decisionForBase(task,live,now=Date.now()){
   const st=task.status,o=task.outcome,b=task.blocked;
   const eff=live&&live.effective;
   if(st==='BLOCKED'||st==='FAILED'){
@@ -156,4 +162,11 @@ export function clonePrefill(task){
   if(b.durationMs)out.minutes=Math.ceil(b.durationMs/60000);
   if(b.tokens)out.tokens=b.tokens;
   return out;
+}
+
+/** "eski → yeni" line for the confirmation of a single-value setting; units as the form shows them. Returns null when the value did not change or there is nothing single to compare. */
+export function configChangeText(oldValue,newValue,{unit='',bool=false}={}){
+  const show=v=>bool?(v?'Açık':'Kapalı'):(v===null||v===undefined||v===''?'otomatik / boş':String(v)+(unit?' '+unit:''));
+  if(oldValue===newValue)return null;
+  return `${show(oldValue)} → ${show(newValue)}`;
 }

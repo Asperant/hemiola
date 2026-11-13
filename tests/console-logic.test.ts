@@ -270,3 +270,19 @@ test('copying a task carries the person\'s options (provider restriction, agents
  assert.deepEqual(L.clonePrefill({prompt:'p',cwd:'/c',priority:0,policy:{valid:true,raw:{agentSelectionMode:'auto',workBreakdownMode:'auto',budget:{}}}}),{prompt:'p',cwd:'/c'},'a task with no options copies as a plain request');
  assert.deepEqual(L.clonePrefill({prompt:'p',cwd:'/c',policy:null}),{prompt:'p',cwd:'/c'});
 });
+
+test('setting confirmation text: old → new in the form\'s unit; unchanged values and booleans',async()=>{
+ const L=await load('core/logic.js');
+ assert.equal(L.configChangeText('2048','3072',{unit:'MB'}),'2048 MB → 3072 MB');
+ assert.equal(L.configChangeText('5','0',{unit:'%'}),'5 % → 0 %');
+ assert.equal(L.configChangeText('7','',{unit:'saniye'}),'7 saniye → otomatik / boş');
+ assert.equal(L.configChangeText(false,true,{bool:true}),'Kapalı → Açık');
+ assert.equal(L.configChangeText('5','5',{unit:'%'}),null);
+});
+
+test('a pause request that could not apply because the task finished first is explained on the result band',async()=>{
+ const L=await load('core/logic.js');
+ const d=L.decisionFor({status:'COMPLETED',validated:true,commit:'abcdef123456',nodes:[],pendingControl:null,controlSuperseded:{action:'pause',status:'COMPLETED',at:1}},null);
+ assert.match(d.lines.join(' '),/Duraklatma isteğiniz uygulanmadı: görev, istek işlenmeden önce zaten tamamlandı/);assert.match(d.lines.join(' '),/başka bir işlem yapmanız gerekmiyor/);
+ const plain=L.decisionFor({status:'COMPLETED',validated:true,commit:'abcdef123456',nodes:[],pendingControl:null},null);assert.doesNotMatch(plain.lines.join(' '),/isteğiniz uygulanmadı/);
+});

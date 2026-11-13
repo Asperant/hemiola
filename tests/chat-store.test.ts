@@ -87,3 +87,13 @@ test('writing in an archived conversation brings it back to the active list in t
  const again=chat.sendMessage(c.id,'Bir mesaj daha',30,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2') as any;assert.equal(again.unarchived,undefined);
  const dup=chat.sendMessage(c.id,'Yeniden merhaba',20,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1') as any;assert.equal(dup.duplicate,true,'a repeated request id does not archive/unarchive again');
 });
+
+test('a pause or cancel request that is cleared because the task ended some other way first is recorded; an applied one is not',t=>{
+ const {store}=fixture(t);
+ const done=store.submit('finishes first',process.cwd());store.patch(done,'RUNNING',{});store.requestControl(done,'pause');store.patch(done,'COMPLETED',{});
+ const ev=(id:string)=>store.events(id).filter((e:any)=>e.type==='control_superseded').map((e:any)=>JSON.parse(e.payload));
+ assert.deepEqual(ev(done),[{action:'pause',status:'COMPLETED'}]);assert.equal(store.pendingControl(done),null);
+ const paused=store.submit('pauses',process.cwd());store.patch(paused,'RUNNING',{});store.requestControl(paused,'pause');store.patch(paused,'PAUSED',{});assert.deepEqual(ev(paused),[]);
+ const cancelled=store.submit('cancels',process.cwd());store.patch(cancelled,'RUNNING',{});store.requestControl(cancelled,'cancel');store.patch(cancelled,'CANCELLED',{});assert.deepEqual(ev(cancelled),[]);
+ const failed=store.submit('fails first',process.cwd());store.patch(failed,'RUNNING',{});store.requestControl(failed,'cancel');store.patch(failed,'FAILED',{});assert.deepEqual(ev(failed),[{action:'cancel',status:'FAILED'}]);
+});

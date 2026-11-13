@@ -1242,3 +1242,17 @@ test('tablet (820 px, touch): the left navigation items are at least 44×44 px a
  // a real tap on three different items
  for(const href of boxes.map((b:any)=>b.href).filter((h:string)=>/#\/(projects|tasks|settings)/.test(h)).slice(0,3)){await page.tap(`.rail a.nav[href="${href}"]`);await page.waitForFunction((h:string)=>location.hash.startsWith(h.replace(/^.*#/,'#')),href,{timeout:10000});}
 });
+
+test('confirming a capacity or quota setting shows the old and the new value in the form\'s unit, and cancelling changes nothing',{skip:SKIP,timeout:120_000},async t=>{
+ const {page,f}=await open(t,{empty:true,mockConfigRestart:true},{hash:'#/settings/scheduler'});
+ const ask=async(selector:string,value:string)=>{const row=page.locator(selector);await row.locator('input.config-input').fill(value);await row.locator('button[data-act="config-setting"]').click();await page.waitForSelector('.modal');return await page.locator('.modal').innerText();};
+ let dialog=await ask('[data-k="minFreeMemoryMb"]','3072');
+ assert.match(dialog,/2048 MB → 3072 MB/,'the memory reserve change is spelled out: '+dialog);
+ await page.locator('.modal footer .btn:not(.primary)').first().click();await page.waitForFunction(()=>!document.querySelector('.modal'),null,{timeout:5000});
+ assert.equal(JSON.parse(readFileSync(f.cfgPath,'utf8')).minFreeMemoryMb??2048,2048,'cancelling saved nothing');
+ await go(page,f.base,'#/settings/quota');
+ dialog=await ask('[data-k="quotaStopPercent"]','10');
+ assert.match(dialog,/5 % → 10 %/,'the quota threshold change is spelled out: '+dialog);
+ assert.doesNotMatch(dialog,/quotaStopPercent/,'no config key names');
+ await page.locator('.modal footer .btn:not(.primary)').first().click();
+});
