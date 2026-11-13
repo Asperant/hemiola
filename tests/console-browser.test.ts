@@ -243,7 +243,7 @@ test('retry safety is rendered and enforced: budget exhaustion is closed with th
  await page.click('.modal footer .btn.primary');await page.waitForSelector('.modal',{state:'detached'});assert.equal(posts,1,'exactly one request (no double submit)');
  const st=(f.store.db.prepare('SELECT status FROM tasks WHERE id=?').get(f.seeded.ids.cleanup) as any).status;assert.equal(st,'READY');
  // security_refused: informative, not alarming-by-colour-only
- await go(page,f.base,'#/tasks/'+f.seeded.ids.refused);assert.match(await text(page,'.band'),/Güvenlik politikası çağrıyı reddetti/);assert.match(await text(page,'.band'),/hiç çalıştırılmadı/);
+ await go(page,f.base,'#/tasks/'+f.seeded.ids.refused);assert.match(await text(page,'.band'),/Güvenlik politikası çağrıyı reddetti/);assert.match(await text(page,'.band'),/hiç çalıştırmadı/);
 });
 
 test('task list keeps routine protection evidence out of the primary columns while security failures remain visible',{skip:SKIP},async t=>{
