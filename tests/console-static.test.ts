@@ -40,7 +40,7 @@ test('static serving: traversal, dotfiles, unknown extensions, directories and s
 test('root mapping: `/` serves the selected UI; the other stays at /next/ (preview) resp. /legacy/ (fallback); legacy assets are relative',async t=>{
  const a=await startFixture({tasks:[],empty:true,rootUi:'legacy'});t.after(()=>a.close());
  const legacyRoot=await (await fetch(a.base+'/')).text();assert.match(legacyRoot,/Orkestratör Paneli/);assert.match(legacyRoot,/href="style\.css"/);assert.match(legacyRoot,/src="app\.js"/);assert.doesNotMatch(legacyRoot,/(?:href|src)="\/(?:style|app)/);
- assert.match(await (await fetch(a.base+'/next/')).text(),/AI Orchestrator/);
+ assert.match(await (await fetch(a.base+'/next/')).text(),/Hemiola/);
  const b=await startFixture({tasks:[],empty:true,rootUi:'console'});t.after(()=>b.close());
  assert.match(await (await fetch(b.base+'/')).text(),/id="app"/);assert.match(await (await fetch(b.base+'/js/main.js')).text(),/Operations console controller/);
  const lr=await fetch(b.base+'/legacy/');assert.equal(lr.status,200);assert.match(await lr.text(),/Orkestratör Paneli/);

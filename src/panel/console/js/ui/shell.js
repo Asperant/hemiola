@@ -24,7 +24,7 @@ export const workerBadge=(w,sse)=>{
 };
 export function buildShell(){
   const rail=h('aside',{class:'rail','aria-label':'Ana gezinme',id:'rail'},
-    h('div',{class:'brand'},svg('svg',{class:'mark',viewBox:'0 0 20 20',fill:'none',stroke:'currentColor','stroke-width':1.6,'aria-hidden':'true'},svg('path',{d:'M10 2l7 4v8l-7 4-7-4V6zM10 10l7-4M10 10v8M10 10L3 6'})),h('span',{class:'label'},'AI Orchestrator')),
+    h('div',{class:'brand'},svg('svg',{class:'mark',viewBox:'0 0 20 20',fill:'none',stroke:'currentColor','stroke-width':1.6,'aria-hidden':'true'},svg('path',{d:'M10 2l7 4v8l-7 4-7-4V6zM10 10l7-4M10 10v8M10 10L3 6'})),h('span',{class:'label'},'Hemiola')),
     h('nav',{id:'rail-nav'}),h('div',{class:'foot',id:'rail-foot'}));
   const top=h('header',{class:'top',id:'top'});
   const main=h('main',{id:'main',tabindex:'-1'},h('div',{id:'view'}));

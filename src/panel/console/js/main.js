@@ -118,7 +118,7 @@ function route(){
   const samePage=key===prevKey&&page.view===view&&page.model;
   page.view=view;page.key=key;const firstRoute=prevKey===null;
   if(!samePage){page.model=null;patch(viewEl,h('div',{'data-k':'page'},view.skeleton?view.skeleton(r):skeleton(6)));
-    document.title=(ROUTE_TITLE[r.route]||'Sistem durumu')+' · AI Orchestrator';const live=$('#live');if(live)live.textContent='Sayfa: '+(ROUTE_TITLE[r.route]||'Sistem durumu');if(!firstRoute)$('#main').focus({preventScroll:true});window.scrollTo(0,0);}
+    document.title=(ROUTE_TITLE[r.route]||'Sistem durumu')+' · Hemiola';const live=$('#live');if(live)live.textContent='Sayfa: '+(ROUTE_TITLE[r.route]||'Sistem durumu');if(!firstRoute)$('#main').focus({preventScroll:true});window.scrollTo(0,0);}
   else paint();
   paintShell();load(!!samePage);syncDrawer(false);
 }

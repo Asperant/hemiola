@@ -307,5 +307,5 @@ function diagnostics(m,now){
 function about(m){
   if(!m.system||!m.system.ok)return section('Hakkında',errBox(m.system?m.system.error:'—'));
   const b=m.system.data.build;const c=m.config&&m.config.ok?m.config.data:null;
-  return section('Hakkında',kv([['Ürün','AI Orchestrator — Operasyon Konsolu'],['Sürüm',b.version||'bilinmiyor'],['Git',b.head?`${b.head} (${b.branch||'detached'})`:'okunamadı'],['Derleme zamanı',b.builtAt?fmtDateTime(b.builtAt):'bilinmiyor'],['Node',b.node],['claw-orchestrator',b.claw||'?'],['Veri dizini',c?mono(c.dataDir):'—'],['Panel',`127.0.0.1:${m.system.data.panel.port} · kök arayüz: ${m.system.data.panel.rootUi==='console'?'Operations Console':'eski panel'}`],['Eski panel',h('a',{href:'/legacy/'},'/legacy/')]]),{id:'about'});
+  return section('Hakkında',kv([['Ürün','Hemiola — Operasyon Konsolu'],['Sürüm',b.version||'bilinmiyor'],['Git',b.head?`${b.head} (${b.branch||'detached'})`:'okunamadı'],['Derleme zamanı',b.builtAt?fmtDateTime(b.builtAt):'bilinmiyor'],['Node',b.node],['claw-orchestrator',b.claw||'?'],['Veri dizini',c?mono(c.dataDir):'—'],['Panel',`127.0.0.1:${m.system.data.panel.port} · kök arayüz: ${m.system.data.panel.rootUi==='console'?'Operations Console':'eski panel'}`],['Eski panel',h('a',{href:'/legacy/'},'/legacy/')]]),{id:'about'});
 }
