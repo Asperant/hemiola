@@ -1,79 +1,200 @@
 # AI Orchestrator
 
-Claude Code, Codex ve Antigravity (`agy`) aboneliklerini tek bir yerel görev kuyruğunda toplayan TypeScript servisi: sohbet, planlama, çok ajanlı kod görevleri, bağımsız doğrulama, Git commit'i, kota ve kaynak kapıları, Türkçe web paneli. SQLite görevlerin esas kaydıdır. Tek makine, tek kullanıcı, yalnızca `127.0.0.1` varsayımıyla çalışır.
+**Local-first AI coding orchestration with multi-provider routing, DAG execution, task recovery, and Git integration.**
 
-## Kurulum
+AI Orchestrator turns your existing **Claude Code**, **Codex** and **Antigravity (`agy`)** subscription logins into one local task queue. You describe a change in chat; the orchestrator plans it as a dependency graph, routes each step to a suitable provider and model, runs the steps in a sandbox, verifies the result with your project's own tests, and commits only what the task changed. Everything runs on your machine; SQLite is the single source of truth.
 
-Gereksinimler: Linux + systemd kullanıcı servisleri, **Node 24+**, Git, Python 3, `bubblewrap` (`bwrap`), yerel klasör seçici için GTK3 (`python3-gi`; isteğe bağlı, yol elle de yazılabilir) ve **oturumu açılmış** en az bir sağlayıcı CLI'ı (`claude`, `codex`, `agy`; girişi her CLI'nın kendi komutuyla yaparsınız, orchestrator parola/token istemez). Doğrulanan sürümler: Node 24.18, Claude 2.1.312, Codex 0.167, bubblewrap 0.6.1.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Node >= 24](https://img.shields.io/badge/node-%E2%89%A5%2024-339933)
+![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
 
-1. **Kur ve derle**
+[![Demo: a four-step plan executed by three providers, then verified and committed](docs/media/demo-preview.gif)](docs/media/demo.webm)
+
+<sub>Real run, not a mock-up: a small Node project, one chat request, real providers. Waiting time is sped up and labelled in the video. [Open the full 45 s video (WebM)](docs/media/demo.webm).</sub>
+
+> **Note:** the web console is currently in **Turkish** only. The screenshots show the real UI.
+
+## Overview
+
+- **Chat first.** Pick a project and a model, ask for a change. When the request needs code work, the chat proposes a task that you confirm before anything runs.
+- **Plan as a DAG.** A task is split into steps with explicit dependencies and write scopes. Independent steps run in parallel; dependent ones wait.
+- **Economical multi-provider routing.** Each step is classified by kind and complexity, and the cheapest sufficient provider/model/effort is chosen from capability, observed quota and success history.
+- **Quota and resource aware.** Providers are not called when quota is low or unknown; tasks wait durably (`WAITING_FOR_QUOTA`, `WAITING_FOR_RESOURCES`) and continue on their own.
+- **Recoverable.** Tasks, events and checkpoints are persisted. A crashed or restarted worker resumes instead of starting over.
+- **Verified and committed.** Your tests run independently of the agents. Only the task's own files are committed, using a separate Git index, so your uncommitted work is untouched. There is no automatic push and no automatic rollback.
+
+## Features
+
+| Area | What it does |
+| --- | --- |
+| Providers | Claude Code, Codex and Antigravity through their own CLI logins; the orchestrator never asks for or stores your passwords/tokens and has no API-key billing fallback. |
+| Planning | LLM-planned DAG with plan validation and repair, per-step write scopes, priorities and retry budgets. |
+| Routing | Capability-, quota- and history-based selection with fallback; optional `adaptive` scheduler (event-driven agent pool, see [docs/adaptive-orchestration.md](docs/adaptive-orchestration.md)). |
+| Quota | Inference-free quota polling every two minutes; stops new calls below `quotaStopPercent` (default 5 %). |
+| Isolation | Agent and provider processes run inside Bubblewrap (writable task directory, read-only `.git`, empty `$HOME`, `no_new_privs`); optional PID-namespace process containment. See [docs/provider-sandbox.md](docs/provider-sandbox.md). |
+| Recovery | SQLite (WAL) task store with append-only events and checkpoints; recovery verified after a forced `SIGKILL` of the worker. |
+| Git | Per-task commit with its own index, dirty-tree protection, safe revert of the task commit, refusal to run in a broken `.git`. |
+| Chat | Per-project chat, attachments, task proposals, task progress and result messages in the conversation. |
+| Console | Dependency-free web UI served on `127.0.0.1`: tasks, DAG/Gantt view, runs, providers, quotas, resources, security posture, events, settings. |
+| CLI | `orchestrator "<prompt>"`, `status`, `tasks`, `logs`, `retry`, `doctor`, `panel`, memory and tool commands. |
+
+## How It Works
+
+1. **Request.** You send a request from the chat (or `orchestrator "…"` from a project directory).
+2. **Plan.** The coordinator asks a planner model for a DAG, validates it (dependencies, scopes, protected paths) and repairs it if needed.
+3. **Schedule.** The scheduler starts every step whose dependencies are done, subject to project file locks, provider concurrency, RAM/CPU and quota.
+4. **Route.** For each step the router picks a provider, model and effort and records *why* (visible in the console).
+5. **Execute.** The step runs in a sandboxed provider worker process. Results are checkpointed.
+6. **Verify.** After all steps, the project's tests and configured verification commands run independently of the agents.
+7. **Commit.** The task's changes are committed locally on a separate index. The chat and task page show files, diff, tests and the commit.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Browser
+    UI["Web console<br/>src/panel/console"]
+  end
+  CLI["CLI<br/>orchestrator"]
+
+  subgraph Panel["Panel server (127.0.0.1)"]
+    API["REST + SSE API<br/>src/panel/server.ts"]
+  end
+
+  DB[("SQLite (WAL)<br/>tasks · events · checkpoints<br/>chat · quota · usage")]
+
+  subgraph Worker["Worker service (src/service.ts)"]
+    COORD["Coordinator"]
+    PLAN["Planner +<br/>plan validation"]
+    SCHED["Scheduler /<br/>adaptive pool"]
+    ROUTE["Router + selection<br/>quota guard · resource monitor"]
+    VERIFY["Verifier"]
+    GIT["GitManager<br/>separate-index commit"]
+    CHAT["Chat runner"]
+    QUOTA["Quota poller"]
+  end
+
+  subgraph Sandbox["Bubblewrap sandbox"]
+    PW["Provider worker<br/>src/claw/provider-worker.ts"]
+  end
+
+  PROV["Claude Code · Codex · agy<br/>(your own CLI logins)"]
+
+  UI <--> API
+  CLI --> DB
+  API <--> DB
+  DB <--> COORD
+  COORD --> PLAN --> SCHED --> ROUTE --> PW --> PROV
+  COORD --> VERIFY --> GIT
+  DB <--> CHAT
+  QUOTA --> DB
+```
+
+The panel and the worker are separate systemd user services that communicate only through the database. The panel is a thin, authenticated HTTP layer (session cookie, Origin/Host and CSRF checks); it has no shell endpoint and no second task manager. A code map is in [docs/project-map.md](docs/project-map.md).
+
+## Screenshots & Demo
+
+All images were captured from a real run of this code against a small demo project, with real providers.
+
+**Task execution: plan and dependency graph.** Three independent modules were written in parallel by three different providers; a fourth step that depends on them ran afterwards.
+
+![Plan and DAG of a completed task](docs/media/dag-execution.png)
+
+**Chat.** A request, the proposed task, progress and the final result in one conversation.
+
+![Chat with a task proposal and result](docs/media/chat.png)
+
+**Git.** Changed files and the commit diff, with a safe-revert action.
+
+![Changed files and commit diff](docs/media/git-diff.png)
+
+**System.** Provider quotas, queue and resource usage.
+
+![System status page](docs/media/system.png)
+
+<details>
+<summary>Settings page</summary>
+
+![Settings](docs/media/settings.png)
+
+</details>
+
+**Demo video** (45 s, real run with sped-up waiting): [docs/media/demo.webm](docs/media/demo.webm)
+
+## Tech Stack
+
+TypeScript (ESM, strict) on Node.js 24 · SQLite via `better-sqlite3` · [Claw Orchestrator](https://www.npmjs.com/package/@enderfga/claw-orchestrator) SDK sessions for the provider CLIs · `zod` for configuration/schemas · `pino` for logs · Model Context Protocol SDK for browsing tools · vanilla ES-module web console (no framework, no build step, no CDN) · Bubblewrap for sandboxing · systemd user services.
+
+## Getting Started
+
+**Requirements:** Linux with systemd user services, **Node 24+**, Git, Python 3, `bubblewrap` (`bwrap`), and at least one **logged-in** provider CLI (`claude`, `codex` or `agy`; log in with each CLI's own command). GTK3 (`python3-gi`) is optional and only used by the native folder picker. Verified with Node 24.18, Claude Code 2.1.312, Codex 0.167, bubblewrap 0.6.1 on Ubuntu.
+
+1. **Install and build**
    ```sh
-   git clone <depo-adresi> ~/ai-orchestrator && cd ~/ai-orchestrator
-   npm ci --legacy-peer-deps      # "allow-scripts" uyarıları zararsızdır
+   git clone https://github.com/Asperant/ai-orchestrator.git ~/ai-orchestrator && cd ~/ai-orchestrator
+   npm ci --legacy-peer-deps      # "allow-scripts" warnings are harmless
    npm run build
    ```
-2. **Servisleri kur** (iki kullanıcı servisi, root gerekmez). Oturum açmadan da açılsınlar diye bir kez `loginctl enable-linger "$USER"`:
+2. **Install the services** (two user services, no root needed). Run `loginctl enable-linger "$USER"` once so they start without a login session.
    ```sh
    sh scripts/install-service.sh    # worker: ai-orchestrator.service
-   sh scripts/install-panel.sh      # panel: ai-orchestrator-panel.service (127.0.0.1:7878, ORCHESTRATOR_PANEL_PORT)
+   sh scripts/install-panel.sh      # panel:  ai-orchestrator-panel.service (127.0.0.1:7878, override with ORCHESTRATOR_PANEL_PORT)
    ```
-3. **Paneli açın:** `~/.local/bin/orchestrator panel` giriş bağlantısını yazdırır; bu bilgisayardaki tarayıcıda açın (anahtar `<veri-dizini>/panel-token`).
-4. **Güvenlik ayarlarını bir kez yapın.** Yeni kurulumda ajan koruması kapalıdır ve çağrılar başlamaz:
-   - **Ayarlar › Gelişmiş › Güvenlik:** önce *Süreç kapatma güvenliği* = **Zorunlu**, kaydedin; sonra *Ajan dosya koruması* = **Tüm ajanlar**.
-   - **Sağlayıcı riski kabulü** bilinçli bir sahip kararıdır ve panelden verilemez (panel yalnızca geri alabilir). `~/.config/ai-orchestrator/config.json` dosyasına yazın, servisi yeniden başlatın:
+3. **Open the console.** `~/.local/bin/orchestrator panel` prints a login link; open it in a browser on the same machine.
+4. **Configure safety once.** On a fresh install agent protection is off and no provider call starts:
+   - *Settings › Advanced › Security*: set *Process containment* to **Required** and save, then set *Agent file protection* to **All agents**.
+   - Accepting provider risk is a deliberate owner decision and cannot be granted from the panel. Add it to `~/.config/ai-orchestrator/config.json` and restart the worker:
      ```json
      { "acceptedProviderRisk": ["claude", "codex", "antigravity"] }
      ```
      ```sh
      systemctl --user restart ai-orchestrator.service
      ```
-     Bu kabul riski **gidermez**: sağlayıcının kendi süreci o sağlayıcının oturum bilgisini okuyabilir ve ağ çıkışı paylaşımlıdır ([docs/provider-sandbox.md](docs/provider-sandbox.md)).
-5. **Projenizi ekleyin:** *Projeler › Proje ekle › Klasör seç*, sonra *Sohbet*'te projeyi ve modeli seçin. Kod isteğinde sohbet bir görev önerir; *Onayla ve başlat* ile çalışır, testler ve Git commit'i görev sayfasında görünür.
-6. **Kontrol:** `orchestrator doctor` ve `./scripts/health-check.sh`.
+     This acceptance does **not** remove the risk: a provider's own process can read that provider's session credentials and network egress is shared ([docs/provider-sandbox.md](docs/provider-sandbox.md)).
+5. **Add a project** (*Projects › Add project*), then pick the project and a model in *Chat* and describe a change. Confirm the proposed task; tests and the Git commit appear on the task page.
+6. **Check health:** `orchestrator doctor` and `./scripts/health-check.sh`.
 
-Her derlemeden sonra servisleri yeniden başlatın (`systemctl --user restart ai-orchestrator.service ai-orchestrator-panel.service`); aksi halde eski kod çalışır. Çalışan görev varken yeniden başlatmayın.
+Restart both services after every rebuild (`systemctl --user restart ai-orchestrator.service ai-orchestrator-panel.service`) and do not restart while a task is running.
 
-## Kullanım
+### CLI
 
 ```sh
-cd /proje && orchestrator "Projeyi incele, eksikleri belirle ve tamamla."   # bitince nihai yanıtı basar
-orchestrator "Görevi yap" --detach     # arka planda bırak
-orchestrator status | tasks | logs <id> | retry <id> | doctor | updates
-orchestrator panel                     # panel giriş bağlantısı
+cd /path/to/project && orchestrator "Review the project, find gaps and fix them."
+orchestrator "Do the task" --detach          # leave it running in the background
+orchestrator status | tasks | logs <id> | retry <id> | doctor
+orchestrator panel                           # console login link
 ```
-Seçenekler: `--policy <json>`, `--max-calls N`, `--max-minutes N`, `--max-agents N`, `--agents auto|N`, `--providers claude,codex`. Araçlar ve hafıza: `orchestrator tools | ensure-tool <ad> | install-tool <paket> <sürüm> | browser <url> | memory | memory-global … | memory-verify …`.
 
-**Panel** (`/`): Sohbet, Görevler (duraklat, devam, yeniden dene, iptal, kopyala, güvenli geri al), Projeler, Ayarlar, Sistem (durum, çalıştırmalar, sağlayıcılar, kaynaklar, güvenlik, olaylar). Tüm POST'lar oturum çerezi, Origin/Host ve CSRF denetiminden geçer; ikinci bir görev yöneticisi veya genel shell uç noktası yoktur. Ayrıntı: [docs/operations-console.md](docs/operations-console.md).
+Options: `--policy <json>`, `--max-calls N`, `--max-minutes N`, `--max-agents N`, `--agents auto|N`, `--providers claude,codex`.
 
-## Nasıl çalışır
+### Configuration
 
-- **Yönlendirme:** her düğüm tür ve karmaşıklıkla sınıflanır; yeterli olan en ekonomik sağlayıcı/model/effort seçilir (yetenek, gözlenen kota, başarı geçmişi). Model yetenek bildirimleri `modelCapabilities` ile yapılır (`config/model-capabilities.example.json`).
-- **Kota:** servis iki dakikada bir çıkarımsız kota okur. Kalan 5 saatlik kota `quotaStopPercent` (varsayılan %5) altındaysa, veri eski/bilinmiyorsa ya da tahmini tüketim sınırı geçirecekse o sağlayıcıda yeni çağrı başlamaz; görev `WAITING_FOR_QUOTA` olur ve kendiliğinden sürer.
-- **Kaynak:** ajan sayısı RAM/CPU, sağlayıcı eşzamanlılığı, kota ve dosya sahipliğinden hesaplanır; yetersizse görev `WAITING_FOR_RESOURCES` olur ve ekran sınırlayan kaynağı gösterir. `schedulerMode: "adaptive"` olay güdümlü ajan havuzudur ([docs/adaptive-orchestration.md](docs/adaptive-orchestration.md)); varsayılan `batch`.
-- **Doğrulama ve Git:** görev sonunda projenin testleri ve `verification` kontrolleri bağımsız çalışır. Yalnızca görevin değişiklikleri ayrı bir index ile commit edilir; görev başında kirli dosyalara ve görev dururken elle yapılan değişikliklere dokunulmaz, otomatik rollback yoktur, push/PR yoktur. Git'siz klasörde commit yapılmaz; bozuk `.git` görevi başlamadan durdurur.
-- **İzolasyon:** ajan/sağlayıcı süreçleri Bubblewrap içinde çalışır (görev dizini yazılabilir, `.git` salt okunur, HOME boş, `no_new_privs`); bkz. [docs/provider-sandbox.md](docs/provider-sandbox.md), [docs/process-containment.md](docs/process-containment.md), [docs/safe-scope-patterns.md](docs/safe-scope-patterns.md).
-- **Etkileşimsiz çalışma:** sağlayıcıdan gelen soru/izin/oturum engelleri tipli olarak `BLOCKED` olur ([docs/non-interactive-execution.md](docs/non-interactive-execution.md)).
-- **Güncellemeler:** `autoUpdate` açıksa boştaki servis haftalık resmî npm kontrolü yapar; yeni sürüm sibling staging'de doğrulanır, hata olursa önceki sürüm korunur.
+Optional `~/.config/ai-orchestrator/config.json`. Common keys: `schedulerMode` (`batch` default, or `adaptive`), `maxAgents`, `providerConcurrency`, `minFreeMemoryMb`, `agentMemoryMb`, `maxCpuRatio`, `quotaStopPercent`, `providers`, `verification` (e.g. `[{"cmd":"npm","args":["test"]}]`), `sandboxMode`, `processContainment`, `acceptedProviderRisk`, `autoUpdate`. All keys and limits are in [config/schema.ts](config/schema.ts). Data lives in `~/.local/share/ai-orchestrator` (`ORCHESTRATOR_DATA_DIR`); the config path can be overridden with `ORCHESTRATOR_CONFIG`.
 
-## Yapılandırma
-
-İsteğe bağlı `~/.config/ai-orchestrator/config.json` (ilk ayar kaydında panel oluşturur; değişiklikten sonra servis yeniden başlar). Sık kullanılanlar: `schedulerMode`, `maxAgents`, `providerConcurrency`, `minFreeMemoryMb` (2048), `agentMemoryMb` (1024), `maxCpuRatio`, `quotaStopPercent`, `quotaWeeklyStopPercent`, `providers`, `verification` (`[{"cmd":"npm","args":["test"]}]`), `sandboxMode`, `processContainment`, `acceptedProviderRisk`, `autoUpdate`. Tüm anahtarlar ve sınırları: `config/schema.ts`; panelde Ayarlar. Veri dizini: `~/.local/share/ai-orchestrator` (`ORCHESTRATOR_DATA_DIR`), yapılandırma: `ORCHESTRATOR_CONFIG`.
-
-## Test
+## Testing
 
 ```sh
 npm run typecheck && npm run build
-npm test                     # birim + yalıtılmış (ağsız) testler; sağlayıcı çağrısı yapmaz
-npm run test:browser         # Chromium paketi, cgroup/RAM korumalı (BROWSER_SUITE=console-firefox: Firefox)
+npm test                 # unit + isolated (offline) suites; makes no provider calls
+npm run test:browser     # Chromium console suite (BROWSER_SUITE=console-firefox for Firefox)
+npm run verify-dist
 ```
-Tarayıcı paketi kaynak baskısıyla durursa çıkış kodu **75** (tamamlanmadı), test hatasında **1**. Test çıktıları ve ekran görüntüleri geçici dizinlere yazılır; depoya kanıt dosyası eklenmez (`reports/` Git tarafından yok sayılır). Gerçek sağlayıcı duman testleri: `scripts/capability-smoke.mjs`, `scripts/browser-provider-smoke.mjs`, `scripts/recovery-smoke.mjs` (servis boşken kontrollü SIGKILL).
 
-## Sorun giderme ve sınırlar
+The default suite never calls a real provider. The browser suite is guarded against resource pressure and exits with code **75** (not completed) instead of failing when the machine is short on memory, and with **1** on a real test failure. Real-provider smoke scripts live in `scripts/` (`capability-smoke.mjs`, `browser-provider-smoke.mjs`, `recovery-smoke.mjs`) and need logged-in CLIs.
 
-- "Korumalı alan kapalı" / "Güvenlik denetimi çağrıyı başlatmadı" → Kurulum adım 4.
-- "Seçtiğiniz … kullanılamadı: oturum açık değil" → o sağlayıcının CLI'ında oturum açın. "Kota bilgisi okunamıyor" → birkaç dakika bekleyin; **aynı hesapla ikinci bir orchestrator örneği çalıştırmayın** (kota okumaları ikiye katlanır).
-- Servis yoksa: `systemctl --user restart ai-orchestrator.service`, ardından `orchestrator doctor`.
-- Yönetici yetkisi: host tarafı işlemler (`orchestrator admin …`, araç kurulumu) için sahibin kararıyla parolasız sudo kuralı kullanılabilir; sandbox içindeki ajanlar `no_new_privs` nedeniyle sudo/root kazanamaz. Ayrıntı ve riskler: [docs/risk-registry.md](docs/risk-registry.md).
-- Doğrulanmayanlar: gerçek bilgisayar yeniden başlatmasında otomatik açılış (yalnızca servis yeniden başlatma ve çökme kurtarması denendi); başka dağıtımlar/Node sürümleri; ayrı işletim sistemi kullanıcısıyla kurulum. Kimlik bilgisi aracısı ve ağ çıkış denetimi yoktur; uzak/çok kullanıcılı erişim tasarlanmamıştır.
+## Limitations
 
-Kod haritası: [docs/project-map.md](docs/project-map.md).
+- **Linux only**, developed and verified on Ubuntu with systemd user services. Other distributions and Node versions are not verified.
+- **The console UI is Turkish.** Documentation and code are English; there is no UI localisation yet.
+- **Single machine, single user, loopback only.** Remote or multi-user access is not designed.
+- **Provider subscriptions are required**, and their quotas and rate limits apply. Running a second orchestrator instance with the same accounts doubles quota reads and causes rate-limit errors.
+- **No credential broker and no network egress control.** The sandbox protects your files and `$HOME`, not a provider's own credentials or its network access. Provider-risk acceptance is a manual owner step.
+- The prompt risk heuristic is conservative and can ask for confirmation on harmless requests that mention sensitive-sounding words.
+- Recovery was verified for service restarts and forced worker kills; a **full machine reboot** with automatic start-up was not tested.
+- Task commits are local only; the orchestrator never pushes or opens pull requests.
+
+## License
+
+[MIT](LICENSE). Dependencies use permissive licenses (MIT, ISC, Apache-2.0, BSD, BlueOak). The files in `tests/fixtures/help/` are captured `--help` output of third-party CLIs, kept only as test data; they remain the property of their respective vendors.
+
+Contributions and issues are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
