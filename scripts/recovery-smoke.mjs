@@ -1,5 +1,5 @@
-import {Store} from '../dist/src/queue/task-store.js';import {fingerprint} from '../dist/src/execution/checkpoints.js';import {execFileSync} from 'node:child_process';import {mkdtempSync,writeFileSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
-const store=new Store('/home/user/.local/share/ai-orchestrator/state.sqlite3');
+import {Store} from '../dist/src/queue/task-store.js';import {fingerprint} from '../dist/src/execution/checkpoints.js';import {execFileSync} from 'node:child_process';import {mkdtempSync,writeFileSync} from 'node:fs';import {tmpdir,homedir} from 'node:os';import {join} from 'node:path';
+const store=new Store(join(process.env.ORCHESTRATOR_DATA_DIR||join(homedir(),'.local/share/ai-orchestrator'),'state.sqlite3'));
 if(store.tasks().some(t=>['RUNNING','READY'].includes(t.status)))throw new Error('Wait for existing smoke tasks');
 const cwd=mkdtempSync(join(tmpdir(),'orchestrator-recovery-'));writeFileSync(join(cwd,'completed.txt'),'preserved\n');
 const id=store.submit('This is a completed-work recovery smoke test. Final answer must be exactly RECOVERY_OK. Do not modify any files.',cwd);

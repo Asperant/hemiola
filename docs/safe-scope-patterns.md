@@ -1,7 +1,6 @@
 # Safe file-scope patterns — report
 
-Branch `fix/safe-scope-patterns` (worktree `/home/user/ai-orchestrator-safe-scope-patterns`), based on `c7ae97c` (contains the staged-plan fix `fcb2338`).
-Code commits: `8290761` (feature), then the audit-finding fix (see *Audit finding follow-up*). Not pushed. Not deployed (see *Deployment status*).
+Implemented on branch `fix/safe-scope-patterns` (merged); see the git history for the feature commit and the audit-finding fix.
 
 ## Root cause
 

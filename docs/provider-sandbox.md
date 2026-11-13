@@ -126,7 +126,7 @@ Preconditions: operator approval, a throw-away project, `sandboxMode: "enforce-a
 ## 10. Owner decision (2026-10-24), privileges and agent-side tools
 
 **Historical decision, superseded 2026-11-11:** the `enforce-agents` production design was accepted at the time. That old decision and the historical runs above do not authorize current provider calls. The current launch gate is fail-closed until credential/session isolation and egress controls are reviewed and verified.
-* **Host side (decision #11):** the orchestrator itself may perform the administrative operations it needs without approval (`/etc/sudoers.d/ai-orchestrator-full`, `orchestrator admin …`, coordinator-side tool installation, `doctor`). **Provider/agent processes inside the sandbox get no general sudo/root.**
+* **Host side (decision #11):** the orchestrator itself may perform the few administrative operations it needs (`orchestrator admin doctor|install-build-deps`, coordinator-side tool installation) through a narrow sudo rule installed by `scripts/install-admin.py` (optional; without it those operations report that admin access is unavailable). **Provider/agent processes inside the sandbox get no general sudo/root.**
 * **Working directory (decision #12):** tasks run in the real project `cwd`, without a Git worktree; provider/agent processes are isolated by Bubblewrap as described above.
 
 **Verified, deterministic, no model call** (mock worker, real Bubblewrap, exact `enforce-agents` profile, writer and read-only, claude/codex/antigravity; `tests/security-agent-sandbox.isolated.test.ts`):

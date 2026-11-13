@@ -22,7 +22,7 @@ Personal Linux CLI/service orchestration using pinned Claw 7.12.0 sessions, Clau
 
 ## Runtime boundaries
 
-Source is `/home/user/ai-orchestrator`; state defaults to `~/.local/share/ai-orchestrator`; config defaults to `~/.config/ai-orchestrator/config.json`. `ORCHESTRATOR_DATA_DIR` and `ORCHESTRATOR_CONFIG` override these. Update source and live state must occupy separate directory trees. State directories use 0700; the main database uses 0600; service UMask is 0077. Provider credentials remain in provider-owned stores. Raw provider stdout/stderr is discarded; selected results, errors and verification output are redacted before retention.
+Source is the cloned repository; state defaults to `~/.local/share/ai-orchestrator`; config defaults to `~/.config/ai-orchestrator/config.json`. `ORCHESTRATOR_DATA_DIR` and `ORCHESTRATOR_CONFIG` override these. Update source and live state must occupy separate directory trees. State directories use 0700; the main database uses 0600; service UMask is 0077. Provider credentials remain in provider-owned stores. Raw provider stdout/stderr is discarded; selected results, errors and verification output are redacted before retention.
 
 ## Inspect before changing
 

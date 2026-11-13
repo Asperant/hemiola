@@ -27,8 +27,12 @@ def main():
     content = source.read_bytes()
     if hashlib.sha256(content).hexdigest() != sys.argv[1]:
         raise SystemExit('Reviewed helper changed; refusing installation')
-    account = pwd.getpwnam('user')
-    if account.pw_uid != 1000:
+    # the account that invoked sudo is the one that gets the narrow rule below (never root)
+    name = os.environ.get('SUDO_USER', '')
+    if not name or name == 'root':
+        raise SystemExit('Run through sudo from the user account that should be allowed to use the admin helper')
+    account = pwd.getpwnam(name)
+    if account.pw_uid < 1000:
         raise SystemExit('Unexpected local administrator account')
     parent = Path('/usr/local/libexec')
     if not parent.exists():
@@ -46,11 +50,11 @@ def main():
         os.chown(helper, 0, 0)
         os.chmod(helper, 0o755)
     rules = ('# Fixed-function AI orchestrator admin backend; no shell or user-writable source allowed.\n'
-             'user ALL=(root) NOPASSWD: /usr/local/libexec/orchestrator-admin doctor, /usr/local/libexec/orchestrator-admin install-build-deps\n')
-    destination = Path('/etc/sudoers.d/ai-orchestrator-user')
+             f'{account.pw_name} ALL=(root) NOPASSWD: /usr/local/libexec/orchestrator-admin doctor, /usr/local/libexec/orchestrator-admin install-build-deps\n')
+    destination = Path(f'/etc/sudoers.d/ai-orchestrator-{account.pw_name}')
     if (destination.exists() or destination.is_symlink()) and (not safe_regular(destination, 0o440) or destination.read_text() != rules):
         raise SystemExit('Existing sudo policy preserved; contents differ')
-    temporary = destination.with_name('.ai-orchestrator-user.pending')
+    temporary = destination.with_name(f'.ai-orchestrator-{account.pw_name}.pending')
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o440)
         with os.fdopen(descriptor, 'w') as output:
