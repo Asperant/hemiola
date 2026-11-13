@@ -421,3 +421,16 @@ test('görev ayrıntısı API\'si zamanlayıcı durumunu, model çağrılarını
  // a corrupt pool payload is ignored instead of breaking the page
  f.store.mergePayload(id,{pool:'not an object'});const bad=await fetch(f.base+'/api/tasks/'+id,{headers:{cookie:s.cookie}});assert.equal(bad.status,200);assert.equal(((await bad.json()) as any).scheduler.pool,null);
 });
+
+test('attention: a recent BLOCKED task is its own item; old blocked tasks (test runs, finished experiments) collapse into one quiet info line so they neither hide nor inflate current problems',async t=>{
+ const {attention}=await import('../src/panel/attention.js');
+ const f=await setup(t);const now=Date.now();const day=86_400_000;
+ const mk=(label:string,ageDays:number)=>{const id=f.store.submit(label,f.cwd);f.store.patch(id,'BLOCKED',{outcome:{code:'budget_exhausted',retrySafe:true,reconcilable:null,userInputRequired:true,cleanupVerified:false,completedNodes:[],remainingNodes:[],partialNodes:[]}});f.store.db.prepare('UPDATE tasks SET updated_at=? WHERE id=?').run(now-ageDays*day,id);return id;};
+ const fresh=mk('fresh problem',1);for(let i=0;i<12;i++)mk('old test run '+i,20+i);
+ const items=attention({store:f.store,now,worker:{state:'healthy',heartbeatAgeMs:1,pid:1} as any,pendingRestart:false,quota:[],providersEnabled:[],hb:null});
+ const blocked=items.filter(i=>i.kind==='blocked'||i.kind==='cleanup_unverified');
+ assert.deepEqual([...new Set(blocked.map(i=>i.taskId))],[fresh],'only the recent task is an individual item');
+ const old=items.filter(i=>i.kind==='blocked_old');assert.equal(old.length,1);assert.equal(old[0]!.severity,'info');assert.equal(old[0]!.params.count,12);
+ assert.equal(items.filter(i=>i.severity==='critical').length,1,'one real critical item, not thirteen');
+ assert.equal(attention({store:f.store,now:now+30*day,worker:{state:'healthy',heartbeatAgeMs:1,pid:1} as any,pendingRestart:false,quota:[],providersEnabled:[],hb:null}).filter(i=>i.kind==='blocked').length,0,'once the fresh one ages out it joins the summary');
+});

@@ -85,6 +85,7 @@ export function attentionText(i){
     case 'worker':return {title:p.state==='offline'?'Worker çalışmıyor':p.state==='stale'?'Worker nabzı eski':p.state==='recovering'?'Worker toparlanıyor':'Worker kapanıyor',detail:p.state==='offline'||p.state==='stale'?'Görevler ilerleyemez; kalıcı durumda RUNNING görünenler canlı değildir.':'Kısa süreli bir durum olabilir.'};
     case 'pending_restart':return {title:'Ayar değişikliği yeniden başlatma bekliyor',detail:'Dosyadaki zamanlayıcı ayarı henüz çalışan servise uygulanmadı.'};
     case 'blocked':{const s=stopInfo(p.code);return {title:(p.legacy?'Engellendi: neden kaydı yok':(p.userInputRequired?'Karar gerekiyor: ':'Engellendi: ')+s.title),detail:sub+(p.legacy?'eski kayıt; ayrıntı için görevi açın.':s.action)};}
+    case 'blocked_old':return {title:`${p.count} eski engellenmiş görev`,detail:`${p.days} günden eski; son ${p.days} günde yeni bir engel yok sayılır. Kayıtlar Görevler sayfasında durur.`};
     case 'failed':return {title:'Görev başarısız oldu'+(p.code?': '+stopInfo(p.code).title:''),detail:sub+'ayrıntı için görevi açın.'};
     case 'security_refused':return {title:'Güvenlik politikası bir çağrıyı reddetti',detail:sub+'çağrı hiç çalıştırılmadı; sandbox kurulamadı.'};
     case 'cleanup_unverified':return {title:'Sağlayıcı süreçlerinin kapandığı doğrulanamadı',detail:'Yeniden denemeden önce kalan süreçleri elle kontrol edin.'};

@@ -10,6 +10,7 @@ import type {WorkerHealth} from './live.js';
 export type AttentionItem={id:string;kind:string;severity:'critical'|'warning'|'info';at:number|null;taskId?:string;callId?:string;provider?:string;params:Record<string,unknown>;link:string};
 const parse=(s:string|null|undefined):any=>{try{return s?JSON.parse(s):{};}catch{return {};}};
 const DAY=86_400_000;
+const STALE_BLOCKED_DAYS=7;
 const USER_REASONS=new Set(['clarification_requested','agent_blocked','auth_required','permission_denied','provider_contract']);
 export type AttentionDeps={store:Store;now:number;worker:WorkerHealth;pendingRestart:boolean;quota:{provider:string;usable:boolean;state:string;reason:string}[];providersEnabled:string[];hb:any;stopLongMs?:number};
 export function attention(d:AttentionDeps):AttentionItem[]{
@@ -17,7 +18,11 @@ export function attention(d:AttentionDeps):AttentionItem[]{
  if(!['healthy','busy'].includes(d.worker.state))add({id:`worker:${d.worker.state}`,kind:'worker',severity:d.worker.state==='recovering'||d.worker.state==='stopping'?'warning':'critical',at:null,params:{state:d.worker.state,heartbeatAgeMs:d.worker.heartbeatAgeMs,pid:d.worker.pid},link:'#/system'});
  if(d.pendingRestart)add({id:'pending-restart',kind:'pending_restart',severity:'warning',at:null,params:{},link:'#/system'});
  // BLOCKED tasks: the operator must decide (answer, fix access, retry, cancel).
- for(const t of store.db.prepare("SELECT id,prompt,payload,updated_at FROM tasks WHERE status='BLOCKED' ORDER BY updated_at DESC LIMIT 30").all() as any[]){
+ // Only recent blocks are individual "needs you now" items. Older ones (finished experiments, test runs) are one quiet summary line: they stay reachable but no longer drown a fresh problem or inflate the badge.
+ const staleBefore=now-STALE_BLOCKED_DAYS*DAY;
+ const oldBlocked=store.db.prepare("SELECT COUNT(*) n FROM tasks WHERE status='BLOCKED' AND updated_at<?").get(staleBefore) as {n:number};
+ if(oldBlocked.n>0)add({id:'blocked-old',kind:'blocked_old',severity:'info',at:null,params:{count:oldBlocked.n,days:STALE_BLOCKED_DAYS},link:'#/tasks'});
+ for(const t of store.db.prepare("SELECT id,prompt,payload,updated_at FROM tasks WHERE status='BLOCKED' AND updated_at>=? ORDER BY updated_at DESC LIMIT 30").all(staleBefore) as any[]){
   const p=parse(t.payload);const o=publicOutcome(p.outcome);const b=publicBlocked(p.blocked);const code=(o?.code as string)||b?.reason||null;
   const userInput=o?o.userInputRequired===true:b?USER_REASONS.has(b.reason):true;
   add({id:`blocked:${t.id}:${t.updated_at}`,kind:code==='security_refused'?'security_refused':'blocked',severity:code==='security_refused'?'critical':'warning',at:t.updated_at,taskId:t.id,params:{code,userInputRequired:userInput,legacy:!o&&!b,title:String(t.prompt).split('\n')[0]!.slice(0,100)},link:`#/tasks/${t.id}`});
