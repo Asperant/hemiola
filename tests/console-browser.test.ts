@@ -1172,3 +1172,23 @@ test('"Yeni görev olarak kopyala" keeps the provider restriction and the other 
  assert.deepEqual(payload.policy.allowedProviders,['codex'],'the new task is restricted to Codex');assert.equal(payload.policy.maxActiveAgents,2);
  assert.equal(copy.status,'READY','the copy starts fresh');assert.equal(payload.commit,undefined);assert.equal(payload.error,undefined);
 });
+
+test('reloading the page while a reply is being produced keeps the "Yanıtlıyor" state and the stop button, never starts the request again, shows the reply when it arrives and leaves no endless indicator',{skip:SKIP,timeout:120_000},async t=>{
+ const {page,f}=await open(t,{empty:true});const chat=chatFixtureSetup(f);const c=chat.createConversation({projectRoot:f.cwd,title:'Yenileme sırasında yanıt'});
+ const turn=chat.sendMessage(c.id,'Uzun bir soru',Date.now()-60_000,'77777777-7777-4777-8777-777777777777')!;
+ const claimed=chat.claimNext('worker-1',Date.now())!;assert.equal(claimed.id,turn.turnId);// the worker is "producing" the reply
+ await go(page,f.base,'#/chat/'+c.id);
+ await page.waitForSelector('.chat-typing');
+ await page.reload();await page.waitForSelector('.chat-message');
+ assert.ok(await page.$('.chat-typing'),'after the reload the thread still says a reply is being produced');
+ assert.match(await page.innerText('.chat-typing'),/Yanıtlıyor/);
+ assert.ok(await page.$('button[data-act="cancel-chat"]'),'the existing stop action is reachable after the reload');
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM chat_turns WHERE conversation_id=?').get(c.id) as any).n,1,'the reload did not start the request a second time');
+ assert.equal((f.store.db.prepare('SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND role=\'user\'').get(c.id) as any).n,1);
+ // the reply arrives while the page is open: it is shown, the indicator goes away, the stop button goes away
+ chat.finishTurn(turn.turnId!,{status:'DONE',content:'İşte yanıt.',provider:'claude',model:'sonnet',meta:{provider:'claude',model:'sonnet'}});
+ await page.waitForFunction(()=>/İşte yanıt\./.test(document.body.innerText)&&!document.querySelector('.chat-typing'),null,{timeout:15000});
+ assert.equal(await page.$('button[data-act="cancel-chat"]'),null);
+ // a reload after the reply must not bring an indicator back
+ await page.reload();await page.waitForSelector('.chat-message');assert.equal(await page.$('.chat-typing'),null);assert.match(await page.innerText('.chat-thread'),/İşte yanıt\./);
+});
