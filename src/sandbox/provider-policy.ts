@@ -3,7 +3,7 @@
 // directory, names ONE file or directory (never the home, never a parent such as ~/.config or ~/.local), and says why it is needed.
 //
 // STATUS: every entry is UNVERIFIED against the real CLIs. It is derived from the layout the installed CLIs are known to use (see docs/provider-sandbox.md) and from
-// docs/sandbox-phase1.md section 8; confirming it needs a small number of approved real provider calls (docs/provider-sandbox.md, "Controlled compatibility test").
+// the agent sandbox design in docs/provider-sandbox.md; confirming it needs a small number of approved real provider calls (docs/provider-sandbox.md, "Controlled compatibility test").
 // Credentials are mounted read-write because the CLIs refresh tokens and write session state; that makes them READABLE by the agent (and the network is shared):
 // a filesystem sandbox cannot change that. See KNOWN LIMITATIONS in the documentation.
 export type StateSpec={

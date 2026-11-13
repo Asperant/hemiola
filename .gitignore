@@ -1,9 +1,14 @@
 node_modules/
 dist/
-vendor-audit/
 __pycache__/
 *.py[cod]
 *.sqlite3*
 .env*
 
 .playwright-mcp/
+
+# test output and evidence are never kept in the repository
+reports/
+vendor-audit/
+*.png
+*.jsonl

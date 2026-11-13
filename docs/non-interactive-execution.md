@@ -1,6 +1,5 @@
 # Non-interactive execution contract
 
-- Branch `feat/sandbox-phase1`, based on `3b2a23a` (PID-namespace containment); production stays at `b0cc68c` (untouched, service not restarted).
 - Not merged, not deployed. **No provider was ever invoked**: every test runs in a network-less namespace against marked mock CLIs (see "Provider-free testing").
 - Implementation commit: see §10.
 
@@ -94,7 +93,7 @@ A stalled CLI whose evidence looks like a login prompt is labelled `auth_require
 | `providerContract` | `off` | `warn` records only; `enforce` marks a definitely incompatible provider unavailable |
 | `providerInactivityMs` | `{}` | e.g. `{claude: 120000}`; **requires** `processContainment: "pidns-required"` (§4.3). Codex/Antigravity expose too little to tell a long step from a stall |
 | `processContainment` | `off` | `pidns` (best effort) / `pidns-required` (fail closed), see `process-containment.md` |
-| `sandboxMode` | `off` | see `sandbox-phase1.md` |
+| `sandboxMode` | `off` | see `provider-sandbox.md` |
 
 Every new feature is **off by default**: a configuration file that mentions none of these keys enables nothing (the production configuration file was not touched). Recommended production configuration until real-provider compatibility is approved: `{"resultContract":"off","providerContract":"off","providerInactivityMs":{},"processContainment":"off","sandboxMode":"off"}` (identical to the defaults; stating them makes the choice explicit).
 
@@ -109,21 +108,9 @@ Every new feature is **off by default**: a configuration file that mentions none
 New: `src/providers/interaction.ts`, `src/providers/contract.ts`, `src/claw/progress.ts`; tests `noninteractive.test.ts`, `noninteractive.isolated.test.ts`, `mock-claude.ts`, `fixtures/help/*`.
 Modified: `src/coordinator.ts` (prompt suffix, result parsing, typed failures, auth exhaustion, task-level BLOCKED), `src/adaptive/runner.ts` (typed outcome before `classifyFailure`), `src/claw/claw-client.ts` (control messages, watchdog, stalled outcome), `src/claw/provider-worker.ts` (progress forwarding, typed denial), `src/claw/capability-check.ts`, `src/security.ts` (`command(..., raw)`), `src/router.ts`, `src/panel/live.ts`, `src/panel/public/app.js`, `src/panel/control.ts`, `src/cli.ts`, `src/panel/main.ts`, `src/service.ts`, `config/schema.ts`; test infrastructure `hermetic.ts`, `hermetic-checks.ts(+test)`.
 
-## 8. Test evidence
+## 8. Tests
 
-`npm test`: **755 tests, 755 pass** (669 normal + 86 isolated), typecheck and build clean; before this work 720. New: 15 pure tests (`N1`–`N15`), 19 end-to-end tests (`E1`–`E16`, `E2b`, `L1`, two scheduler modes for `E2`), 1 guard test (`H4`). Three consecutive runs of the end-to-end file were green with no leftover processes or temp trees.
-
-End-to-end scenarios (real Coordinator + executor + `provider-worker.js` + SDK against marked mocks, process containment required unless stated): completion; clarification in batch and adaptive mode; a question phrased like an "insufficient model" failure; agent-declared blocker; writer that changed files then asked; permission denial; lost login; malformed and decorated result lines; imitation in tool output and in a pasted copy; contract switched off; CLI waiting for terminal input while ignoring SIGTERM and leaving `setsid`/double-fork/scrubbed-environment helpers; silent stall with and without stderr noise; long continuous output; long silent tool call; hung tool call against the total deadline; watchdog off; stall without containment; launch contract for all three providers.
-
-Asserted per scenario where relevant: final status, `payload.blocked`, no commit (git HEAD unchanged), the number of provider processes started (e.g. clarification = planner + one node call), absence of `escalation`/`provider_fallback`/`node_retry`/`task_retry_scheduled`, `model_call` accounting, provider health untouched, bounded time, **no surviving process at the moment the call settled**, `treeTerminated:true` from the namespace check, the panel's view, and that `retry` clears the reason.
-
-Mutation checks (not committed) — each reintroduced failure mode is caught by exactly the intended tests: result never parsed → E2/E2b/E3/E7; runner classifies blocked nodes by text → E2b, E4; any nonce accepted → E8; permission denial untyped → E5; contract text not added → E1/E2; tool-in-flight does not suspend the watchdog → E12; stderr counted as progress → E10/E11; watchdog never armed → E10.
-
-Bugs found by the tests while building this (each now has a failing-without-fix test): `redact()` mangling `--ask-for-approval` (would have disabled a healthy Codex under enforcement); Claude's real login-failure wording not recognised as auth; a CRLF or U+2028 line and a decorated nonce being read as a normal completion; `redact()` leaving the token in `Authorization: Bearer …` (evidence is built from raw CLI output); an auth failure with one provider falling into a quota wait; the end-to-end test harness leaking a child process when an assertion failed early.
-
-### Provider-free testing
-
-All guards from earlier phases apply, plus: the real `provider-worker.js` starts only through `assertRealWorkerWithMockCli`, which now also confines the mock CLI (it may `require` only `fs`, `child_process`, `readline`; may start only `sleep`/`sh`/`setsid` helpers; no imports; marker present; inside the temp area) and requires all three provider stubs to be marked mocks. The stubs run a mock **only** when `ORCHESTRATOR_MOCK_SCRIPT` names a marked script; otherwise they trip the wire. Network isolation is checked before anything else; every isolated file ends by asserting the tripwire is empty. The codex wrapper's built-in fallback path is unreachable because the worker always sets `ORCHESTRATOR_CODEX_BIN` to the bare name, which resolves to the stub.
+Covered by `tests/noninteractive.isolated.test.ts`, `tests/release-blockers.test.ts` and the interaction unit tests.
 
 ## 9. Remaining limitations
 
@@ -146,4 +133,3 @@ RB-1 (misleading termination text; watchdog on by default without containment), 
 
 ## 10. Commit
 
-See `git log feat/sandbox-phase1`: `419660bda60cc7d30076ccbd7cccccdabc2c01ca` (implementation); release-blocker fixes: `173eb834bf5c8cded6203a7ffcd654ad737f947f`.

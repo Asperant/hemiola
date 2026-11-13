@@ -1,8 +1,6 @@
 # PID-namespace process containment
 
-- Branch `feat/sandbox-phase1`, based on `860b9d6`; production stays at `b0cc68c` (untouched).
-- Default: **off**. Not merged, not deployed. No provider was ever invoked (see "Provider-free testing").
-- Audit that motivated it: `/home/user/ai-orchestrator-sandbox-phase1-final-audit.md` §4.
+- Setting: `processContainment` (`off` default, `pidns`, `pidns-required`). `sandboxMode: enforce-agents` requires `pidns-required`.
 
 ## 1. Root cause
 

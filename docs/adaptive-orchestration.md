@@ -2,7 +2,7 @@
 
 Status: implemented on branch `feat/adaptive-multi-agent` (based on `4aff996`). **Opt-in**: the default `schedulerMode` is `batch` and the batch scheduler is unchanged. Nothing described here runs until `"schedulerMode": "adaptive"` is set in `config.json` and the services are restarted.
 
-> **Superseded in part.** The sections dated 2026-10-25 below (generated output / bounded scope-violation recovery, scope closure, fresh-session recovery retries and the acceptance guard) and every statement that a change outside a claim, a malformed result contract, a partial writer, a missing checkpoint match or `remainingWork` stops the task describe the earlier fail-closed model. The current model is in [observe-first.md](observe-first.md).
+> **Superseded in part.** The sections dated 2026-10-25 below (generated output / bounded scope-violation recovery, scope closure, fresh-session recovery retries and the acceptance guard) and every statement that a change outside a claim, a malformed result contract, a partial writer, a missing checkpoint match or `remainingWork` stops the task describe the earlier fail-closed model. The current model (observe, audit and report; never roll back automatically) is described in the code under `src/adaptive/` and in the README.
 
 ## 1. What was examined and what was kept
 
@@ -16,7 +16,7 @@ Status: implemented on branch `feat/adaptive-multi-agent` (based on `4aff996`). 
 | `file-locks.ts` | one project-wide `*` lock per task | Kept (a task owns its project). Intra-task file ownership is new (`src/adaptive/scopes.ts`). |
 | `quota-guard.ts` | atomic reservations, persisted, per scope/group, 5 % / weekly rules | Unchanged and still the single place where quota is reserved. |
 | `task-store.ts` | nodes persisted, events append-only | Added `claimNode` (atomic READY→RUNNING) and `expandGraph` (atomic transactional graph growth). **No schema migration.** |
-| crash recovery | Fingerprint equality previously allowed blind `RUNNING` → `READY` replay | Adaptive recovery now blocks unresolved `RUNNING` agents even when files match; see `adaptive-audit-fixes.md`. |
+| crash recovery | Fingerprint equality previously allowed blind `RUNNING` → `READY` replay | Adaptive recovery now blocks unresolved `RUNNING` agents even when files match. |
 
 ## 2. Architecture
 
@@ -82,7 +82,7 @@ The planner prompt (adaptive) tells the leader: a small task is **one** node; sp
 * Each acceptance fingerprints only the accepted ledger snapshot, excluding concurrent unverified effects. Recovery blocks on a fingerprint mismatch **or any unresolved adaptive `RUNNING` node**, even when files match. Completed independent nodes and all files are preserved; reconciliation is required before interrupted work can run again. Quota reservations are restored as before.
 * Pause/cancel: admission stops at once, running agents finish and are settled, then the request is applied at that safe boundary; resume continues with the remaining nodes exactly once.
 * Failed provider calls are checked against the accepted ledger before effort retry or provider fallback. File effects require permanent reconciliation; adaptive wait/error paths preserve the accepted checkpoint. Scope violations use a typed permanent error, so filenames cannot trigger transient retry.
-* Limitation: shared files and non-file side effects are not isolated or transactionally rolled back. Interrupted agents require manual reconciliation. See [audit corrections](adaptive-audit-fixes.md) for evidence and limitations.
+* Limitation: shared files and non-file side effects are not isolated or transactionally rolled back. Interrupted agents require manual reconciliation.
 
 ## 9. Panel
 
@@ -107,19 +107,9 @@ Task detail gains: live pool card (active agents with provider/model/effort, rea
 3. First live run: a task with 2–3 independent nodes; watch the panel pool card; confirm no `scope_violation` for clean work.
 4. Rollback: set `"schedulerMode":"batch"` (or remove the key) and restart — no data migration exists; tasks started in adaptive mode keep their persisted nodes/events and can be resumed in batch mode (batch mode ignores `payload.pool`/`payload.adaptive`; nodes left `RUNNING` are reset to `READY` by `recover()`). A full rollback is the previous `dist/` backup.
 
-## 13. Test evidence (real command output: `reports/evidence/adaptive-orchestration-tests.txt`)
-
-* `npm run typecheck` exit 0, `npm run build` exit 0, `npm test` exit 0 — **378 tests, 378 pass, 0 fail, 0 skipped** (Node v24). Previous gate 292; **86 new tests** in `adaptive-pool`, `adaptive-coordinator` (1–4), `adaptive-panel`, `adaptive-units`, `adaptive-provider-capacity` and `panel`.
-* The critical case — agent A (fast), B (slow), C (independent, ready), capacity 2 — is proven at engine level (`pool.test`: *critical…*) and through the real coordinator (`KRİTİK…`): A and B start, A finishes, **C starts while B is still running**, B is never waited for. Agents are manually controlled promises, resources/quota are mocks, so the test does not depend on machine load or wall-clock timing.
-* More than five agents: 6 at once (3 providers × 2), 12 with raised provider ceilings; fewer under low RAM or high CPU and growth back when resources return; refill of exactly one agent per completion with capacity 3.
-* File safety: same file / parent directory / symlink alias serialised; read-only vs writer; independent files parallel; stray, deleted, moved (rename across scopes) and user-edited files make the task `BLOCKED` with a `scope_violation` event (certain vs ambiguous attribution) and none of the candidate nodes accepted; interleaved legitimate writes (incl. subdirectories) produce no false positive; failed agent does not undo a sibling's accepted work; waiting agent starts on the current file state.
-* Repetition: the 85 adaptive tests ×30 sequential runs, the whole suite ×2 under CPU burn and ×12 in parallel: all green. Mutation checks (barrier restored, ownership check off, file conflicts off, global provider constant, no envelope) each turn tests red.
-* Race/deadlock review: the pool is single-threaded JavaScript; `settle` is synchronous so completions cannot interleave; wake-ups use a promise captured *before* each pump (no lost wake-up; 40 simultaneous completions test); nodes that cannot start are *held* until another agent finishes (no spin) and an idle pool with only held nodes ends as `waiting` (task-level wait), so there is no state in which nothing runs and nothing is scheduled to be re-examined; synchronous throws in `run`/`settle` become a fatal end after the others drained.
-* Not proven: behaviour against the live provider CLIs, real concurrent provider sessions, and a real power-loss recovery. The first live use should be a small multi-node task (§12).
-
 ## Audit corrections — 2026-10-18
 
-The four independent-audit findings and deterministic regression evidence are documented in [adaptive-audit-fixes.md](adaptive-audit-fixes.md). With `remainingWork`, exhausted budgets, unreadable continuation JSON or rejected continuation nodes preserve that work and block verification, automatic commit and final success. Later areas must be declared as explicit bounded `continuationScopes` in the initial plan. Hash equality alone never proves a move: stable file identity proves a rename; equal-content delete/create without actor-operation evidence remains `ambiguous_move` and BLOCKED.
+The four independent-audit findings are covered by regression tests in `tests/adaptive-*.test.ts`. With `remainingWork`, exhausted budgets, unreadable continuation JSON or rejected continuation nodes preserve that work and block verification, automatic commit and final success. Later areas must be declared as explicit bounded `continuationScopes` in the initial plan. Hash equality alone never proves a move: stable file identity proves a rename; equal-content delete/create without actor-operation evidence remains `ambiguous_move` and BLOCKED.
 
 ## Staged-plan response validation (format-only local repair)
 

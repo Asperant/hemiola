@@ -30,7 +30,7 @@ Provider permission/session changes require real CLI/source verification and a h
 
 ## Evidence and project memory
 
-Historical evidence in `reports/evidence/real-providers.json` records real calls for all three providers. `e2e-results.json` records two separate project directories with exact output, correct cwd, passing checks and local commits. `mcp-browser.json` records actual browser navigation and 78 Claw MCP tools. `service-recovery.json` records actual SIGKILL restart and task recovery; physical reboot was not performed. These dated records were not revalidated in the 2026-11-11 run; current scope and results are in `docs/final-real-user-acceptance.md`.
+Real SIGKILL/systemd restart recovery was exercised; a physical reboot was never performed.
 
 Project-specific architecture, risks and scenarios belong in these `docs/` files. A reusable lesson worth proposing to project memory is to keep fault-injection evidence separate from real provider evidence and distinguish unknown quota from exhaustion. No project memory files were modified.
 

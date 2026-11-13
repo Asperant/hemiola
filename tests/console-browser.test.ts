@@ -3,9 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {homedir} from 'node:os';
+import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {startFixture,loginUrl,type FixtureOpts} from './console-fixture-server.js';
@@ -960,7 +960,8 @@ test('responsive acceptance: all console routes retain their main column at 1440
   '#/tasks/'+ids.budget,'#/tasks/'+ids.refused+'/security','#/tasks/'+ids.withheld+'/files','#/tasks/'+ids.parallel+'/runs','#/runs','#/providers','#/providers/claude','#/providers/codex','#/providers/antigravity','#/system','#/security','#/events','#/events?category=security','#/projects','#/projects/'+encodeURIComponent(f.cwd),'#/projects/'+encodeURIComponent(f.cwd)+'/git','#/projects/'+encodeURIComponent(f.cwd)+'/memory',
   '#/settings','#/settings/chat','#/settings/models','#/settings/scheduler','#/settings/providers','#/settings/quota','#/settings/safety','#/settings/tasks','#/settings/taskPolicy','#/settings/updates','#/settings/diagnostics','#/settings/about','#/chat','#/chat/'+conversation.id,
  ];
- const matrix:any[]=[];const evidence=join(process.cwd(),'reports/evidence/ui-acceptance-2026-11-11');mkdirSync(evidence,{recursive:true});
+ const matrix:any[]=[];const evidence=mkdtempSync(join(tmpdir(),'orchestrator-ui-shots-'));t.after(()=>rmSync(evidence,{recursive:true,force:true}));// screenshots are throw-away test output: never written into the repository
+ 
  const screenshot=async(width:number,scheme:'light'|'dark',route:string,name:string)=>{await page.setViewportSize({width,height:width===390?844:900});await page.emulateMedia({colorScheme:scheme});await go(page,f.base,route);await page.screenshot({path:join(evidence,name+'.png'),fullPage:true});};
  for(const width of [1440,820,390])for(const scheme of ['light','dark'] as const){
   await page.setViewportSize({width,height:width===390?844:900});await page.emulateMedia({colorScheme:scheme});
@@ -990,7 +991,6 @@ test('phone operator screens: every visible action target remains at least 44 px
   const small:any[]=await page.evaluate(()=>[...document.querySelectorAll<HTMLElement>('#app button,#app a[href],#app input:not([type="hidden"]):not([type="file"]),#app select,#app textarea,#app summary,#app [role="button"],#app tr[data-href][tabindex="0"]')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&!e.closest('[hidden]');}).map(e=>{const target=e instanceof HTMLInputElement&&['checkbox','radio'].includes(e.type)?e.closest('label')||e:e,r=target.getBoundingClientRect();return {label:(e.getAttribute('aria-label')||e.getAttribute('title')||e.textContent||e.tagName).trim().replace(/\s+/g,' ').slice(0,45),width:Math.round(r.width),height:Math.round(r.height),tag:e.tagName.toLowerCase(),className:typeof e.className==='string'?e.className.split(' ')[0]:''};}).filter(e=>Math.min(e.width,e.height)<43.5));
   undersized.push(...small.map((x:any)=>({...x,route})));
  }
- writeFileSync(join(process.cwd(),'reports/evidence/ui-acceptance-2026-11-11','phone-action-targets.json'),JSON.stringify(undersized,null,2)+'\n');
  assert.deepEqual(undersized,[],JSON.stringify(undersized,null,2));assert.deepEqual(errors,[],errors.join('\n'));await close();
 });
 

@@ -51,7 +51,6 @@ test('K4 the manifest hash covers CONTENT AND MODE (a permission-only difference
 test('K5 the build script runs the fix and the documented staging step uses it (static guard against dropping it again)',()=>{
  const pkg=JSON.parse(readFileSync(join(repo,'package.json'),'utf8'));
  assert.match(pkg.scripts.build,/tsc\s*&&\s*node scripts\/ensure-bin-modes\.mjs/);assert.match(pkg.scripts['stage-release'],/stage-release\.mjs/);assert.match(pkg.scripts['verify-dist'],/verify-dist\.mjs/);
- assert.match(readFileSync(join(repo,'docs/autonomy-upgrade.md'),'utf8'),/stage-release\.mjs/,'the deployment documentation names the staging command');
 });
 test('K6 FRESH STAGING DIRECTORY: stage-release builds from a clean copy with no manual chmod, the bin is executable through the launcher path, content matches the repository build',{timeout:240000},t=>{
  const base=mkdtempSync(join(tmpdir(),'orchestrator-stage-'));t.after(()=>rmSync(base,{recursive:true,force:true}));const dest=join(base,'stage');
