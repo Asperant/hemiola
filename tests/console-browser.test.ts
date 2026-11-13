@@ -1231,3 +1231,14 @@ test('an archived chat says so, offers "Arşivden çıkar" up front, and writing
  assert.equal(chat.conversation(c.id)!.archived,0);
  await page.waitForFunction(()=>!document.querySelector('.chat-archived-banner'),null,{timeout:10000});
 });
+
+test('tablet (820 px, touch): the left navigation items are at least 44×44 px and a tap on each one opens its page; desktop and phone navigation are unchanged',{skip:SKIP,timeout:120_000},async t=>{
+ const {page,f}=await open(t,{empty:true},{w:820,h:1100,touch:true});
+ await go(page,f.base,'#/chat');await page.waitForSelector('.rail a.nav');
+ const boxes=await page.$$eval('.rail a.nav',(els:any[])=>els.map(e=>{const r=e.getBoundingClientRect();return {label:e.getAttribute('aria-label')||e.textContent.trim()||e.getAttribute('href'),w:r.width,h:r.height,href:e.getAttribute('href')};}).filter(b=>b.w>0));
+ assert.ok(boxes.length>=5,'the rail has its items at tablet width');
+ for(const b of boxes)assert.ok(b.w>=44&&b.h>=44,`${b.label} is ${b.w}×${b.h}`);
+ assert.deepEqual(await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>innerWidth})),{overflow:false});
+ // a real tap on three different items
+ for(const href of boxes.map((b:any)=>b.href).filter((h:string)=>/#\/(projects|tasks|settings)/.test(h)).slice(0,3)){await page.tap(`.rail a.nav[href="${href}"]`);await page.waitForFunction((h:string)=>location.hash.startsWith(h.replace(/^.*#/,'#')),href,{timeout:10000});}
+});

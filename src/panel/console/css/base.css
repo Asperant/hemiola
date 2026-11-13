@@ -63,7 +63,11 @@ main#main{grid-area:main;min-width:0;padding:var(--s-6) var(--s-7) var(--s-8);ou
  .app,.app[data-drawer="open"],.app[data-rail],.app[data-rail][data-drawer="open"]{grid-template-columns:var(--rail-w-collapsed) minmax(0,1fr)}
  .app .rail .label,.app .rail .grp,.app .rail .foot .label{display:none}
  .app .rail a.nav{justify-content:center;padding:0}
+ /* touch size: the collapsed rail is 56 px wide, so the item is 44 px wide with an even gutter, and 44 px tall */
+ .app .rail nav{padding-inline:calc((var(--rail-w-collapsed) - 44px) / 2)}
+ .app .rail a.nav{height:44px;min-width:44px}
 }
+@media (pointer:coarse){.rail a.nav{height:44px;min-width:44px}}
 /* phone: monitoring first, bottom navigation */
 @media (max-width:767px){
  .app,.app[data-drawer="open"]{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
