@@ -100,7 +100,11 @@ All images were captured from a real run of this code against a small demo proje
 
 </details>
 
-**Demo video** (45 s, real run with sped-up waiting): [docs/media/demo.webm](docs/media/demo.webm)
+**Demo video** (45 s, real run with sped-up waiting):
+
+<video src="https://raw.githubusercontent.com/Asperant/hemiola/main/docs/media/demo.webm" controls muted preload="metadata" width="100%"></video>
+
+If the player does not load, download [demo.webm](docs/media/demo.webm) or get it from the [v1.0.0 release](https://github.com/Asperant/hemiola/releases/tag/v1.0.0).
 
 ## Tech Stack
 
