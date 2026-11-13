@@ -219,3 +219,12 @@ test('a browser suite stopped or refused by the resource guard is reported as IN
  assert.match(runner,/EXIT_RESOURCE_STOP=75/);assert.match(runner,/error\.browserResourceStop===true[\s\S]*process\.exitCode=EXIT_RESOURCE_STOP/);
  assert.match(runner,/RESULT: FAILED \(exit 1\)[\s\S]*process\.exitCode=1/,'any other runner or test error stays a failure');
 });
+
+test('the host capacity reader does not fail when processes come and go while /proc is listed (a runner fault, not host pressure)',async()=>{
+ const {readBrowserCapacitySnapshot}=await import(script('browser-preflight.mjs'));
+ const source=readFileSync(resolve(process.cwd(),'scripts/browser-preflight.mjs'),'utf8');
+ assert.doesNotMatch(source,/readdirSync\('\/proc',\{withFileTypes:true\}\)/,'listing /proc with file types lstat()s each entry and throws when one exits meanwhile');
+ // real churn: many short-lived processes while the snapshot is read repeatedly
+ const {spawn}=await import('node:child_process');const children:any[]=[];const churn=setInterval(()=>{for(let i=0;i<20;i++)children.push(spawn('true',[],{stdio:'ignore'}));},5);
+ try{for(let i=0;i<300;i++)assert.ok(Number.isFinite(readBrowserCapacitySnapshot().availableMemoryBytes));}finally{clearInterval(churn);}
+});

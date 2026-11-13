@@ -145,12 +145,13 @@ function readSnapshot(){
  const memoryPsi=readPressure('/proc/pressure/memory',{requireFull:true});
  const cpuPsi=readPressure('/proc/pressure/cpu');
  const existingBrowserProcesses=[];
- for(const entry of readdirSync('/proc',{withFileTypes:true})){
-  if(!entry.isDirectory()||!/^\d+$/.test(entry.name))continue;
+ // Plain names, not `withFileTypes`: with types Node lstat()s every entry while listing, and a process that exits meanwhile made the whole listing throw ENOENT (a runner fault that stopped a healthy suite as if the host were under pressure).
+ for(const pid of readdirSync('/proc')){
+  if(!/^\d+$/.test(pid))continue;
   try{
-   const name=readFileSync(`/proc/${entry.name}/comm`,'utf8').trim();
-   if(browserProcess.test(name))existingBrowserProcesses.push(`${name} (pid ${entry.name})`);
-  }catch(error){if(error.code!=='ENOENT'&&error.code!=='ESRCH')existingBrowserProcesses.push(`unreadable process (pid ${entry.name})`);}
+   const name=readFileSync(`/proc/${pid}/comm`,'utf8').trim();
+   if(browserProcess.test(name))existingBrowserProcesses.push(`${name} (pid ${pid})`);
+  }catch(error){if(error.code!=='ENOENT'&&error.code!=='ESRCH')existingBrowserProcesses.push(`unreadable process (pid ${pid})`);}
  }
  return {
   availableMemoryBytes:memValue('MemAvailable'),
