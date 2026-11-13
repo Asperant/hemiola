@@ -1,6 +1,39 @@
 # Personal Claw Orchestrator
 
-Ubuntu için TypeScript kontrol servisi. Claude Code, Codex ve Antigravity (`agy`) aboneliklerini Claw **7.12.0** SDK ile kullanır. SQLite görevlerin esas kaydıdır. Gerçek doğrulama sınırları [kabul matrisindedir](reports/acceptance-matrix.md).
+Ubuntu için TypeScript kontrol servisi. Claude Code, Codex ve Antigravity (`agy`) aboneliklerini Claw **7.14.0** SDK ile kullanır. SQLite görevlerin esas kaydıdır. Gerçek doğrulama sınırları [kabul matrisindedir](reports/acceptance-matrix.md).
+
+## İlk kurulum (sıfırdan, adım adım)
+
+Bu adımlar temiz bir klasöre ve boş bir veri/yapılandırma dizinine kurularak denenmiştir (kurulumdan sohbet ve ilk kod görevine kadar; servis birimleri, betiklerin ürettiği dosyalardan ikinci bir geçici servis olarak çalıştırıldı). Gereksinimler: Linux + systemd kullanıcı servisleri, **Node 24+**, Git, Python 3, `bubblewrap` (`bwrap`), yerel klasör seçici için GTK3 (`python3-gi`, isteğe bağlı: klasör yolunu elle de yazabilirsiniz) ve **oturumu açılmış** sağlayıcı CLI'larından en az biri (`claude`, `codex`, `agy`; hesap girişini her CLI'nın kendi komutuyla yaparsınız, orchestrator parola/token istemez).
+
+1. **Kur ve derle** (`~/ai-orchestrator` yerine istediğiniz klasörü kullanabilirsiniz):
+   ```sh
+   git clone <depo-adresi> ~/ai-orchestrator && cd ~/ai-orchestrator
+   npm ci --legacy-peer-deps      # "allow-scripts" uyarıları zararsızdır; sqlite hazır yapıyla çalışır
+   npm run build
+   ```
+2. **Servisleri kur** (iki ayrı kullanıcı servisi; root gerekmez). Oturum açmadan da açılışta başlamaları için bir kez `loginctl enable-linger "$USER"` çalıştırın:
+   ```sh
+   sh scripts/install-service.sh    # worker: ai-orchestrator.service
+   sh scripts/install-panel.sh      # panel: ai-orchestrator-panel.service (yalnızca 127.0.0.1:7878)
+   ```
+3. **Paneli açın:** `~/.local/bin/orchestrator panel` (PATH'inizde `~/.local/bin` varsa `orchestrator panel`) giriş bağlantısını yazdırır; bu bilgisayardaki tarayıcıda açın.
+4. **Güvenlik ayarlarını bir kez yapın.** Yeni kurulumda ajan koruması kapalıdır ve sohbet/görev çağrıları güvenlik nedeniyle başlamaz:
+   - Panelde **Ayarlar › Gelişmiş › Güvenlik**: önce *Süreç kapatma güvenliği* = **Zorunlu**, kaydedin (servis yeniden başlar); sonra *Ajan dosya koruması* = **Tüm ajanlar**, kaydedin.
+   - **Sağlayıcı riski kabulü** bilinçli bir sahip kararıdır ve panelden verilemez (panel yalnızca geri alabilir). Kullanacağınız sağlayıcıları `~/.config/ai-orchestrator/config.json` dosyasına yazın (dosya ilk ayar kaydında oluşur; yoksa kendiniz oluşturun) ve servisi yeniden başlatın:
+     ```json
+     { "acceptedProviderRisk": ["claude", "codex", "antigravity"] }
+     ```
+     ```sh
+     systemctl --user restart ai-orchestrator.service
+     ```
+     Bu kabul sağlayıcı riskini **gidermez** (sağlayıcının kendi süreci o sağlayıcının oturum bilgisini okuyabilir; ağ çıkışı paylaşımlıdır): [docs/provider-sandbox.md](docs/provider-sandbox.md).
+5. **Projenizi ekleyin:** *Projeler › Proje ekle › Klasör seç* (veya yolu yazın), sonra *Sohbet*'te projeyi ve modeli seçip yazın. Kod isteklerinde sohbet bir görev önerir; *Onayla ve başlat* ile görev çalışır, bitince testler ve Git commit'i görev sayfasında görünür.
+6. **Kontrol:** `orchestrator doctor` (servis, sağlayıcılar, sandbox) ve `./scripts/health-check.sh`.
+
+**Sık karşılaşılanlar:** "Korumalı alan kapalı" → adım 4. "Güvenlik denetimi çağrıyı başlatmadı" → sağlayıcı riski kabulü eksik (adım 4). "Seçtiğiniz … kullanılamadı: oturum açık değil" → o sağlayıcının CLI'ında oturum açın. "Kota bilgisi okunamıyor" → birkaç dakika bekleyin (sağlayıcının kota servisi sınırlamış olabilir; **aynı hesapla ikinci bir orchestrator örneği çalıştırmayın**, kota okumaları iki katına çıkar). "Kaynak bekliyor" → görev ekranı sınırlayan kaynağı ve sayıları gösterir. Servis yoksa: `systemctl --user restart ai-orchestrator.service ai-orchestrator-panel.service`. Güncelledikten/derledikten sonra servisleri yeniden başlatmanız gerekir; aksi halde eski kod çalışır.
+
+**Doğrulanmayanlar:** gerçek bilgisayar yeniden başlatmasında otomatik açılış (yalnızca servis yeniden başlatma/çökme kurtarması denendi); başka dağıtımlar/Node sürümleri; ayrı bir işletim sistemi kullanıcısıyla kurulum.
 
 ```sh
 cd /your/project
@@ -36,7 +69,7 @@ Durdur/iptal çalışan görevde bir istektir: koordinatör bunu çalışan mode
 
 ## Kurulum ve servis
 
-Kurulu uygulama: `/home/user/ai-orchestrator`. Node **24+**, Python 3, Git ve oturum açılmış sağlayıcı CLI'ları gerekir. Mevcut Node 24.18.0, Claude 2.1.302, Codex 0.163.0 ve agy 1.4.1 ile doğrulandı.
+Ayrıntılı adımlar yukarıdaki **İlk kurulum** bölümündedir. Node **24+**, Python 3, Git ve oturum açılmış sağlayıcı CLI'ları gerekir. Son doğrulanan sürümler: Node 24.18.0, Claude 2.1.312, Codex 0.167.0, bubblewrap 0.6.1.
 
 ```sh
 cd ~/ai-orchestrator

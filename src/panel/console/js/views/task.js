@@ -104,7 +104,7 @@ function progressSummary(t){
   const expanded=(t.scheduler?.dynamic||[]).length;
   if(expanded)parts.push(`plan ${expanded} kez genişledi`);
   if(t.status==='RUNNING'||t.status==='RECOVERING')parts.push('Sizden bir işlem beklenmiyor');
-  else if(t.status==='WAITING_FOR_QUOTA'||t.status==='WAITING_FOR_RESOURCES')parts.push(t.waitReason?`Bekleme: ${t.waitReason}`:'Kaynak bekleniyor');
+  else if(t.status==='WAITING_FOR_RESOURCES'&&t.resourceWait&&t.resourceWait.limiting!=='other')parts.push(`Bekleme: sınırlayan kaynak ${t.resourceWait.limiting==='memory'?'RAM':'işlemci'} (ayrıntı aşağıda)`);else if(t.status==='WAITING_FOR_QUOTA')parts.push('Bekleme: sağlayıcı kotası (ayrıntı aşağıda)');else if(t.status==='WAITING_FOR_QUOTA'||t.status==='WAITING_FOR_RESOURCES')parts.push(t.waitReason?`Bekleme: ${t.waitReason}`:'Kaynak bekleniyor');
   else if(t.status==='PAUSED')parts.push('Devam ettirmeniz bekleniyor');
   else if(t.status==='BLOCKED'||t.status==='FAILED')parts.push('İncelemeniz gerekiyor');
   return parts.join(' · ');
